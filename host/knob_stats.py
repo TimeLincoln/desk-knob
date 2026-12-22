@@ -3,11 +3,12 @@ r"""Send PC stats and the current volume to the desk knob over USB serial.
 
 Lines sent:
   S <cpu%> <cpuTempC> <ram%> <ramUsed, tenths of GiB> <gpu%> <gpuTempC>
+  Q <download bytes/s> <upload bytes/s>   (network, wired and wireless)
   V <volume%> <muted 0|1>
   M <title>\t<artist>       (playing or paused; both empty if nothing)
-  J <position s, -1 unknown> <length s> <playing> <can seek>
+  J <position s, -1 unknown> <length s> <playing> <can seek> <live: 1 if the length is only how far a stream has got>
   C <time>\t<AM|PM>\t<weekday, month>\t<day>\t<city>
-  W <temp>\t<sky>\t<high and low>\t<icon>   (empty until known)
+  W <temp>\t<sky>\t<high and low>\t<icon>\t<wind>   (empty until known)
   F <day>\t<high>\t<low>\t<chance of rain>\t<icon>, three times   (forecast)
   N <app>\t<title>\t<text>           (a new desktop notification)
   U <5h %>\t<reset>\t<7d %>\t<reset>\t<note>   (Claude usage)
@@ -15,16 +16,16 @@ Lines sent:
   T <seconds>                       (start the timer)
   R <1 = USB port on top, 0 = at the bottom>
   P <pages in order, one character each ("0" + its number), "-" after those only in the app list>
-  D <label>\t<label>...              (controller buttons)
-  K <hex>                           (press this media key)
-The knob sends BTN <n> when a controller button is pressed, MEDIA play|next|previous
+The knob sends MEDIA play|next|previous
 and SEEK <s> from the now playing page, and RING and STOP when an
 alarm or timer starts and stops.
 
 Settings: see knob_config.py. Weather: open-meteo.com.
 """
 import argparse
+import base64
 import glob
+import io
 import html
 import json
 import signal
@@ -33,14 +34,19 @@ import os
 import re
 import select
 import subprocess
-import termios
 import threading
 import time
-import tty
+import urllib.parse
+import urllib.request
 
 import knob_config
 from knob_config import fetch_json
 
+try:
+    import termios  # Linux only: the Windows program (windows/knob_win.py) uses the parts of this file that do not need them
+    import tty
+except ImportError:
+    termios = tty = None
 try:
     from gi.repository import Gio, GLib
 except ImportError:  # no python-gobject: everything but the song still works
@@ -114,6 +120,30 @@ class Stats:
         )
 
 
+class Network:
+    """Bytes per second in and out, over the interfaces that are real hardware (not loopback, VPNs or containers)."""
+
+    def __init__(self):
+        self.last, self.at = self.totals(), time.monotonic()
+
+    @staticmethod
+    def totals():
+        down = up = 0
+        for entry in read("/proc/net/dev").splitlines()[2:]:
+            name, _, rest = entry.partition(":")
+            name, fields = name.strip(), rest.split()
+            if len(fields) >= 9 and os.path.exists(f"/sys/class/net/{name}/device"):
+                down, up = down + int(fields[0]), up + int(fields[8])
+        return down, up
+
+    def line(self):
+        now, at = self.totals(), time.monotonic()
+        seconds = max(at - self.at, 0.1)
+        down, up = (max(0, round((n - o) / seconds)) for n, o in zip(now, self.last))
+        self.last, self.at = now, at
+        return f"Q {down} {up}\n"
+
+
 def volume_line():
     try:
         out = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
@@ -157,8 +187,8 @@ class Weather:
         units = self.config.get("units", "fahrenheit")
         d = fetch_json("api.open-meteo.com", "/v1/forecast",
                        latitude=self.config["latitude"], longitude=self.config["longitude"],
-                       current="temperature_2m,weather_code,is_day", daily="weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-                       temperature_unit=units, timezone="auto", forecast_days=4)
+                       current="temperature_2m,weather_code,is_day,wind_speed_10m,wind_direction_10m", daily="weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                       temperature_unit=units, wind_speed_unit="mph" if units == "fahrenheit" else "kmh", timezone="auto", forecast_days=4)
         now, day = d["current"], d["daily"]
         high, low = ([round(t) for t in day[f"temperature_2m_{m}"]] for m in ("max", "min"))
         fields = []
@@ -169,13 +199,15 @@ class Weather:
         icon = ICONS.get(now["weather_code"], 0)
         if not now["is_day"]:
             icon = NIGHT_ICONS.get(icon, icon)
-        return "W {}°\t{}\tH {}°  L {}°\t{}\nF {}\n".format(
+        wind = "{} {} {}".format(round(now["wind_speed_10m"]), "mph" if units == "fahrenheit" else "kph",
+                                 ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[round(now["wind_direction_10m"] / 45) % 8])
+        return "W {}°\t{}\tH {}°  L {}°\t{}\t{}\nF {}\n".format(
             round(now["temperature_2m"]), SKY.get(now["weather_code"], ""),
-            high[0], low[0], icon, "\t".join(fields))
+            high[0], low[0], icon, wind, "\t".join(fields))
 
     def line(self):
         fresh = self.lines and time.monotonic() - self.fetched < WEATHER_EXPIRES
-        return self.lines if fresh else "W \t\t\t\nF " + "\t" * 14 + "\n"
+        return self.lines if fresh else "W \t\t\t\t\nF " + "\t" * 14 + "\n"
 
 
 def usage_line(config):
@@ -307,6 +339,68 @@ class Notifications:
         return f"N {clean(app or 'Notification', 40)}\t{clean(title, 100)}\t{clean(body, 100)}\n"
 
 
+class Cover:
+    """The picture of what is playing, fetched in the background and made small enough for the knob."""
+
+    MAX, BYTES = 128, 4_000_000
+
+    def __init__(self):
+        self.key, self.data = None, None  # data: (width, height, pixels) once ready, or b"" for no picture
+        self.lock = threading.Lock()
+
+    def want(self, key, url):
+        """Start fetching if this is a new picture; the result is in .data when it is ready."""
+        with self.lock:
+            if key == self.key:
+                return
+            self.key, self.data = key, (None if url else b"")
+        if url:
+            threading.Thread(target=self.load, args=(key, url), daemon=True).start()
+
+    def load(self, key, url):
+        result = b""
+        try:
+            result = self.convert(self.read(url))
+        except Exception as e:  # a bad picture is only no picture
+            print(f"cover: {e}", flush=True)
+        with self.lock:
+            if self.key == key:
+                self.data = result
+
+    def read(self, url):
+        parts = urllib.parse.urlparse(url)
+        if parts.scheme == "file":
+            with open(urllib.parse.unquote(parts.path), "rb") as f:
+                return f.read(self.BYTES)
+        if parts.scheme in ("http", "https"):
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "desk-knob"}), timeout=4) as r:
+                return r.read(self.BYTES)
+        raise ValueError(f"cannot read {parts.scheme or 'that'} pictures")
+
+    def convert(self, raw):
+        from PIL import Image
+        im = Image.open(io.BytesIO(raw)).convert("RGB")
+        im.thumbnail((self.MAX, self.MAX), Image.LANCZOS)  # keeps the shape
+        w, h = im.size
+        out = bytearray()
+        for r, g, b in im.getdata():
+            p = (r & 0xF8) << 8 | (g & 0xFC) << 3 | b >> 3
+            out += bytes((p & 0xFF, p >> 8))  # low byte first
+        return w, h, bytes(out)
+
+    def lines(self):
+        """The lines that send it, or None while it is still being fetched."""
+        with self.lock:
+            data = self.data
+        if data is None:
+            return None
+        if not data:
+            return ["G 0 0\n"]
+        w, h, pixels = data
+        text = base64.b64encode(pixels).decode()
+        return [f"G {w} {h}\n"] + [f"D {text[i:i + 240]}\n" for i in range(0, len(text), 240)]
+
+
 class Media:
     """What is playing or paused, from any player that supports MPRIS."""
 
@@ -315,6 +409,8 @@ class Media:
     def __init__(self):
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION) if Gio else None
         self.player, self.track, self.position = None, None, 0
+        self.live_key, self.live_edge, self.live_seen = None, 0, 0.0
+        self.cover = Cover()
 
     def call(self, dest, path, iface, method, args=None):
         return self.bus.call_sync(dest, path, iface, method, args, None,
@@ -343,16 +439,30 @@ class Media:
         found = max(self.players(), key=lambda f: (f[1]["PlaybackStatus"] == "Playing", f[0] == self.player), default=None)
         if not found:
             self.player = None
-            return "M \t\nJ -1 0 0 0\n"
+            self.cover.want(None, None)
+            return "M \t\nJ -1 0 0 0 0\n"
         self.player, p = found
         meta = p["Metadata"]
         self.track = meta.get("mpris:trackid")
         self.position = p.get("Position", -1)
         length = max(int(meta.get("mpris:length", 0)), 0)
-        title, artist = meta["xesam:title"], ", ".join(meta.get("xesam:artist") or [])
         at = self.position // 1_000_000 if self.position >= 0 else -1
+        live = 0
+        if length > 2 * 86_400_000_000:  # browsers say 2^63 - 1 for a stream with no length
+            length = 0
+            if p.get("CanSeek") and at >= 0:
+                # A stream you can still go back in has no length, only how far it has got. That is not told, so it is worked out:
+                # where it was when first seen, and then it moves on in real time, or the position if that is further.
+                key = (self.player, self.track)
+                if key != self.live_key:
+                    self.live_key, self.live_edge, self.live_seen = key, at, time.monotonic()
+                edge = max(self.live_edge + int(time.monotonic() - self.live_seen), at)
+                length, live = edge * 1_000_000, 1
+        title, artist = meta["xesam:title"], ", ".join(meta.get("xesam:artist") or [])
+        url = meta.get("mpris:artUrl")
+        self.cover.want((title, artist, url), url)
         return (f"M {clean(title, 120)}\t{clean(artist, 120)}\n"
-                f"J {at} {length // 1_000_000} {int(p['PlaybackStatus'] == 'Playing')} {int(bool(p.get('CanSeek')))}\n")
+                f"J {at} {length // 1_000_000} {int(p['PlaybackStatus'] == 'Playing')} {int(bool(p.get('CanSeek')))} {live}\n")
 
     def control(self, action):
         self.command({"play": "PlayPause", "next": "Next", "previous": "Previous"}[action])
@@ -391,14 +501,6 @@ def open_port():
     return None
 
 
-def run_detached(*command):
-    """Run in the desktop's own environment, and outlive this program."""
-    result = subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--property=KillMode=process", "--",
-                             *filter(None, command)], capture_output=True, text=True)
-    if result.returncode:
-        print(f"button failed: {result.stderr.strip()}", flush=True)
-
-
 def open_control():
     """Socket on which the settings app sends commands such as "timer 300"."""
     path = knob_config.SOCKET
@@ -415,8 +517,9 @@ class Program:
         self.fd, self.last_error, self.inbox = None, None, b""
         self.config, self.config_stamp = knob_config.load(), knob_config.stamp()
         self.weather = Weather(self.config)
-        self.stats, self.media, self.alarms, self.ringer = Stats(), Media(), Alarms(), Ringer()
+        self.stats, self.network, self.media, self.alarms, self.ringer = Stats(), Network(), Media(), Alarms(), Ringer()
         self.audio, self.notes = watch_audio(), Notifications()
+        self.cover_sent = None  # which picture the knob has
         self.control = None if printing else open_control()
 
     def send(self, line):
@@ -432,9 +535,30 @@ class Program:
             except OSError:
                 self.disconnected()
 
+    def send_cover(self):
+        """Send the cover once per track (and again after the knob reconnects), a few lines at a time so its buffer keeps up."""
+        key, lines = self.media.cover.key, self.media.cover.lines()
+        if lines is None or key == self.cover_sent or (self.fd is None and not self.printing):
+            return
+        self.cover_sent = key
+        if self.printing:
+            return print(f"(cover: {len(lines) - 1} lines)", flush=True)
+        for i, line in enumerate(lines):
+            data = line.encode()
+            while data and self.fd is not None:
+                try:
+                    data = data[os.write(self.fd, data):]
+                except BlockingIOError:
+                    select.select([], [self.fd], [], 0.1)
+                except OSError:
+                    return self.disconnected()
+            if i % 8 == 7:
+                time.sleep(0.02)
+
     def disconnected(self):
         os.close(self.fd)
         self.fd = None
+        self.cover_sent = None
         self.ringer.stop()
         print("knob disconnected", flush=True)
 
@@ -442,7 +566,7 @@ class Program:
         try:
             self.fd = open_port()
             if self.fd is not None:
-                self.last_error, self.inbox = None, b""
+                self.last_error, self.inbox, self.cover_sent = None, b"", None
                 print("knob connected", flush=True)
         except OSError as e:
             if str(e) != self.last_error:
@@ -465,34 +589,22 @@ class Program:
                 self.ringer.start()
             elif line == b"STOP":
                 self.ringer.stop()
-            elif m := re.fullmatch(rb"BTN (\d{1,2})", line):
-                self.press(int(m[1]))
             elif m := re.fullmatch(rb"MEDIA (play|next|previous)", line):
                 self.media.control(m[1].decode())
                 self.send(self.media.lines())
             elif m := re.fullmatch(rb"SEEK (\d{1,6})", line):
                 self.media.seek(int(m[1]))
 
-    def press(self, index):
-        buttons = knob_config.buttons(self.config)
-        if index >= len(buttons):
-            return
-        button = buttons[index]
-        action = button.get("do")
-        if action in knob_config.MEDIA_KEYS:
-            self.send(f"K {knob_config.MEDIA_KEYS[action]}\n")
-        elif action == "lock":
-            run_detached("loginctl", "lock-session", os.environ.get("XDG_SESSION_ID", ""))
-        elif action == "app":
-            run_detached("gtk-launch", button.get("app", ""))
-        elif action == "command":
-            run_detached("sh", "-c", button.get("command", ""))
-
     def read_control(self):
         command = self.control.recv(200).decode(errors="ignore")
         m = re.fullmatch(r"timer (\d{1,5})", command)
         if m:
             self.send(f"T {int(m[1])}\n")
+        m = re.fullmatch(r"wifi ([^\t\r\n]{1,32})\t([^\t\r\n]{0,63})", command)  # the network and password go straight to the knob, which keeps them
+        if m:
+            self.send(f"WIFI {m[1]}\t{m[2]}\n")
+        elif command == "wifi-forget":
+            self.send("WIFI\n")
 
     def reload_config(self):
         stamp = knob_config.stamp()
@@ -500,6 +612,9 @@ class Program:
             return
         self.config_stamp, old = stamp, self.config
         self.config = knob_config.load()
+        if old.get("usb_on_top", True) != self.config.get("usb_on_top", True):
+            # The knob has its own orientation setting now, so this is only told when it is changed here, not on every tick
+            self.send(f"R {int(self.config.get('usb_on_top', True))}\n")
         if any(old.get(k) != self.config.get(k) for k in ("latitude", "longitude", "units")):
             self.weather.stopped.set()
             self.weather = Weather(self.config)
@@ -514,11 +629,10 @@ class Program:
             if not self.printing:
                 subprocess.Popen(["notify-send", "-a", knob_config.APP_NAME, label, "Alarm"])
         self.ringer.tick()
-        self.send(f"P {knob_config.page_digits(self.config)}\n")
-        self.send(f"R {int(self.config.get('usb_on_top', True))}\n")
-        self.send("D " + "\t".join(clean(b.get("label", "?"), 20) for b in knob_config.buttons(self.config)) + "\n")
         self.send(self.stats.line())
+        self.send(self.network.line())
         self.send(self.media.lines())
+        self.send_cover()
         self.send(clock_line(self.config))
         self.send(self.weather.line())
         self.send(usage_line(self.config))

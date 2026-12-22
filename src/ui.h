@@ -8,29 +8,47 @@
 #include <string.h>
 #include "font.h"
 
+// The weather pictures: small animated bitmaps, loaded from the SD card into memory when the knob starts (src/main.cpp, loadWeather).
+// Colour is RGB565 and alpha 8 bit, frames one after another, WEATHER_ART pixels square. See tools/make_weather.py.
+constexpr int WEATHER_ART = 80;
+struct WeatherArt {
+  const uint16_t *color = nullptr;
+  const uint8_t *alpha = nullptr;
+  int frames = 1, loopMs = 0, shiftX = 0, shiftY = 0;  // shift: how far the picture is off the middle of its frame
+};
+inline WeatherArt kWeatherLine[10], kWeatherFlat[10];  // outlines, and coloured and flat; in the order of Icon after ICON_NONE
+
 constexpr int SCREEN = 360;
 
-constexpr int SCROLL_SPEED_MAX = 10;
+constexpr int PAD_RADIUS = 162;  // the touchpad; a touch outside it is for the notification and menu swipes
 constexpr int QUICK_BUTTONS = 3, QUICK_NOTES = 3;  // QUICK_NOTES: what quickHit says for a tap on the notifications
 constexpr int QUICK_X[QUICK_BUTTONS] = {108, 180, 252}, QUICK_Y = 262;
 constexpr int OK_X = 110, OK_Y = 196, OK_W = 140, OK_H = 60;  // the button that ends an adjustment
-constexpr int MEDIA_BUTTONS_Y = 218, MEDIA_DOTS_Y = 320;  // dots inside the position ring
+constexpr int MEDIA_BUTTONS_Y = 218;
 constexpr int DICE = 6;
 constexpr int DICE_SIDES[DICE] = {4, 6, 8, 10, 12, 20};
+constexpr uint16_t SOFT_GREY = ((200 >> 3) << 11) | ((202 >> 2) << 5) | (210 >> 3);  // the highlight on the settings list, network list and keyboard
 constexpr int SLICE_INNER = 57, SLICE_OUTER = 160;
-constexpr int DECK_STEP = 62;  // pixels between controller buttons
 constexpr int TIMER_CANCEL_MAX_X = 164, TIMER_BUTTONS_Y = 212;  // where a tap cancels a started timer
+constexpr int SWIPE_BACK_MOVE = 48;  // pixels sideways, on the forecast, to go back to the clock
 
-enum Page { PAGE_HOME, PAGE_STATS, PAGE_FORECAST, PAGE_CLAUDE, PAGE_TIMER, PAGE_SCROLL, PAGE_DECK, PAGE_MEDIA, PAGE_DICE, PAGE_COUNT };
+enum Page { PAGE_HOME, PAGE_STATS, PAGE_SCROLL, PAGE_MEDIA, PAGE_DICE, PAGE_MEMO, PAGE_SETTINGS, PAGE_COUNT };
 
 struct Stats {
   int cpu = 0, cpuTemp = 0, ram = 0, ramTenthsGb = 0, gpu = 0, gpuTemp = 0;
+  uint32_t netDown = 0, netUp = 0;  // bytes per second
+};
+
+// A cover image: 16 bit pixels, as the screen has them.
+struct Art {
+  const uint16_t *pixels = nullptr;
+  int w = 0, h = 0;
 };
 
 // Text as the PC formats it; the weather is empty until it is known.
 struct Clock {
   char time[8] = "", ampm[4] = "", date[16] = "", day[4] = "", city[32] = "";
-  char temp[12] = "", sky[32] = "", range[32] = "";
+  char temp[12] = "", sky[32] = "", range[32] = "", wind[20] = "";  // wind: speed, unit and direction (12 mph NW)
   int icon = 0;
 };
 
@@ -65,15 +83,54 @@ class Ui {
  public:
   explicit Ui(uint16_t *frame) : fb(frame) {}
 
+  // CPU and RAM as two rings round the edge, like the Claude limits, the network speeds in the middle.
   void stats(const Stats &s) {
     clear();
-    char detail[24];
-    snprintf(detail, sizeof detail, "%d°", s.cpuTemp);
-    gauge(110, 132, "CPU", s.cpu, detail, LAVENDER);
-    snprintf(detail, sizeof detail, "%d°", s.gpuTemp);
-    gauge(250, 132, "GPU", s.gpu, detail, CREAM);
-    snprintf(detail, sizeof detail, "%d.%d GB", s.ramTenthsGb / 10, s.ramTenthsGb % 10);
-    gauge(180, 254, "RAM", s.ram, detail, MINT);
+    // blue for the CPU, green for the memory, purple for the graphics card; each turns its own warning colour near full: the CPU red, the memory orange, the graphics card yellow
+    const uint16_t colors[3] = {rgb(86, 156, 255), rgb(112, 214, 128), rgb(190, 108, 240)};
+    const uint16_t warning[3] = {rgb(236, 58, 58), rgb(255, 140, 40), rgb(255, 214, 64)};  // red, orange, yellow
+    const int percents[3] = {s.cpu, s.ram, s.gpu};
+    const float radii[3] = {172, 164, 156};
+    // the rings stop a little short of where the labels reach when they are all at their widest
+    const char *labels[3] = {"CPU", "RAM", "GPU"}, *widest[3] = {"100%", "100%", "100%"};
+    const float halfGap = (edgeSpan(labels, widest, 3) / 2.0f + 18) / 175 * 57.29578f;  // degrees either side of straight down
+    const float start = 180 + halfGap, sweep = 360 - 2 * halfGap;
+    char values[3][8];
+    uint16_t shown[3];
+    const char *rests[3] = {values[0], values[1], values[2]};
+    for (int i = 0; i < 3; i++) {
+      shown[i] = percents[i] >= 90 ? warning[i] : colors[i];
+      arc(180, 180, radii[i], 5, start, sweep, TRACK);
+      if (percents[i] > 0) arc(180, 180, radii[i], 5, start, sweep / 100 * (percents[i] > 100 ? 100 : percents[i]), shown[i]);
+      snprintf(values[i], sizeof values[i], "%d%%", percents[i]);
+    }
+    edgeLabels(labels, rests, shown, 3, widest);
+    netRow(146, false, s.netDown, rgb(72, 212, 196));  // teal down, orange up
+    netRow(216, true, s.netUp, rgb(255, 150, 70));
+  }
+
+  // A speed with an arrow in front, centred on cy.
+  void netRow(int cy, bool up, uint32_t bytesPerSecond, uint16_t color) {
+    char value[12];
+    const char *unit;
+    if (bytesPerSecond >= 1000000) {
+      const float mb = bytesPerSecond / 1e6f;
+      snprintf(value, sizeof value, mb >= 100 ? "%.0f" : "%.1f", mb);
+      unit = "MB/s";
+    } else {
+      snprintf(value, sizeof value, "%u", (unsigned)((bytesPerSecond + 500) / 1000));
+      unit = "KB/s";
+    }
+    constexpr float K = 0.62f;  // the speed is drawn in the proportional number font, scaled down
+    const int arrowW = 24, gap = 12, vw = lroundf(width(kTemp, value) * K), uw = width(kSmall, unit);
+    int x = (SCREEN - (arrowW + gap + vw + 8 + uw)) / 2;
+    const float ax = x + arrowW / 2.0f, dir = up ? -1.0f : 1.0f;  // the arrow points down or up
+    stroke(ax, cy - 12 * dir, ax, cy + 12 * dir, 2.6f, color);
+    stroke(ax - 9, cy + 3 * dir, ax, cy + 12 * dir, 2.6f, color);
+    stroke(ax + 9, cy + 3 * dir, ax, cy + 12 * dir, 2.6f, color);
+    x += arrowW + gap;
+    textScaled(kTemp, x, cy + 17, value, WHITE, K);
+    text(kSmall, x + vw + 8, cy + 17, unit, GREY);
   }
 
   void volume(int percent, bool muted, const char *title, const char *artist) {
@@ -91,26 +148,219 @@ class Ui {
     pill(media ? 272 : 256, muted ? "Muted" : "Volume", muted ? RED : CARD, muted ? INK : WHITE);
   }
 
-  void clock(const Clock &c) {
+  // The clock. timerLeft: seconds on a started timer, or -1 for none; the button beside the weather opens the timer.
+
+  // usage: the Claude limits as bars round the edge, or null for none.
+  void clock(const Clock &c, int timerLeft = -1, int timerTotal = 0, bool timerRunning = false, const Usage *usage = nullptr) {
     clear();
+    if (usage) usageBars(*usage);
     int dateWidth = width(kSmall, c.date), dayWidth = width(kSmall, c.day) + 16;
     int x = (SCREEN - dateWidth - 8 - dayWidth) / 2;
-    text(kSmall, x, 84, c.date, WHITE);
-    if (c.day[0]) box(x + dateWidth + 8, 62, dayWidth, 30, 9, CHIP);
-    text(kSmall, x + dateWidth + 16, 84, c.day, LAVENDER);
-    int w = width(kClock, c.time), suffix = c.ampm[0] ? 4 + width(kTiny, c.ampm) : 0;
-    x = (SCREEN - w - suffix) / 2;
-    text(kClock, x, 178, c.time, WHITE);
-    text(kTiny, x + w + 4, 178, c.ampm, GREY);
+    text(kSmall, x, 76, c.date, WHITE);
+    if (c.day[0]) box(x + dateWidth + 8, 54, dayWidth, 30, 9, CHIP);
+    text(kSmall, x + dateWidth + 16, 76, c.day, LAVENDER);
+    if (timerLeft >= 0) {
+      timerClock(c, timerLeft, timerTotal, timerRunning);
+    } else {
+      int w = width(kClock, c.time), suffix = c.ampm[0] ? 4 + width(kTiny, c.ampm) : 0;
+      x = (SCREEN - w - suffix) / 2;
+      text(kClock, x, 178, c.time, WHITE);
+      text(kTiny, x + w + 4, 178, c.ampm, GREY);
+    }
     if (!c.temp[0]) return;
-    int iconWidth = c.icon ? 44 : 0;
-    int inner = iconWidth + width(kMedium, c.temp);
-    box((SCREEN - inner - 36) / 2, 204, inner + 36, 48, 24, CARD);
-    icon(c.icon, (SCREEN - inner) / 2 + 16, 228, 0.6f, CARD);
-    text(kMedium, (SCREEN - inner) / 2 + iconWidth, 238, c.temp, WHITE);
-    fitted(kSmall, 281, c.sky, 260, WHITE);
-    fitted(kTiny, 306, c.range, 200, GREY);
+    // A shape cut into the dial like a complication, its outer edge following the usage bars, in a solid colour for the weather.
+    const uint16_t fill = weatherFill(c.icon);
+    const bool dark = weatherDarkText(c.icon);
+    const uint16_t ink = dark ? rgb(18, 16, 26) : WHITE, dim = mix(fill, ink, dark ? 215 : 205);
+    complication(200, 154, 24, fill);
+    // the description small across the top, a big icon and temperature, the high and low arced above the bottom edge
+    char high[20] = "", low[20] = "";
+    const char *l = strstr(c.range, " L");
+    if (l) {
+      const char *h = c.range[0] == 'H' ? c.range + 1 : c.range;
+      while (*h == ' ') h++;
+      snprintf(high, sizeof high, "H %.*s", (int)(l - h), h);
+      snprintf(low, sizeof low, "L %s", l + 2 + (l[2] == ' '));
+    }
+    fitted(kTiny, 221, c.sky, 240, dim);
+    constexpr float K = 0.62f, S = 1.05f;  // the temperature is a proportional number font, scaled down; the icon's scale
+    // two sections, the icon in the left one and the temperature in the right one, each centred in its own
+    const float scale = fminf(K, 100.0f / width(kTemp, c.temp));  // three digits and a minus sign shrink to fit
+    const int tempW = lroundf(width(kTemp, c.temp) * scale), row = 262;
+    // the card narrows towards its curved bottom: each section is centred on half the width it has where the content ends
+    const float below = row + 24 - SCREEN / 2.0f, half = sqrtf(154.0f * 154.0f - below * below);
+    const int leftMid = lroundf(SCREEN / 2.0f - half / 2), rightMid = lroundf(SCREEN / 2.0f + half / 2);
+    if (c.icon) {
+      icon(c.icon, leftMid, row, S, fill, dark);
+      stroke(SCREEN / 2, row - 24, SCREEN / 2, row + 24, 0.8f, mix(fill, ink, 60));
+    }
+    const int tempMid = c.icon ? rightMid : SCREEN / 2;
+    textScaled(kTemp, tempMid - tempW / 2, row + 9, c.temp, ink, scale);
+    if (c.wind[0]) textScaled(kTiny, tempMid - lroundf(width(kTiny, c.wind) * 0.82f / 2), row + 29, c.wind, dim, 0.82f);  // the wind under it, a little smaller
+    if (l) {
+      const float radius = 144, gap = 12;
+      const int hw = width(kTiny, high), lw = width(kTiny, low), total = hw + gap + lw;
+      arcText(kTiny, radius, (-total / 2.0f + hw / 2.0f) / radius, high, ink);
+      arcText(kTiny, radius, (-total / 2.0f + hw + gap + lw / 2.0f) / radius, low, dim);
+    }
   }
+
+
+
+  // The 5 hour and 7 day limits as two bars round the edge, open at the bottom, with when they reset curved along the edge in the opening, the labels in the bars' colours and the times in white.
+  void usageBars(const Usage &u) {
+    struct Bar { int percent; float radius; uint16_t color; const char *label, *reset; };
+    const Bar bars[] = {{u.fiveHour, 172, CORAL, "5h", u.fiveReset}, {u.sevenDay, 164, rgb(176, 156, 236), "7d", u.sevenReset}};
+    const char *labels[2], *rests[2];
+    uint16_t colors[2];
+    int n = 0;
+    for (const Bar &b : bars) {
+      if (b.percent < 0) continue;
+      labels[n] = b.label;
+      rests[n] = !strncmp(b.reset, "resets in ", 10) ? b.reset + 10 : !strncmp(b.reset, "resets ", 7) ? b.reset + 7 : b.reset;
+      colors[n++] = b.percent >= 90 ? RED : b.color;
+    }
+    // the widest each can be (the widest digit in every place), so the labels stay put as the times count down
+    char digit[2] = "0", widestFive[8], widestSeven[8];
+    for (char d = '1'; d <= '9'; d++) {
+      char t[2] = {d, 0};
+      if (width(kTiny, t) > width(kTiny, digit)) digit[0] = d;
+    }
+    snprintf(widestFive, sizeof widestFive, "%sh %s%sm", digit, digit, digit);
+    snprintf(widestSeven, sizeof widestSeven, "%sd %s%sh", digit, digit, digit);
+    const char *widest[2] = {widestFive, widestSeven};
+    const char *reserve[2];
+    int r = 0;
+    for (const Bar &b : bars) if (b.percent >= 0) reserve[r++] = widest[&b - bars];
+    // the bars stop short of the labels by as much as the labels are apart from each other (and the round ends of the bars)
+    const float halfGap = (edgeSpan(labels, reserve, n) / 2.0f + EDGE_GAP + 2.5f) / 175.0f * 57.29578f;
+    for (const Bar &b : bars) {
+      if (b.percent < 0) continue;
+      arc(180, 180, b.radius, 5, 180 + halfGap, 360 - 2 * halfGap, TRACK);
+      if (b.percent > 0) arc(180, 180, b.radius, 5, 180 + halfGap, (360 - 2 * halfGap) * (b.percent > 100 ? 100 : b.percent) / 100.0f, b.percent >= 90 ? RED : b.color);
+    }
+    edgeLabels(labels, rests, colors, n, reserve);
+  }
+
+  static constexpr int EDGE_GAP = 14;  // between two labels along the bottom edge (three are closer)
+  // One or two labels along the bottom edge, in the opening of the rings: the name in a colour, what follows it in white.
+  // How wide the labels are along the edge, spaced for their widest case.
+  int edgeSpan(const char *const *labels, const char *const *reserve, int n) {
+    const int gap = n > 2 ? 10 : EDGE_GAP;
+    int total = 0;
+    for (int i = 0; i < n; i++) {
+      char label[8];
+      snprintf(label, sizeof label, "%s ", labels[i]);
+      total += width(kTiny, label) + width(kTiny, reserve[i]) + (i ? gap : 0);
+    }
+    return total;
+  }
+
+  // reserve, if given, is what each one is spaced for (their widest case), so they stay where they are as the numbers change.
+  void edgeLabels(const char *const *labels, const char *const *rests, const uint16_t *colors, int n, const char *const *reserve = nullptr) {
+    const int gap = n > 2 ? 10 : EDGE_GAP;
+    int slots[3] = {0, 0, 0}, labelWidths[3] = {0, 0, 0}, total = 0;
+    for (int i = 0; i < n; i++) {
+      char label[8];
+      snprintf(label, sizeof label, "%s ", labels[i]);
+      labelWidths[i] = width(kTiny, label);  // the name and the space after it
+      const int shown = width(kTiny, rests[i]), spare = reserve ? width(kTiny, reserve[i]) : 0;
+      slots[i] = labelWidths[i] + (shown > spare ? shown : spare);  // never narrower than what is shown
+      total += slots[i] + (i ? gap : 0);
+    }
+    int at = -total / 2;
+    for (int i = 0; i < n; i++) {
+      const float r = 175;
+      arcText(kTiny, r, (at + width(kTiny, labels[i]) / 2.0f) / r, labels[i], colors[i]);
+      arcText(kTiny, r, (at + labelWidths[i] + width(kTiny, rests[i]) / 2.0f) / r, rests[i], WHITE);
+      at += slots[i] + gap;
+    }
+  }
+
+  // The colour of the weather. Bright ones take dark text, deep ones white.
+  static uint16_t weatherFill(int kind) {
+    switch (kind) {
+      case ICON_SUN: return rgb(255, 200, 56);
+      case ICON_MOON: return rgb(66, 70, 168);
+      case ICON_PARTLY_DAY: return rgb(122, 200, 255);
+      case ICON_PARTLY_NIGHT: return rgb(52, 76, 160);
+      case ICON_CLOUD: return rgb(176, 190, 214);
+      case ICON_FOG: return rgb(204, 204, 214);
+      case ICON_RAIN: return rgb(92, 160, 255);
+      case ICON_SLEET: return rgb(104, 214, 224);
+      case ICON_SNOW: return rgb(206, 232, 255);
+      case ICON_STORM: return rgb(190, 150, 255);
+      default: return rgb(176, 184, 204);
+    }
+  }
+  static bool weatherDarkText(int kind) { return kind != ICON_MOON && kind != ICON_PARTLY_NIGHT; }
+
+  // A cap of the dial: the part of a circle round the middle (radius) below top, corners rounded.
+  void complication(int top, float radius, float corner, uint16_t color) {
+    for (int y = top - 1; y < SCREEN; y++) {
+      for (int x = 0; x < SCREEN; x++) {
+        const float dx = x + 0.5f - SCREEN / 2.0f, dy = y + 0.5f - SCREEN / 2.0f;
+        const float a = sqrtf(dx * dx + dy * dy) - radius + corner, b = top - (y + 0.5f) + corner;
+        const float d = sqrtf(fmaxf(a, 0) * fmaxf(a, 0) + fmaxf(b, 0) * fmaxf(b, 0)) + fminf(fmaxf(a, b), 0) - corner;
+        const float coverage = 0.5f - d;
+        if (coverage <= 0) continue;
+        uint16_t &p = fb[y * SCREEN + x];
+        p = coverage >= 1 ? color : mix(p, color, (int)(coverage * 255));
+      }
+    }
+  }
+
+  // With a timer going: the time smaller inside a pill whose outline drains as the timer runs down, the countdown below it.
+  void timerClock(const Clock &c, int left, int total, bool running) {
+    constexpr float K = 0.68f;
+    const int digits = lroundf(width(kClock, c.time) * K), suffix = c.ampm[0] ? 5 + width(kTiny, c.ampm) : 0;
+    const int w = digits + suffix + 56, h = 94, cy = 142;  // halfway between the date (ends at 84) and the weather (starts at 200)
+    pillOutline(SCREEN / 2, cy, w, h, 4, 1, TRACK);
+    if (total > 0 && left > 0) pillOutline(SCREEN / 2, cy, w, h, 4, (float)left / total, running ? CREAM : GREY);
+    const int x = (SCREEN - digits - suffix) / 2;
+    textScaled(kClock, x, 153, c.time, WHITE, K);
+    text(kTiny, x + digits + 5, 153, c.ampm, GREY);
+    char t[12];
+    snprintf(t, sizeof t, "%d:%02d", left / 60, left % 60);
+    const uint16_t color = running ? WHITE : GREY;
+    const int tw = width(kSmall, t), gap = 7, size = 18, at = (SCREEN - (size + gap + tw)) / 2;
+    const int ix = at + size / 2, iy = 182 - 7;  // a small stopwatch, level with the numbers
+    arc(ix, iy + 1, 7, 1.6f, 0, 360, running ? CREAM : GREY);
+    stroke(ix - 2, iy - 8, ix + 2, iy - 8, 1.4f, running ? CREAM : GREY);
+    stroke(ix, iy + 1, ix + 3, iy - 2, 1.4f, running ? CREAM : GREY);
+    text(kSmall, at + size + gap, 182, t, color);
+  }
+
+  // The outline of a pill, from the top middle clockwise, as much of it as fraction (0-1).
+  void pillOutline(int cx, int cy, int w, int h, float pen, float fraction, uint16_t color) {
+    const float r = h / 2.0f, a = (w - h) / 2.0f, pi = 3.14159f, whole = 2 * (w - h) + 2 * pi * r;
+    const float s1 = a, s2 = s1 + pi * r, s3 = s2 + (w - h), s4 = s3 + pi * r;
+    auto at = [&](float t, float &x, float &y) {
+      if (t < s1) x = cx + t, y = cy - r;
+      else if (t < s2) x = cx + a + r * sinf((t - s1) / r), y = cy - r * cosf((t - s1) / r);
+      else if (t < s3) x = cx + a - (t - s2), y = cy + r;
+      else if (t < s4) x = cx - a - r * sinf((t - s3) / r), y = cy + r * cosf((t - s3) / r);
+      else x = cx - a + (t - s4), y = cy - r;
+    };
+    const float end = whole * (fraction > 1 ? 1 : fraction);
+    float px, py;
+    at(0, px, py);
+    for (float t = 3; t < end + 3; t += 3) {
+      float x, y;
+      at(t < end ? t : end, x, y);
+      stroke(px, py, x, y, pen / 2, color);
+      px = x, py = y;
+    }
+  }
+
+  // A tap on the title and artist of now playing opens the scrub screen.
+  static bool titleHit(int x, int y) { return y > 56 && y < 166 && x > 30 && x < 330; }
+
+  // A tap on the time opens the timer.
+  static bool timeHit(int x, int y) { return y > 98 && y < 196 && abs(x - SCREEN / 2) < 165; }
+
+  // The weather on the clock: its pill and the words below it.
+  static bool weatherHit(const Clock &c, int x, int y) { return c.temp[0] && y > 196 && hypotf(x - SCREEN / 2.0f, y - SCREEN / 2.0f) < 158; }  // the whole card, to its curved edge
 
   void forecast(const Clock &c, const Day *days) {
     if (!days[0].name[0]) return message("No forecast yet");
@@ -119,7 +369,7 @@ class Ui {
     cut(city, kTiny, c.city, 150);
     if (city[0]) pill(63, city, CARD, WHITE);
     int iconWidth = c.icon ? 66 : 0, x = (SCREEN - iconWidth - width(kNumber, c.temp)) / 2;
-    icon(c.icon, x + 26, 124, 0.95f, 0);
+    icon(c.icon, x + 26, 124, 0.95f, 0, false, true);
     text(kNumber, x + iconWidth, 150, c.temp, WHITE);
     char now[80];
     snprintf(now, sizeof now, "%s", c.sky);
@@ -131,22 +381,13 @@ class Ui {
       char temps[28];
       snprintf(temps, sizeof temps, "%s %s", days[i].high, days[i].low);
       centeredAt(kTiny, cx, 244, days[i].name, LAVENDER);
-      icon(days[i].icon, cx, 266, 0.55f, 0);
+      icon(days[i].icon, cx, 266, 0.55f, 0, false, true);
       int w = width(kTiny, temps), left = cx - w / 2;
       text(kTiny, left, 304, days[i].high, WHITE);
       text(kTiny, left + w - width(kTiny, days[i].low), 304, days[i].low, GREY);
       if (i == 1) centeredAt(kTiny, cx, 326, days[i].chance, SKY_BLUE);
       else centeredAt(kTiny, cx + (i - 1) * -14, 326, days[i].chance, SKY_BLUE);
     }
-  }
-
-  void usage(const Usage &u) {
-    if (u.fiveHour < 0 && u.sevenDay < 0) return message("No Claude data yet");
-    clear();
-    centered(kSmall, 66, "Claude", CORAL);
-    limit(84, "5 hours", u.fiveHour, u.fiveReset);
-    limit(184, "7 days", u.sevenDay, u.sevenReset);
-    centered(kTiny, 306, u.note, GREY);
   }
 
   void timer(int seconds, int total, bool started, bool running) {
@@ -192,63 +433,315 @@ class Ui {
   }
 
   // Unread notifications, or else the time.
-  void topLine(int count, const char *time) {
-    if (count <= 0) return centered(kTiny, 36, time, GREY);
+  // The time, or the count of unread notifications, at the top; lower and larger when rings run round the edge (below them).
+  void topLine(int count, const char *time, bool belowRings = false) {
+    const int down = belowRings ? 46 : 0;
+    if (count <= 0) return belowRings ? centered(kMedium, 82, time, GREY) : centered(kTiny, 36, time, GREY);
     char n[4];
     snprintf(n, sizeof n, "%d", count > 9 ? 9 : count);
     if (count > 9) strcat(n, "+");
-    disc(180, 28, 16, LAVENDER);
-    centered(kTiny, 34, n, INK);
+    disc(180, 28 + down, 16, LAVENDER);
+    centered(kTiny, 34 + down, n, INK);
   }
 
-  void scroll(int position, int speed) {
+  // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
+  // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
+  static constexpr int SETTING_COUNT = 5, SETTING_STEP = 62;
+  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop) {
     clear();
-    arc(180, 180, 160, 12, 0, 360, TRACK);
-    float a = position * 15 / 57.29578f;
-    disc(180 + 160 * sinf(a), 180 - 160 * cosf(a), 13, 0);
-    disc(180 + 160 * sinf(a), 180 - 160 * cosf(a), 9, SKY_BLUE);
-    char n[8];
-    snprintf(n, sizeof n, "%d", speed);
-    centered(kNumber, 206, n, WHITE);
-    pill(256, "Scroll speed", CARD, WHITE);
-    disc(66, 180, 26, CARD);
-    stroke(57, 180, 75, 180, 2, speed > 1 ? SKY_BLUE : TRACK);
-    disc(294, 180, 26, CARD);
-    stroke(285, 180, 303, 180, 2, speed < SCROLL_SPEED_MAX ? SKY_BLUE : TRACK);
-    stroke(294, 171, 294, 189, 2, speed < SCROLL_SPEED_MAX ? SKY_BLUE : TRACK);
-  }
-
-  void pageDots(int current, int count, int y = 347) {
-    if (count < 2 || current < 0) return;
-    float half = (count - 1) * 6;
-    stroke(180 - half, y, 180 + half, y, 8, 0);  // clear of a ring behind
-    for (int p = 0; p < count; p++)
-      disc(180 - half + p * 12, y, p == current ? 4 : 3, p == current ? WHITE : rgb(92, 88, 100));
-  }
-
-  void message(const char *text) {
-    clear();
-    centered(kMedium, 188, text, GREY);
-  }
-
-  // Buttons that act on the PC. scroll = the one in the middle, between two while moving.
-  void deck(const char (*labels)[24], int count, float scroll, bool pressed) {
-    if (!count) return message("No buttons yet");
-    clear();
-    for (int i = 0; i < count; i++) {
-      const float d = i - scroll, away = fabsf(d);
+    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation"};
+    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom"};
+    for (int i = 0; i < SETTING_COUNT; i++) {
+      const float away = fabsf(i - selected);
       if (away > 2.4f) continue;
       auto between = [&](float at0, float at1, float at2) {
         return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1);
       };
-      const int w = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf(d * DECK_STEP);
+      const int w = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf((i - selected) * SETTING_STEP);
       const bool middle = away < 0.5f;
-      uint16_t fill = away < 1 ? mix(CARD, pressed ? MINT : LAVENDER, (int)(255 * fmaxf(0, 1 - away * 1.6f)))
-                               : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
+      const uint16_t fill = away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
       box((SCREEN - w) / 2, cy - h / 2, w, h, h / 2, fill);
-      fitted(middle ? kSmall : kTiny, cy + (middle ? 8 : 6), labels[i], w - 40,
-             away < 0.3f ? INK : away < 1.5f ? WHITE : GREY);
+      const uint16_t ink = away < 0.3f ? INK : away < 1.5f ? WHITE : GREY;
+      settingIcon(i, (SCREEN - w) / 2 + h / 2 + 6, cy, h / 50.0f, ink);
+      if (middle) {  // the name over its value
+        centered(kTiny, cy - 4, names[i], away < 0.3f ? rgb(70, 72, 80) : GREY);
+        fitted(kSmall, cy + 20, values[i], w - 2 * h - 10, away < 0.3f ? INK : WHITE);
+      } else {
+        fitted(kTiny, cy + 6, names[i], w - 2 * h - 4, ink);  // only its name until it is in the middle
+      }
     }
+  }
+
+  // Networks the knob found, as the same list of pills that scrolls past the middle. The one in the middle is the one to join.
+  void wifiList(float selected, const char *const *names, const int *bars, const bool *locked, int count) {
+    clear();
+    if (!count) return message("No networks found");
+    centered(kTiny, 40, "Choose a network", GREY);
+    for (int i = 0; i < count; i++) {
+      const float away = fabsf(i - selected);
+      if (away > 2.4f) continue;
+      auto between = [&](float at0, float at1, float at2) {
+        return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1);
+      };
+      const int w = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf((i - selected) * SETTING_STEP);
+      const bool middle = away < 0.5f;
+      const uint16_t fill = away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
+      const uint16_t ink = away < 0.3f ? INK : away < 1.5f ? WHITE : GREY;
+      box((SCREEN - w) / 2, cy - h / 2, w, h, h / 2, fill);
+      const float s = h / 50.0f;
+      const int ix = (SCREEN - w) / 2 + h / 2 + 6;
+      for (int b = 1; b <= 3; b++) arc(ix, cy + 9 * s, 6 * b * s, 2.6f * s, 315, 90, b <= bars[i] ? ink : mix(fill, ink, 70));  // signal strength
+      disc(ix, cy + 9 * s, 2.4f * s, ink);
+      if (locked[i]) {  // a padlock on the right
+        const int lx = (SCREEN + w) / 2 - h / 2 - 6;
+        box(lx - 7 * s, cy - 1 * s, 14 * s, 11 * s, 2.5f * s, ink);
+        arc(lx, cy - 1 * s, 4.5f * s, 2 * s, 270, 180, ink);
+      }
+      fitted(middle ? kSmall : kTiny, cy + (middle ? 8 : 6), names[i], w - 2 * h - 4, ink);
+    }
+  }
+
+  // The keyboard works on the bottom half of the screen with nine wedges: five on an outer half ring and four inside, in both of
+  // its two layers. The first layer has the nine groups. Pressing one opens its keys in the same wedges, with the pressed
+  // wedge left blank: lift there (or off the keys) to type nothing, or slide to a key (it lights up) and lift there. The top half has what has been typed, with delete, space, shift and OK.
+  static constexpr int KEY_GROUPS = 9, KEY_OUTSIDE = 5;
+  // Every character is on one of the nine: its letters, a digit and a few symbols, in alphabetical order (so all 68 fit,
+  // eight or nine keys behind each wedge). The groups are named by their letters, like the keys of a phone.
+  static constexpr const char *KEY_SETS[KEY_GROUPS] = {"abc1@._-", "def2!?#$", "ghi3%&*+", "jkl4=/\\|", "mno5()[]",
+                                                       "pqr6{}<>", "stu7:;,~", "vwx8'\"`^", "yz90"};
+  static constexpr float KEY_INNER = 26, KEY_INNER_TOP = 112, KEY_OUTER_BOTTOM = 116, KEY_OUTER = 172;
+  // The letters at the start of a group, as its name.
+  static void keyName(int group, char *out) {
+    int n = 0;
+    for (const char *c = KEY_SETS[group]; isalpha((unsigned char)*c); c++) out[n++] = *c;
+    out[n] = 0;
+  }
+
+  // The middle of a wedge (0 to 4 outside from the left, 5 to 8 inside from the left), where its label goes.
+  static void keySlotCentre(int slot, float &x, float &y) {
+    const bool outside = slot < KEY_OUTSIDE;
+    const float step = 180.0f / (outside ? KEY_OUTSIDE : KEY_GROUPS - KEY_OUTSIDE), at = outside ? 144 : 72;
+    const float mid = (270 - ((outside ? slot : slot - KEY_OUTSIDE) + 0.5f) * step) / 57.29578f;
+    x = 180 + at * sinf(mid);
+    y = 180 - at * cosf(mid);
+  }
+  // Which wedge each key of a group goes in: the nearest wedges to the one pressed, which itself is left blank.
+  static void keyOrder(int group, int *slotOf) {
+    float gx, gy, d[KEY_GROUPS];
+    keySlotCentre(group, gx, gy);
+    for (int s = 0; s < KEY_GROUPS; s++) {
+      float x, y;
+      keySlotCentre(s, x, y);
+      d[s] = (x - gx) * (x - gx) + (y - gy) * (y - gy);
+    }
+    bool used[KEY_GROUPS] = {};
+    used[group] = true;  // the wedge that was pressed stays blank: lift there to type nothing
+    for (int i = 0; i < KEY_GROUPS - 1; i++) {
+      int best = -1;
+      for (int s = 0; s < KEY_GROUPS; s++) if (!used[s] && (best < 0 || d[s] < d[best] - 0.5f)) best = s;
+      used[best] = true;
+      slotOf[i] = best;
+    }
+    slotOf[KEY_GROUPS - 1] = -1;
+  }
+  // The key of a group in a wedge, or -1 for none.
+  static int keyAtSlot(int group, int slot) {
+    int slotOf[KEY_GROUPS];
+    keyOrder(group, slotOf);
+    for (int i = 0; i < (int)strlen(KEY_SETS[group]); i++) if (slotOf[i] == slot) return i;
+    return -1;
+  }
+  // What a key of a group types (capitals if shift is on).
+  static char keyChar(int group, int key, int mode) {
+    const char c = KEY_SETS[group][key];
+    return mode ? toupper(c) : c;  // shift and caps lock only change letters
+  }
+
+  // Which wedge a touch is on (0 to 8), or -1 if it is off the keys.
+  static int keyHit(int x, int y) {
+    const float dx = x - 180, dy = y - 180, radius = sqrtf(dx * dx + dy * dy);
+    float angle = atan2f(dx, -dy) * 57.29578f;
+    if (angle < 0) angle += 360;
+    if (radius < KEY_INNER || radius > KEY_OUTER + 8 || angle < 90 || angle >= 270) return -1;
+    const float along = 270 - angle;  // degrees from the left edge
+    if (radius <= KEY_INNER_TOP) return KEY_OUTSIDE + (int)(along / (180.0f / (KEY_GROUPS - KEY_OUTSIDE)));
+    return radius >= KEY_OUTER_BOTTOM ? (int)(along / (180.0f / KEY_OUTSIDE)) : -1;
+  }
+  // The four buttons in the top half: 0 delete, 1 space, 2 shift, 3 OK; -1 for none.
+  static int keyButtonHit(int x, int y) {
+    if (y < 112 || y > 166 || x < 31 || x >= 329) return -1;
+    return (x - 31) / 76 > 3 ? -1 : (x - 31) / 76;
+  }
+  // The box with what has been typed: a tap on it shows or hides the text.
+  static bool keyFieldHit(int x, int y) { return x > 60 && x < 300 && y > 50 && y < 100; }
+
+  // One character, centred on a point by its own shape (a dash or a quote does not sit where it would in a line of text).
+  void glyphCentred(const Font &f, int cx, int cy, char c, uint16_t color) {
+    const Glyph *g = find(f, (unsigned char)c);
+    if (!g) return;
+    const char one[2] = {c, 0};
+    text(f, cx - g->ox - g->w / 2, cy - g->oy - g->h / 2, one, color);
+  }
+
+  // The shift symbol: an arrow pointing up, as an outline or filled; locked adds a bar underneath.
+  void shiftArrow(int cx, int cy, uint16_t color, bool filled, bool locked) {
+    constexpr int tip = -13, shoulder = 0, bottom = 11;
+    if (filled) {
+      for (int y = tip; y <= shoulder; y++) {
+        const int half = (y - tip) * 12 / (shoulder - tip);
+        box(cx - half, cy + y, 2 * half + 1, 1, 0, color);
+      }
+      box(cx - 5, cy + shoulder, 11, bottom - shoulder, 1, color);
+    } else {
+      const float pts[7][2] = {{0, tip}, {12, shoulder}, {5, shoulder}, {5, bottom}, {-5, bottom}, {-5, shoulder}, {-12, shoulder}};
+      for (int i = 0; i < 7; i++) stroke(cx + pts[i][0], cy + pts[i][1], cx + pts[(i + 1) % 7][0], cy + pts[(i + 1) % 7][1], 1.5f, color);
+    }
+    if (locked) box(cx - 6, cy + bottom + 4, 13, 3, 1, color);
+  }
+
+  // group: -1 for the nine groups, otherwise the open group's keys. hot: the wedge under the finger. hidden: dots for the text.
+  void keyboard(const char *title, const char *typed, bool hidden, int group, int mode, int hot = -1) {
+    clear();
+    fitted(kTiny, 40, title, 190, GREY);
+    box(60, 52, 240, 46, 23, CARD);
+    const int len = strlen(typed);
+    if (hidden) {
+      const int shown = len < 10 ? len : 10, x0 = 168 - shown * 8;
+      for (int i = 0; i < shown; i++) disc(x0 + i * 16 + 8, 75, 4.8f, WHITE);
+      box(x0 + shown * 16 + 4, 64, 2, 22, 1, LAVENDER);
+    } else {
+      const char *tail = typed;  // only the end if it is too long to fit
+      while (*tail && width(kSmall, tail) > 168) tail++;
+      const int w = width(kSmall, tail);
+      text(kSmall, 168 - w / 2 - 2, 83, tail, WHITE);
+      box(168 + w / 2 + 2, 64, 2, 22, 1, LAVENDER);
+    }
+    iconCentred(hidden ? 0xf070 : 0xf06e, 270, 75, hidden ? GREY : LAVENDER, 0.62f);  // tap the field to show or hide what has been typed
+    const uint16_t soft = mix(CARD, WHITE, 40);
+    box(31, 116, 70, 46, 16, soft);  // delete
+    stroke(53, 139, 79, 139, 2, WHITE);
+    stroke(53, 139, 61, 131, 2, WHITE);
+    stroke(53, 139, 61, 147, 2, WHITE);
+    box(107, 116, 70, 46, 16, soft);  // space
+    stroke(129, 140, 129, 146, 2, WHITE);
+    stroke(129, 146, 155, 146, 2, WHITE);
+    stroke(155, 146, 155, 140, 2, WHITE);
+    box(183, 116, 70, 46, 16, mode ? LAVENDER : soft);  // shift: an arrow, filled when on, with a bar under it when locked
+    shiftArrow(218, 139, mode ? INK : WHITE, mode > 0, mode == 2);
+    box(259, 116, 70, 46, 16, LAVENDER);  // OK
+    centeredAt(kSmall, 294, 147, "OK", INK);
+
+    // the wedges, in one pass over the lower half; the same nine in both layers
+    int keyOf[KEY_GROUPS];  // the key in each wedge when a group is open, or -1
+    for (int s = 0; s < KEY_GROUPS; s++) keyOf[s] = group < 0 ? s : keyAtSlot(group, s);
+    constexpr float GAP = 1.6f, ROUND = 11;
+    for (int y = 180; y <= 180 + (int)KEY_OUTER; y++) {
+      for (int x = 180 - (int)KEY_OUTER; x <= 180 + (int)KEY_OUTER; x++) {
+        const float dx = x + 0.5f - 180, dy = y + 0.5f - 180, radius = sqrtf(dx * dx + dy * dy);
+        if (radius < KEY_INNER - 1 || radius > KEY_OUTER + 1) continue;
+        float angle = atan2f(dx, -dy) * 57.29578f;
+        if (angle < 0) angle += 360;
+        if (angle < 90 || angle >= 270) continue;
+        const float along = 270 - angle;  // degrees from the left edge
+        float r0 = KEY_INNER, r1 = KEY_INNER_TOP, step = 180.0f / (KEY_GROUPS - KEY_OUTSIDE);
+        int first = KEY_OUTSIDE;
+        if (radius >= KEY_OUTER_BOTTOM - 1) r0 = KEY_OUTER_BOTTOM, r1 = KEY_OUTER, step = 180.0f / KEY_OUTSIDE, first = 0;
+        else if (radius > KEY_INNER_TOP + 1) continue;
+        const int i = (int)(along / step);
+        const int slot = first + i;
+        const float into = (along - i * step) * radius * 0.0174533f, toNext = (step - (along - i * step)) * radius * 0.0174533f;
+        const float side = fminf(into, toNext) - GAP - ROUND, rim = fminf(radius - r0, r1 - radius) - ROUND;
+        const float inside = side < 0 && rim < 0 ? ROUND - sqrtf(side * side + rim * rim) : fminf(side, rim) + ROUND;
+        const float coverage = inside + 0.5f;
+        const uint16_t fill = slot == hot && keyOf[slot] >= 0 ? LAVENDER : keyOf[slot] < 0 ? mix(CARD, 0, 150) : CARD;  // empty wedges are dim
+        if (coverage >= 1) fb[y * SCREEN + x] = fill;
+        else if (coverage > 0) fb[y * SCREEN + x] = mix(fb[y * SCREEN + x], fill, (int)(coverage * 255));
+      }
+    }
+    for (int s = 0; s < KEY_GROUPS; s++) {
+      if (keyOf[s] < 0) continue;
+      float fx, fy;
+      keySlotCentre(s, fx, fy);
+      const int cx = lroundf(fx), cy = lroundf(fy);
+      const uint16_t ink = s == hot ? INK : WHITE;
+      if (group < 0) {
+        char name[8];
+        keyName(s, name);
+        centeredAt(kSmall, cx, cy + 2, name, ink);
+        const char *hint = KEY_SETS[s] + strlen(name);  // the digit and symbols behind it, much smaller
+        textScaled(kTiny, cx - (int)(width(kTiny, hint) * 0.62f / 2), cy + 19, hint, s == hot ? INK : GREY, 0.62f);
+      } else {
+        glyphCentred(kMedium, cx, cy, keyChar(group, keyOf[s], mode), ink);
+      }
+    }
+  }
+
+  // A small picture for each setting; s scales it with the pill.
+  // An icon from the Font Awesome glyphs in kIcon, centred on a point by its own shape, at k times its size.
+  void iconCentred(uint32_t code, float cx, float cy, uint16_t color, float k = 1) {
+    const Glyph *g = find(kIcon, code);
+    if (!g || g->code != code) return;
+    const char utf8[4] = {(char)(0xE0 | (code >> 12)), (char)(0x80 | ((code >> 6) & 0x3F)), (char)(0x80 | (code & 0x3F)), 0};
+    textScaled(kIcon, lroundf(cx - (g->ox + g->w / 2.0f) * k), lroundf(cy - (g->oy + g->h / 2.0f) * k), utf8, color, k);
+  }
+
+  // The icon for each setting (Wi-Fi, location, units, clock), sized by s (1 on the middle pill).
+  void settingIcon(int which, int x, int y, float s, uint16_t color) {
+    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d};
+    iconCentred(codes[which], x, y, color, 0.8f * s);
+  }
+
+  // Which entry of a scrolling list of pills (the networks) a touch is on, or -1.
+  static int listHit(int y, int selected, int count) {
+    const int i = selected + (int)lroundf((y - 180) / (float)SETTING_STEP);
+    return i >= 0 && i < count && abs(y - (180 + (i - selected) * SETTING_STEP)) < 30 ? i : -1;
+  }
+
+  // Voice memo: hold the screen to record, let go to stop. state: 0 ready, 1 recording, 2 saved, 3 a problem (note says what).
+  // seconds: how long the recording is, level 0 to 1: how loud it is now, count and freeMinutes: what is on the card.
+  static constexpr int MEMO_RADIUS = 76, MEMO_CY = 168;
+  static bool memoHit(int x, int y) { return hypotf(x - 180, y - MEMO_CY) < MEMO_RADIUS + 36; }
+  void memo(int state, int seconds, float level, int count, int freeMinutes, const char *note) {
+    clear();
+    const uint16_t red = rgb(255, 107, 107), color = state == 1 ? red : state == 2 ? MINT : state == 3 ? CARD : CORAL;
+    centered(kSmall, 54, state == 1 ? "Recording" : state == 2 ? "Saved" : state == 3 ? "Can't record" : "Voice memo", state == 1 ? red : state == 2 ? MINT : state == 3 ? red : GREY);
+    arc(180, MEMO_CY, MEMO_RADIUS + 14, 3, 0, 360, TRACK);
+    if (state == 1) arc(180, MEMO_CY, MEMO_RADIUS + 14, 3 + 8 * level, 0, 360, mix(red, 0, 90));  // swells with the sound
+    disc(180, MEMO_CY, MEMO_RADIUS, color);
+    iconCentred(state == 2 ? 0xf00c : state == 3 ? 0xf071 : 0xf130, 180, MEMO_CY, state == 3 ? red : INK, 1.7f);
+    char t[16];
+    if (state == 3) {
+      centered(kTiny, 292, note, GREY);
+    } else {
+      snprintf(t, sizeof t, "%d:%02d", seconds / 60, seconds % 60);
+      if (state == 1 || state == 2) centered(kMedium, 294, t, WHITE);
+      else centered(kSmall, 292, "Hold to record", GREY);
+    }
+    snprintf(t, sizeof t, count == 1 ? "1 memo" : "%d memos", count);
+    char foot[40];
+    snprintf(foot, sizeof foot, "%s · %d min left", t, freeMinutes);
+    arcText(kTiny, 172, 0, foot, rgb(110, 110, 120));  // along the bottom edge
+  }
+
+  // Which setting a touch is on (its pill), or -1.
+  static int settingsHit(int y, int selected) {
+    const int i = selected + (int)lroundf((y - 180) / (float)SETTING_STEP);
+    return i >= 0 && i < SETTING_COUNT && abs(y - (180 + (i - selected) * SETTING_STEP)) < 30 ? i : -1;
+  }
+
+  // A touchpad over nearly the whole screen: slide to move the pointer, tap to click. The knob is the wheel.
+  void scroll() {
+    clear();
+    disc(180, 180, PAD_RADIUS - 2, rgb(22, 24, 30));
+    arc(180, 180, PAD_RADIUS - 1, 2, 0, 360, rgb(96, 100, 112));  // the edge of the active area
+    centered(kSmall, 178, "Touchpad", GREY);
+    centered(kTiny, 206, "tap to click", rgb(110, 110, 120));
+  }
+
+
+  void message(const char *text) {
+    clear();
+    centered(kMedium, 188, text, GREY);
   }
 
   // A slice of the screen for each die, clockwise from the top; the last roll in the middle.
@@ -287,23 +780,28 @@ class Ui {
   }
 
   // The die whose slice this is, DICE for the middle, -1 outside.
-  static int diceHit(int x, int y) {
+  static int diceHit(int x, int y) { return sliceHit(x, y, DICE); }
+
+  // Which of n slices, clockwise from the top; n for the middle, -1 outside.
+  static int sliceHit(int x, int y, int n) {
     const float dx = x - 180, dy = y - 180, r = sqrtf(dx * dx + dy * dy);
-    if (r < SLICE_INNER) return DICE;
+    if (r < SLICE_INNER) return n;
     if (r > SLICE_OUTER + 12) return -1;
     float a = atan2f(dx, -dy) / 6.28319f;
     if (a < 0) a += 1;
-    return (int)(a * DICE) % DICE;
+    return (int)(a * n) % n;
   }
 
-  // Six equal slices with a hole in the middle, a gap between them and soft corners.
-  // The shape is worked out once and kept as runs of whole pixels and single edge pixels.
-  void slices(const uint16_t *fills) {
+  // n equal slices (up to 7) with a hole in the middle, a gap between them and soft corners.
+  // The shape is worked out once for each n and kept as runs of whole pixels and single edge pixels.
+  void slices(const uint16_t *fills, int n = DICE) {
     struct Run { uint16_t y, x, length, slice; };
-    struct Edge { uint32_t at : 17, slice : 3, coverage : 8; };
-    static std::vector<Run> runs;
-    static std::vector<Edge> edges;
-    if (runs.empty()) shapeSlices(runs, edges);
+    struct Edge { uint32_t at : 17, slice : 4, coverage : 8; };
+    static std::vector<Run> runsFor[13];
+    static std::vector<Edge> edgesFor[13];
+    std::vector<Run> &runs = runsFor[n];
+    std::vector<Edge> &edges = edgesFor[n];
+    if (runs.empty()) shapeSlices(runs, edges, n);
     for (const Run &run : runs) {
       uint16_t *p = fb + run.y * SCREEN + run.x;
       const uint16_t fill = fills[run.slice];
@@ -313,7 +811,7 @@ class Ui {
   }
 
   template <class Runs, class Edges>
-  static void shapeSlices(Runs &runs, Edges &edges) {
+  static void shapeSlices(Runs &runs, Edges &edges, int n) {
     constexpr float ROUND = 12, GAP = 3;  // GAP = half the space between two
     constexpr float solidIn = (SLICE_INNER + ROUND) * (SLICE_INNER + ROUND), solidOut = (SLICE_OUTER - ROUND) * (SLICE_OUTER - ROUND);
     constexpr float in2 = (SLICE_INNER - 1) * (SLICE_INNER - 1), out2 = (SLICE_OUTER + 1) * (SLICE_OUTER + 1);
@@ -321,10 +819,13 @@ class Ui {
       for (int x = 180 - SLICE_OUTER - 1; x <= 180 + SLICE_OUTER; x++) {
         const float dx = x + 0.5f - 180, dy = y + 0.5f - 180, d2 = dx * dx + dy * dy;
         if (d2 < in2 || d2 > out2) continue;
-        // Distances from the three lines between slices: upright, and 60 degrees either way.
-        const float p = dx, q = dx * 0.5f + dy * 0.86603f, r = dx * 0.5f - dy * 0.86603f;
-        const int slice = p >= 0 ? (q < 0 ? 0 : r > 0 ? 1 : 2) : (q > 0 ? 3 : r < 0 ? 4 : 5);
-        const float side = fminf(fabsf(p), fminf(fabsf(q), fabsf(r))) - GAP - ROUND;
+        // The slice, and how far from the two lines that bound it (each at a whole number of slice widths from the top).
+        const float step = 6.28319f / n;
+        float angle = atan2f(dx, -dy);
+        if (angle < 0) angle += 6.28319f;
+        const int slice = (int)(angle / step) % n;
+        auto from = [&](float turn) { return fabsf(dx * cosf(turn) + dy * sinf(turn)); };
+        const float side = fminf(from(slice * step), from((slice + 1) * step)) - GAP - ROUND;
         auto solid = [&] {
           if (!runs.empty() && runs.back().y == y && runs.back().slice == slice && runs.back().x + runs.back().length == x) runs.back().length++;
           else runs.push_back({(uint16_t)y, (uint16_t)x, 1, (uint16_t)slice});
@@ -469,22 +970,16 @@ class Ui {
   }
 
   // seconds < 0: the player does not say where it is.
-  void media(const char *title, const char *artist, bool playing, int seconds, int length, bool canSeek) {
-    if (!title[0]) return message("Nothing playing");
+  void media(const char *title, const char *artist, bool playing, int seconds, int length, bool canSeek, bool live = false) {
     clear();
+    const bool idle = !title[0];  // nothing playing: the buttons stay, to start something
     const uint16_t pink = rgb(255, 170, 200);
-    arc(180, 180, 169, 6, 0, 360, TRACK);
-    if (length > 0 && seconds >= 0) {
-      const float at = 360.0f * (seconds < length ? seconds : length) / length;
-      arc(180, 180, 169, 6, 0, at, pink);
-      if (canSeek) {
-        const float x = 180 + 169 * sinf(at / 57.29578f), y = 180 - 169 * cosf(at / 57.29578f);
-        disc(x, y, 10, 0);
-        disc(x, y, 7, pink);
-      }
+    if (idle) centered(kMedium, 130, "Nothing playing", GREY);
+    if (!idle) {
+      const bool two = width(kMedium, title) > 262;
+      const int lines = paragraph(kMedium, two ? 88 : 106, 32, title, two ? 250 : 262, WHITE);
+      fitted(kSmall, lines > 1 ? 150 : 140, artist, 262, GREY);
     }
-    const int lines = paragraph(kMedium, width(kMedium, title) > 270 ? 88 : 106, 32, title, 270, WHITE);
-    fitted(kSmall, lines > 1 ? 150 : 140, artist, 270, GREY);
     for (int side = -1; side <= 1; side += 2) {
       const int x = 180 + side * 84;
       disc(x, MEDIA_BUTTONS_Y, 27, TRACK);
@@ -498,12 +993,104 @@ class Ui {
     } else {
       triangle(182, MEDIA_BUTTONS_Y, 12, 1, INK);
     }
-    if (seconds < 0) return;
-    char a[12], b[12], both[28];
+    if (idle || seconds < 0) return;
+    progress(90, 270, 180, 6, seconds, length, pink, false);  // only shows how far, it cannot be turned
+    position(304, kSmall, seconds, length, 236, 0, live);
+  }
+
+  // The scrub screen: the cover if there is one, how far into the track, and a turn of the knob moves it.
+  void scrub(const char *title, const char *artist, int seconds, int length, bool canSeek, const Art *art, bool live = false) {
+    clear();
+    const uint16_t pink = rgb(255, 170, 200);
+    const int shown = seconds < 0 ? 0 : seconds;
+    arc(180, 180, SCRUB_RING, 8, 0, 360, TRACK);  // the ring round the edge is the track: drag it, or turn the knob
+    if (length > 0) {
+      const float at = 360.0f * (shown < length ? shown : length) / length;
+      if (at > 0) arc(180, 180, SCRUB_RING, 8, 0, at, pink);
+      if (canSeek) {
+        const float x = 180 + SCRUB_RING * sinf(at / 57.29578f), y = 180 - SCRUB_RING * cosf(at / 57.29578f);
+        disc(x, y, 13, 0);
+        disc(x, y, 10, pink);
+      }
+    }
+    if (art && art->pixels) {
+      blit(*art, (SCREEN - art->w) / 2, 44 + (128 - art->h) / 2, 12);
+      fitted(kSmall, 204, title, 250, WHITE);
+      fitted(kTiny, 226, artist, 250, GREY);
+    } else {
+      const bool two = width(kMedium, title) > 254;
+      const int lines = paragraph(kMedium, two ? 92 : 118, 34, title, two ? 222 : 254, WHITE);
+      fitted(kMedium, lines > 1 ? 168 : 160, artist, 254, GREY);
+    }
+    position(284, kMedium, shown, length, 236, 8, live);  // lifted a little if it wraps, to clear the hint
+    centered(kTiny, 316, canSeek ? "Turn or drag" : "Can't scrub", GREY);
+  }
+
+  // Where a touch on the scrub screen's ring is, as seconds; -1 when it is not on the ring.
+  static constexpr float SCRUB_RING = 168;
+  static int scrubTouch(int x, int y, int length) {
+    const float dx = x - 180, dy = y - 180;
+    if (length <= 0 || dx * dx + dy * dy < 120 * 120) return -1;
+    float angle = atan2f(dx, -dy) * 57.29578f;  // from straight up, clockwise
+    if (angle < 0) angle += 360;
+    return (int)(angle / 360 * length);
+  }
+
+  // How far through, as a bar; with a dot on the end when it can be moved.
+  void progress(int x, int y, int w, int h, int seconds, int length, uint16_t color, bool dot) {
+    box(x, y, w, h, h / 2.0f, TRACK);
+    if (length <= 0) return;
+    const int filled = (int)((float)w * (seconds < length ? seconds : length) / length);
+    if (filled > 0) box(x, y, filled < h ? h : filled, h, h / 2.0f, color);
+    if (dot) disc(x + (filled < h / 2 ? h / 2 : filled), y + h / 2.0f, h * 0.95f, color);
+  }
+
+  // "1:23 / 4:05" (or "LIVE" / "-2:10" behind the live edge of a stream): the two halves are fixed either side of the slash, so nothing moves as the digits change. When the length is
+  // an hour or more and they would not fit side by side, the length wraps to a second line ("/ 2:10:00") under the position.
+  void position(int baseline, const Font &f, int seconds, int length, int maxWidth = 236, int wrapLift = 0, bool live = false) {
+    char a[12], b[12];
+    if (live && length > 0) {  // a stream: there is no end, so it says how far behind the live edge it is
+      const int behind = length - seconds;
+      if (behind < 6) return centered(f, baseline, "LIVE", rgb(255, 150, 140));
+      clockTime(b, sizeof b, behind);
+      snprintf(a, sizeof a, "-%s", b);
+      return centered(f, baseline, a, WHITE);
+    }
     clockTime(a, sizeof a, seconds);
+    if (length <= 0) return centered(f, baseline, a, WHITE);
     clockTime(b, sizeof b, length);
-    snprintf(both, sizeof both, length > 0 ? "%s / %s" : "%s", a, b);
-    centered(kTiny, 290, both, GREY);
+    char digit[2] = "0", widest[12];  // the position takes as much room as the widest digits of its form
+    for (char d = '1'; d <= '9'; d++) {
+      char t[2] = {d, 0};
+      if (width(f, t) > width(f, digit)) digit[0] = d;
+    }
+    int n = 0;
+    for (const char *c = b; *c; c++) widest[n++] = *c == ':' ? ':' : digit[0];
+    widest[n] = 0;
+    const int slash = width(f, "/") / 2;
+    if (width(f, widest) * 2 + 16 + slash * 2 > maxWidth) {  // two lines
+      centered(f, baseline - 14 - wrapLift, a, WHITE);
+      char second[16];
+      snprintf(second, sizeof second, "/ %s", b);
+      centered(f, baseline + 14 - wrapLift, second, GREY);
+      return;
+    }
+    text(f, SCREEN / 2 - slash - 8 - width(f, a), baseline, a, WHITE);
+    text(f, SCREEN / 2 - slash, baseline, "/", GREY);
+    text(f, SCREEN / 2 + slash + 8, baseline, b, GREY);
+  }
+
+  // A cover image with rounded corners.
+  void blit(const Art &a, int x, int y, float radius) {
+    for (int j = 0; j < a.h; j++) {
+      for (int i = 0; i < a.w; i++) {
+        const float dx = fmaxf(radius - i - 0.5f, i + 0.5f - (a.w - radius)), dy = fmaxf(radius - j - 0.5f, j + 0.5f - (a.h - radius));
+        const float coverage = dx > 0 && dy > 0 ? fminf(fmaxf(radius + 0.5f - sqrtf(dx * dx + dy * dy), 0), 1) : 1;
+        if (coverage <= 0) continue;
+        uint16_t &p = fb[(y + j) * SCREEN + x + i];
+        p = coverage >= 1 ? a.pixels[j * a.w + i] : mix(p, a.pixels[j * a.w + i], (int)(coverage * 255));
+      }
+    }
   }
 
   static void clockTime(char *out, size_t size, int s) {
@@ -583,83 +1170,69 @@ class Ui {
     return y < 232 && y > 48 ? QUICK_NOTES : -1;
   }
 
-  // Where the i-th of count icons goes: rows of three, a short last row in the middle; ten make 3, 4, 3, eleven 3, 4, 4.
-  static void launcherSpot(int i, int count, int &x, int &y) {
-    if (count > 9) {
-      const int row = i < 3 ? 0 : i < 7 ? 1 : 2, inRow = row == 0 ? 3 : row == 1 ? 4 : count - 7;
-      const int at = i - (row == 0 ? 0 : row == 1 ? 3 : 7);
-      x = 180 + (2 * at - (inRow - 1)) * (row == 2 && inRow == 4 ? 37 : 40);
-      y = 186 + (row - 1) * 78;
-      return;
-    }
-    const int rows = (count + 2) / 3, row = i / 3, inRow = row < rows - 1 ? 3 : count - row * 3;
-    x = 180 + (2 * (i % 3) - (inRow - 1)) * 44;
-    y = 190 + (2 * row - (rows - 1)) * 44;
-  }
-
-  static int launcherHit(int x, int y, int count) {
-    int best = -1, nearest = 44 * 44;
-    for (int i = 0; i < count; i++) {
-      int cx, cy;
-      launcherSpot(i, count, cx, cy);
-      const int d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-      if (d2 <= nearest) nearest = d2, best = i;
-    }
-    return best;
-  }
-
-  void launcher(const int *pages, int count, int selected) {
-    static const char *const names[PAGE_COUNT] = {"Clock", "PC stats", "Weather", "Claude", "Timer",
-                                                  "Scroll", "Controller", "Now playing", "Dice"};
+  // The pages as slices like the dice, the one the knob is on lit and its name in the middle.
+  void radial(int selected) {
+    static const char *const names[PAGE_COUNT] = {"Home", "PC stats", "Scroll", "Now playing", "Dice", "Voice memo", "Settings"};
     clear();
-    if (selected < count) centered(kSmall, 48, names[pages[selected]], WHITE);
-    for (int i = 0; i < count; i++) {
-      int x, y;
-      launcherSpot(i, count, x, y);
-      if (i == selected) arc(x, y, 38, 3, 0, 360, WHITE);
-      pageIcon(pages[i], x, y);
+    uint16_t fills[PAGE_COUNT];
+    for (int i = 0; i < PAGE_COUNT; i++) fills[i] = mix(CARD, pageColor(i), i == selected ? 70 : 0);
+    slices(fills, PAGE_COUNT);
+    for (int i = 0; i < PAGE_COUNT; i++) {
+      const float a = (i + 0.5f) * 6.28319f / PAGE_COUNT;
+      pageIcon(i, 180 + lroundf(110 * sinf(a)), 180 - lroundf(110 * cosf(a)));
+    }
+    const char *name = names[selected], *space = strchr(name, ' ');
+    if (space && width(kSmall, name) > 100) {  // two lines when it will not fit in the middle
+      char first[16];
+      snprintf(first, sizeof first, "%.*s", (int)(space - name), name);
+      centered(kSmall, 182, first, WHITE);
+      centered(kSmall, 208, space + 1, WHITE);
+    } else {
+      centered(kSmall, 192, name, WHITE);
     }
     stroke(164, 14, 196, 14, 2, GREY);
   }
 
+  // The page whose slice this is, PAGE_COUNT for the middle, -1 outside.
+  static int radialHit(int x, int y) {
+    return sliceHit(x, y, PAGE_COUNT);
+  }
+
+  static uint16_t pageColor(int page) {
+    static const uint16_t fills[PAGE_COUNT] = {LAVENDER, MINT, SKY_BLUE, rgb(255, 170, 200), MINT, rgb(255, 140, 140), rgb(255, 196, 140)};
+    return fills[page];
+  }
+
   void pageIcon(int page, int x, int y) {
-    static const uint16_t fills[PAGE_COUNT] = {LAVENDER, MINT, rgb(38, 68, 98), CORAL, CREAM,
-                                               SKY_BLUE, rgb(200, 170, 240), rgb(255, 170, 200), MINT};
-    const uint16_t fill = fills[page];
+    const uint16_t fill = pageColor(page);
     disc(x, y, 33, fill);
     switch (page) {
-      case PAGE_HOME:
-        arc(x, y, 16, 3.5f, 0, 360, INK);
-        stroke(x, y, x, y - 9, 1.7f, INK);
-        stroke(x, y, x + 7, y + 3, 1.7f, INK);
+      case PAGE_HOME:  // a house
+        iconCentred(0xf015, x, y, INK, 0.72f);
         break;
       case PAGE_STATS:
         for (int i = 0; i < 3; i++) stroke(x - 12 + i * 12, y + 12, x - 12 + i * 12, y + 2 - (i == 1 ? 14 : i * 4), 3.2f, INK);
-        break;
-      case PAGE_FORECAST: icon(ICON_PARTLY_DAY, x, y, 0.75f, fill); break;
-      case PAGE_CLAUDE:
-        for (int i = 0; i < 10; i++) {
-          const float a = i * 0.6283f;
-          stroke(x + 4 * sinf(a), y - 4 * cosf(a), x + 16 * sinf(a), y - 16 * cosf(a), 1.8f, INK);
-        }
-        break;
-      case PAGE_TIMER:
-        arc(x, y + 2, 14, 3.5f, 0, 360, INK);
-        stroke(x - 4, y - 18, x + 4, y - 18, 1.8f, INK);
-        stroke(x, y + 2, x + 5, y - 5, 1.7f, INK);
         break;
       case PAGE_SCROLL:
         box(x - 11, y - 17, 22, 34, 11, INK);
         box(x - 8, y - 14, 16, 28, 8, fill);
         stroke(x, y - 8, x, y - 3, 1.8f, INK);
         break;
-      case PAGE_DECK:  // stacked buttons
-        for (int i = -1; i <= 1; i++) stroke(x - (i ? 8 : 13), y + i * 11, x + (i ? 8 : 13), y + i * 11, i ? 2.6f : 4, INK);
-        break;
       case PAGE_DICE:
         box(x - 15, y - 15, 30, 30, 7, INK);
         for (int i = -1; i <= 1; i++) disc(x + i * 8, y + i * 8, 2.8f, fill);
         for (int i = -1; i <= 1; i += 2) disc(x + i * 8, y - i * 8, 2.8f, fill);
+        break;
+      case PAGE_MEMO:  // a microphone
+        iconCentred(0xf130, x, y, INK, 0.7f);
+        break;
+      case PAGE_SETTINGS:  // a gear
+        for (int i = 0; i < 8; i++) {  // eight short teeth round a ring with a wide hole
+          const float a = i * 0.7854f;
+          stroke(x + 11 * sinf(a), y - 11 * cosf(a), x + 15.5f * sinf(a), y - 15.5f * cosf(a), 2.1f, INK);
+        }
+        disc(x, y, 12.5f, INK);
+        disc(x, y, 7.5f, fill);
         break;
       case PAGE_MEDIA:  // a note
         disc(x - 8, y + 11, 6, INK);
@@ -767,16 +1340,6 @@ class Ui {
     disc(x, y, 10, color);
   }
 
-  void gauge(int cx, int cy, const char *label, int percent, const char *detail, uint16_t color) {
-    arc(cx, cy, 57, 8, 225, 270, TRACK);
-    arc(cx, cy, 57, 8, 225, 2.7f * (percent > 100 ? 100 : percent), color);
-    char p[8];
-    snprintf(p, sizeof p, "%d%%", percent);
-    centeredAt(kTiny, cx, cy - 19, label, color);
-    centeredAt(kMedium, cx, cy + 11, p, WHITE);
-    centeredAt(kTiny, cx, cy + 36, detail, GREY);
-  }
-
   // Next UTF-8 character; advances s.
   static uint32_t next(const char *&s) {
     uint8_t c = *s++;
@@ -817,6 +1380,58 @@ class Ui {
         }
       }
       x += g->advance;
+    }
+  }
+
+  // Text along the bottom of a circle round the middle of the screen, reading left to right with the tops of the letters
+  // towards the middle. centre = where its middle is, in radians from straight down, to the right; radius is of the baseline.
+  void arcText(const Font &f, float radius, float centre, const char *s, uint16_t color) {
+    float start = -width(f, s) / 2.0f;
+    while (*s) {
+      const Glyph *g = find(f, next(s));
+      if (!g) continue;
+      const float u = centre + (start + g->advance / 2.0f) / radius, su = sinf(u), cu = cosf(u);
+      const float gx = 180 + radius * su, gy = 180 + radius * cu;
+      const int reach = g->advance + g->h + 2;
+      auto alpha = [&](int i, int j) { return i < 0 || j < 0 || i >= g->w || j >= g->h ? 0 : (int)f.data[g->offset + j * g->w + i]; };
+      for (int py = (int)gy - reach; py <= (int)gy + reach; py++) {
+        for (int px = (int)gx - reach; px <= (int)gx + reach; px++) {
+          if (px < 0 || py < 0 || px >= SCREEN || py >= SCREEN) continue;
+          const float dx = px + 0.5f - gx, dy = py + 0.5f - gy;  // turned into the letter's own directions
+          const float fx = dx * cu - dy * su + g->advance / 2.0f - g->ox - 0.5f, fy = dx * su + dy * cu - g->oy - 0.5f;
+          const int i = (int)floorf(fx), j = (int)floorf(fy);
+          const float tx = fx - i, ty = fy - j;
+          const float a = (alpha(i, j) * (1 - tx) + alpha(i + 1, j) * tx) * (1 - ty) + (alpha(i, j + 1) * (1 - tx) + alpha(i + 1, j + 1) * tx) * ty;
+          if (a < 1) continue;
+          uint16_t &p = fb[py * SCREEN + px];
+          p = mix(p, color, (int)a);
+        }
+      }
+      start += g->advance;
+    }
+  }
+
+  // text() drawn at k times its size (smaller, in practice): each pixel looked up between four of the glyph's.
+  void textScaled(const Font &f, int x, int baseline, const char *s, uint16_t color, float k) {
+    float pen = x;
+    while (*s) {
+      const Glyph *g = find(f, next(s));
+      if (!g) continue;
+      const float left = pen + g->ox * k, top = baseline + g->oy * k;
+      auto alpha = [&](int i, int j) { return i < 0 || j < 0 || i >= g->w || j >= g->h ? 0 : (int)f.data[g->offset + j * g->w + i]; };
+      for (int py = (int)top - 1; py <= (int)(top + g->h * k) + 1; py++) {
+        for (int px = (int)left - 1; px <= (int)(left + g->w * k) + 1; px++) {
+          if (px < 0 || py < 0 || px >= SCREEN || py >= SCREEN) continue;
+          const float fx = (px + 0.5f - left) / k - 0.5f, fy = (py + 0.5f - top) / k - 0.5f;
+          const int i = (int)floorf(fx), j = (int)floorf(fy);
+          const float tx = fx - i, ty = fy - j;
+          const float a = (alpha(i, j) * (1 - tx) + alpha(i + 1, j) * tx) * (1 - ty) + (alpha(i, j + 1) * (1 - tx) + alpha(i + 1, j + 1) * tx) * ty;
+          if (a < 1) continue;
+          uint16_t &p = fb[py * SCREEN + px];
+          p = mix(p, color, (int)a);
+        }
+      }
+      pen += g->advance * k;
     }
   }
 
@@ -893,67 +1508,49 @@ class Ui {
     }
   }
 
-  // Outline weather icon about 60 pixels wide at scale 1; back = what it is drawn on.
-  void icon(int kind, float cx, float cy, float s, uint16_t back) {
-    const float pen = 1.7f / (s < 0.75f ? 0.75f : 1);  // half the line width
-    auto line = [&](float x0, float y0, float x1, float y1, float r, uint16_t c) {
-      stroke(cx + x0 * s, cy + y0 * s, cx + x1 * s, cy + y1 * s, r * s, c);
-    };
-    auto dot = [&](float x, float y, float r, uint16_t c) { line(x, y, x, y, r, c); };
-    auto sun = [&](float x, float y, float k) {
-      dot(x, y, 11 * k + pen, CREAM);
-      dot(x, y, 11 * k - pen, back);
-      for (int i = 0; i < 8; i++) {
-        float ux = cosf(i * 0.785398f), uy = sinf(i * 0.785398f);
-        line(x + ux * 19 * k, y + uy * 19 * k, x + ux * 24 * k, y + uy * 24 * k, pen, CREAM);
+  // The weather icon (Meteocons, see tools/make_weather.py), about 60 pixels wide at scale 1; it plays its loop by animMs.
+  // back is not used, dark draws a flat silhouette in ink instead of the colours.
+  uint32_t animMs = 0;
+  static int iconFrames(int kind) { return kind > 0 && kind <= 10 && kWeatherLine[kind - 1].color ? kWeatherLine[kind - 1].frames : 1; }
+  void icon(int kind, float cx, float cy, float s, uint16_t back, bool dark = false, bool flat = false) {
+    (void)back;
+    if (kind < 1 || kind > 10) return;
+    const WeatherArt &art = (flat ? kWeatherFlat : kWeatherLine)[kind - 1];  // flat: the coloured set
+    if (!art.color) return;  // not loaded (no card)
+    const int N = WEATHER_ART, frame = art.loopMs ? (int)((animMs % art.loopMs) * art.frames / art.loopMs) : 0;
+    const uint16_t *color = art.color + frame * N * N;
+    const uint8_t *alpha = art.alpha + frame * N * N;
+    const float f = 1.1f * s, half = N / 2.0f * f;
+    cx -= art.shiftX * f, cy -= art.shiftY * f;  // centred by the picture itself, not its frame
+    const uint16_t silhouette = rgb(18, 16, 26);
+    const bool soft = f < 0.9f;  // a smaller picture takes four samples a pixel
+    for (int y = (int)floorf(cy - half); y <= (int)ceilf(cy + half); y++) {
+      for (int x = (int)floorf(cx - half); x <= (int)ceilf(cx + half); x++) {
+        if (x < 0 || y < 0 || x >= SCREEN || y >= SCREEN) continue;
+        float r = 0, g = 0, b = 0, a = 0;
+        const int taps = soft ? 4 : 1;
+        for (int t = 0; t < taps; t++) {
+          const float sx = (x + (soft ? 0.25f + 0.5f * (t & 1) : 0.5f) - cx) / f + N / 2.0f - 0.5f, sy = (y + (soft ? 0.25f + 0.5f * (t >> 1) : 0.5f) - cy) / f + N / 2.0f - 0.5f;
+          const int x0 = (int)floorf(sx), y0 = (int)floorf(sy);
+          const float fx = sx - x0, fy = sy - y0;
+          for (int j = 0; j < 2; j++) {
+            for (int i = 0; i < 2; i++) {
+              const int px = x0 + i, py = y0 + j;
+              if (px < 0 || py < 0 || px >= N || py >= N) continue;
+              const float w = (i ? fx : 1 - fx) * (j ? fy : 1 - fy), pa = alpha[py * N + px] * w;
+              const uint16_t c = color[py * N + px];
+              r += ((c >> 11) << 3) * pa, g += (((c >> 5) & 63) << 2) * pa, b += ((c & 31) << 3) * pa, a += pa;
+            }
+          }
+        }
+        if (a < 1) continue;
+        a /= taps;
+        const float k = 1.0f / (a * taps);
+        uint16_t px = dark ? silhouette : rgb(r * k, g * k, b * k);
+        const int cover = (int)fminf(a, 255.0f);
+        uint16_t &p = fb[y * SCREEN + x];
+        p = cover >= 255 ? px : mix(p, px, cover);
       }
-    };
-    auto moon = [&](float x, float y, float k) {
-      dot(x, y, 18 * k, LAVENDER);
-      dot(x + 9 * k, y - 6 * k, 16 * k, back);
-    };
-    auto cloud = [&](float x, float y) {
-      const float grow[] = {pen + 3, pen, -pen};  // a gap behind it, the outline, the inside
-      const uint16_t fill[] = {back, WHITE, back};
-      for (int pass = 0; pass < 3; pass++) {
-        line(x - 15, y + 7, x + 16, y + 7, 9 + grow[pass], fill[pass]);
-        dot(x - 4, y - 3, 14 + grow[pass], fill[pass]);
-        dot(x + 12, y + 2, 11 + grow[pass], fill[pass]);
-      }
-    };
-    switch (kind) {
-      case ICON_SUN: sun(0, 0, 1.1f); break;
-      case ICON_MOON: moon(-2, 0, 1.15f); break;
-      case ICON_PARTLY_DAY: sun(9, -9, 0.85f); cloud(-3, 8); break;
-      case ICON_PARTLY_NIGHT: moon(10, -10, 0.8f); cloud(-3, 8); break;
-      case ICON_CLOUD: cloud(0, 0); break;
-      case ICON_FOG:
-        cloud(0, -8);
-        line(-20, 17, 16, 17, pen, GREY);
-        line(-12, 25, 22, 25, pen, GREY);
-        break;
-      case ICON_RAIN:
-        cloud(0, -8);
-        for (int i = -1; i <= 1; i++) line(i * 12 + 2, 17, i * 12 - 2, 26, pen, SKY_BLUE);
-        break;
-      case ICON_SLEET:
-        cloud(0, -8);
-        line(-10, 17, -14, 26, pen, SKY_BLUE);
-        dot(0, 22, 3, WHITE);
-        line(14, 17, 10, 26, pen, SKY_BLUE);
-        break;
-      case ICON_SNOW:
-        cloud(0, -8);
-        dot(-13, 18, 2.8f, WHITE);
-        dot(0, 25, 2.8f, WHITE);
-        dot(13, 18, 2.8f, WHITE);
-        break;
-      case ICON_STORM:
-        cloud(0, -8);
-        line(4, 8, -4, 18, pen, CREAM);
-        line(-4, 18, 5, 18, pen, CREAM);
-        line(5, 18, -3, 28, pen, CREAM);
-        break;
     }
   }
 
@@ -961,14 +1558,4 @@ class Ui {
     text(f, (SCREEN - width(f, s)) / 2, baseline, s, color);
   }
 
-  void limit(int y, const char *label, int percent, const char *reset) {
-    char p[8] = "--";
-    if (percent >= 0) snprintf(p, sizeof p, "%d%%", percent);
-    box(38, y, 284, 92, 28, CARD);
-    text(kSmall, 60, y + 33, label, WHITE);
-    text(kMedium, 300 - width(kMedium, p), y + 34, p, WHITE);
-    stroke(63, y + 50, 297, y + 50, 4, TRACK);
-    if (percent > 0) stroke(63, y + 50, 63 + 234 * (percent > 100 ? 100 : percent) / 100.0f, y + 50, 4, percent >= 90 ? RED : CORAL);
-    text(kTiny, 60, y + 77, reset, GREY);
-  }
 };

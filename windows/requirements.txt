@@ -1,0 +1,12 @@
+psutil
+pyserial
+Pillow
+pystray
+pycaw; sys_platform == "win32"
+comtypes; sys_platform == "win32"
+wmi; sys_platform == "win32"
+winrt-runtime; sys_platform == "win32"
+winrt-Windows.Foundation; sys_platform == "win32"
+winrt-Windows.Foundation.Collections; sys_platform == "win32"
+winrt-Windows.Media.Control; sys_platform == "win32"
+winrt-Windows.Storage.Streams; sys_platform == "win32"

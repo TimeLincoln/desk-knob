@@ -4,7 +4,7 @@
 #include "../src/ui.h"
 int main(int argc, char **) {
   const bool plain = argc > 1;
-  constexpr int N = 13;
+  constexpr int N = 14;
   std::vector<uint16_t> f(SCREEN * SCREEN);
   std::vector<uint8_t> out(SCREEN * N * SCREEN * 3);
   Ui ui(f.data());
@@ -23,22 +23,20 @@ int main(int argc, char **) {
   for (int n = 0; n < N; n++) {
     int page = 0;
     switch (n) {
-      case 0: ui.clock(c); break;
+      case 0: ui.clock(c, plain ? 272 : -1, 300, true, &u); break;
       case 1: ui.volume(45, false, "Déjà Vu (Extended Club Mix) 2026", "Some Artist"); break;
       case 2: ui.volume(100, true, "", ""); break;
       case 3: ui.stats(s); page = 1; break;
-      case 4: ui.forecast(c, d[0]); page = 2; break;
-      case 5: ui.forecast(c, d[1]); page = 2; break;
-      case 6: ui.usage(u); page = 3; break;
-      case 7: ui.timer(25 * 60, 40 * 60, true, true); page = 4; break;
+      case 4: ui.forecast(c, d[0]); break;
+      case 5: ui.forecast(c, d[1]); break;
+      case 7: ui.timer(25 * 60, 40 * 60, true, true); break;
       case 9: ui.notePopup(notes[0]); break;
-      case 10: ui.scroll(3, 10); page = 6; break;
+      case 10: ui.scroll(); page = PAGE_SCROLL; break;
       case 11: ui.ringing("Take the pizza out of the oven"); break;
       case 12: ui.adjust("Brightness", 80, true, CREAM); break;
+      case 13: ui.media("", "", false, -1, 0, false); break;
     }
-    if (n == 2) { const char l[5][24] = {"Play / pause", "Next track", "Previous track", "Lock screen", "Firefox"}; ui.deck(l, 5, 1.35f, false); page = 7; }
-    const int all[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
-    if (n == 0 && !plain) ui.launcher(all, PAGE_COUNT, 5);
+    if (n == 0 && !plain) ui.radial(2);
     if (n == 2 || n == 9 || n == 10) {
       const int v[] = {3, 6, 8, 10, 12, 20}, none[DICE] = {};
       const float still[] = {1, 1, 1, 1, 1, 1}, spinning[] = {1, 1, 1, 0.3f, 1, 0.6f};
@@ -50,8 +48,8 @@ int main(int argc, char **) {
     if (n == 7 && !plain) { ui.media("Déjà Vu (Extended Club Mix) 2026", "Some Artist", true, 83, 245, true); page = PAGE_MEDIA; }
     if (n == 8) { ui.media("Short title", "Some Artist", false, 4000, 7300, true); page = PAGE_MEDIA; }
     if (n == 1) ui.quickPanel(notes, 3, true, false);
-    if (n == 6) ui.launcher(all, 7, 2);
-    if (n > 1 && n != 6 && n != 9 && n != 11 && n != 12) { ui.topLine(n == 8 ? 12 : n == 0 ? 3 : 0, n > 2 && n < 9 ? "10:48" : ""); ui.pageDots(page, PAGE_COUNT, page == PAGE_MEDIA ? MEDIA_DOTS_Y : 347); }
+    if (n == 6) ui.radial(1);
+    if (n > 1 && n != 6 && n != 9 && n != 11 && n != 12 && n != 13) { ui.topLine(n == 8 ? 12 : n == 0 ? 3 : 0, n > 2 && n < 9 ? "10:48" : ""); }
     for (int y = 0; y < SCREEN; y++) for (int x = 0; x < SCREEN; x++) {
       uint16_t p = f[y * SCREEN + x];
       uint8_t *o = &out[(y * SCREEN * N + n * SCREEN + x) * 3];

@@ -1,7 +1,7 @@
 # Desk Knob
 
 Turns a [Waveshare ESP32-S3-Knob-Touch-LCD-1.8](https://www.waveshare.com/esp32-s3-knob-touch-lcd-1.8.htm) into a USB
-volume knob, desk display and small controller for a Linux PC.
+volume knob, desk display and small media and info display for a Linux PC.
 
 ![Pages: clock, now playing, forecast, timer, app list, quick settings, dice and forecast](docs/pages.png)
 
@@ -9,18 +9,14 @@ volume knob, desk display and small controller for a Linux PC.
 
 | Page | Turn | Tap |
 | --- | --- | --- |
-| Clock, weather and volume | volume | show the volume, then mute |
+| Clock, weather and volume; tap the time for the timer and the weather for the 3 day forecast (swipe sideways to go back) | volume (minutes in the timer) | show the volume, then mute (start, pause, cancel in the timer) |
 | PC stats: processor, memory, graphics | volume | mute |
-| Weather forecast, 3 days | volume | mute |
 | Now playing | scrub | previous, play/pause, next |
-| Timer | set the minutes | start, pause, cancel |
 | Scroll wheel | scroll | change the speed |
-| Controller: your own buttons for media keys, apps and commands | choose | press |
 | Dice: d4, d6, d8, d10, d12, d20 | volume | roll that one; the middle rolls it again |
 | Claude usage | volume | mute |
 
-Drag sideways to change page, up for the app list, down for notifications, brightness, vibration and quiet mode. To change the brightness, tap it in the swipe-down screen, turn the knob, then tap OK. On the Controller page,
-start the drag from the very top or bottom edge.
+Drag sideways to change page, up for the app list, down for notifications, brightness, vibration and quiet mode. To change the brightness, tap it in the swipe-down screen, turn the knob, then tap OK.
 
 ## Set up a PC
 

@@ -1,17 +1,19 @@
 // USB volume knob for the Waveshare ESP32-S3-Knob-Touch-LCD-1.8.
-// Drag sideways to change page, up for the launcher, down for the notifications and quick settings (tap brightness or
-// volume, turn the knob, tap OK). Turning changes the volume and tapping mutes,
-// except on these pages:
-//   home           clock and weather; a tap brings up the volume, a second one mutes
-//   now playing    turn = scrub, tap = previous, play/pause or next
+// Drag up for the menu of pages, down for the notifications and quick settings (tap brightness, turn the knob, tap OK).
+// Turning changes the volume and tapping mutes, except on these pages:
+//   home           clock and weather; a tap brings up the volume, a second one mutes. A tap on the time opens the timer
+//                  (turn = minutes, tap = start/pause, or the cancel button) and one on the weather the forecast
+//                  (swipe sideways to go back)
+//   now playing    turn = volume, tap = previous, play/pause or next; a tap on the title opens the scrub screen
+//   scrub          the cover, turn = move through the track, tap = play/pause, swipe sideways to go back
 //   dice           tap one = roll it, tap the middle = again
-//   timer          turn = minutes, tap = start/pause, or the cancel button
-//   controller     turn or drag = choose, tap = press (the PC acts on it)
-//   scroll         turn = mouse wheel, tap left/right half = slower/faster
+//   settings       turn = go through the list, tap the middle one to change it (the knob is not volume here)
+//   scroll         touchpad: slide = move the pointer, tap = left click; turn = mouse wheel (the knob is not volume here)
 // host/knob_stats.py on the PC sends what the screen shows; its docstring has the
 // line format.
 #include <Arduino.h>
 #include <Preferences.h>
+#include <SD_MMC.h>
 #include <Wire.h>
 #include <Arduino_GFX_Library.h>
 #include <atomic>
@@ -21,7 +23,7 @@
 #include "USBHIDConsumerControl.h"
 #include "USBHIDMouse.h"
 #include "ui.h"
-#include "ui.h"
+#include "net.h"
 
 // Pins from the board schematic.
 constexpr int PIN_KNOB_CW = 8;
@@ -58,27 +60,13 @@ Arduino_TFT *lcd = new Arduino_ST77916(bus, PIN_LCD_RST, 0, true, SCREEN, SCREEN
 uint16_t *frame = nullptr;
 
 int page = PAGE_HOME;
-int scrollPosition = 0;
-int scrollSpeed = 1;  // wheel notches per knob step
 Preferences settings;
 Stats stats;
 Clock wall;
 Day forecast[FORECAST_DAYS];
 Usage usage;
-int pageOrder[PAGE_COUNT] = {PAGE_HOME, PAGE_STATS, PAGE_FORECAST, PAGE_CLAUDE, PAGE_TIMER, PAGE_SCROLL, PAGE_DECK, PAGE_MEDIA, PAGE_DICE};
-int pageCount = PAGE_COUNT;  // how many of pageOrder are in use
-int launcherOrder[PAGE_COUNT] = {PAGE_HOME, PAGE_STATS, PAGE_FORECAST, PAGE_CLAUDE, PAGE_TIMER, PAGE_SCROLL, PAGE_DECK, PAGE_MEDIA, PAGE_DICE};
-int launcherCount = PAGE_COUNT;
-bool pageChosen = false;     // swiped since power-on
-
-constexpr int DECK_MAX = 12;
-char deckLabels[DECK_MAX][24];
-int deckCount = 0;
-float deckScroll = 0;  // the item in the middle; between two while moving
-int deckTarget = 0;    // where it settles
-bool deckHeld = false;
-uint32_t deckPressedAt = 0;  // 0 = not lit
-constexpr uint32_t DECK_LIT_MS = 350;
+Net net;
+NetWeather netWeather;  // the latest from the knob's own WiFi
 
 constexpr int TIMER_MAX_S = 99 * 60;
 int timerSetS = 5 * 60;    // what an unstarted timer shows
@@ -86,11 +74,32 @@ int timerTotalS = 0;       // 0 = not started
 int timerLeftS = 0;        // while paused
 uint32_t timerEndMs = 0;   // while running
 bool timerRunning = false;
+bool timerView = false;    // the timer is showing in place of the clock
+bool forecastView = false;  // so is the forecast
+int settingsSelected = 0;  // the setting the knob has chosen
+enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD };  // joining a network from the settings page
+Flow flow = FLOW_NONE;
+int listSelected = 0, chosen = 0;
+float listScroll = 0;
+char typed[64] = "";
+int keyGroup = -1, keyMode = 0, keyHot = -1;
+bool keyShow = false;  // the password in plain text  // the keyboard: the group open (-1 for the nine), and capitals
+float settingsScroll = 0;  // the one in the middle of the list; between two while it glides
+bool scrubView = false;     // now playing shows the scrub screen, with the cover
+
+// The cover of what is playing, sent by the PC as 16 bit pixels (at most ART_MAX either way).
+constexpr int ART_MAX = 128;
+uint16_t *artPixels = nullptr;
+int artW = 0, artH = 0;
+size_t artBytes = 0;   // received so far
+bool artReady = false;
 
 uint32_t frameMs = 0;  // how long the last picture took
 // Pages sliding under the finger, or settling after it.
-bool sliding = false, slideHeld = false;
-bool slideVertical = false;         // to or from a panel, not between pages
+bool clockUnderReady = false;  // the clock is drawn in sideFrame[0] for when the forecast or timer is swiped off it
+char clockUnderTime[8] = "";
+uint32_t clockUnderMs = 0;
+bool sliding = false, slideHeld = false, slideSideways = false;  // sideways: the forecast or timer being swiped away off the clock
 float slideX = 0, slideTarget = 0;  // offset of what is on screen, right or down
 uint16_t *sideFrame[2] = {};        // what comes in from the left or top, and from the right or bottom
 bool sideReady[2] = {};
@@ -98,7 +107,7 @@ uint32_t slideUs = 0;               // how long the last sliding picture took
 
 enum Panel { PANEL_NONE, PANEL_QUICK, PANEL_LAUNCHER } panel = PANEL_NONE;
 bool adjusting = false;  // in the quick panel: the knob is turning the brightness
-int launcherSelected = 0;  // position in launcherOrder
+int launcherSelected = 0;  // the slice of the radial menu the knob is on
 int brightness = 80;       // percent
 bool vibrate = true, quiet = false;  // quiet = count notifications without showing them
 
@@ -119,7 +128,7 @@ uint32_t noteShownAt = 0;
 int volume = -1;  // unknown until the PC reports it
 bool muted = false;
 char title[128] = "", artist[128] = "";
-bool mediaPlaying = false, mediaCanSeek = false;
+bool mediaPlaying = false, mediaCanSeek = false, mediaLive = false;  // live: a stream, whose length is how far it has got
 int mediaLength = 0;        // seconds, 0 = unknown
 float mediaAt = -1;         // position when last heard or set, -1 = unknown
 uint32_t mediaAtMs = 0;     // when that was
@@ -177,49 +186,10 @@ void haptic(uint8_t effect) {
 
 void touchVolume() {  // bring up the volume screen
   lastActivity = volumeShownAt = millis();
-  if (panel) return;
+  if (panel || timerView) return;
   sliding = false;
   showVolume = true;
   showNote = false;
-  dirty = true;
-}
-
-int pagePosition(int wanted) {  // among the pages you swipe through; -1 if not there
-  for (int i = 0; i < pageCount; i++)
-    if (pageOrder[i] == wanted) return i;
-  return -1;
-}
-
-int launcherPosition(int wanted) {  // -1 if hidden
-  for (int i = 0; i < launcherCount; i++)
-    if (launcherOrder[i] == wanted) return i;
-  return -1;
-}
-
-// One digit for each page in order; "-" after it = only in the launcher.
-void setPages(const char *text) {
-  static char current[2 * PAGE_COUNT + 1] = "";
-  if (!strncmp(current, text, sizeof current - 1)) return;
-  int swipe[PAGE_COUNT], all[PAGE_COUNT], swipes = 0, count = 0;
-  unsigned seen = 0;
-  for (const char *c = text; *c >= '0' && *c < '0' + PAGE_COUNT; c++) {
-    const int p = *c - '0';
-    const bool launcherOnly = c[1] == '-';
-    if (launcherOnly) c++;
-    if (seen >> p & 1) continue;
-    seen |= 1u << p;
-    all[count++] = p;
-    if (!launcherOnly) swipe[swipes++] = p;
-  }
-  if (!swipes) return;
-  strlcpy(current, text, sizeof current);
-  memcpy(pageOrder, swipe, swipes * sizeof(int));
-  memcpy(launcherOrder, all, count * sizeof(int));
-  pageCount = swipes;
-  launcherCount = count;
-  launcherSelected = 0;
-  if (!pageChosen || launcherPosition(page) < 0) page = pageOrder[0];
-  sliding = false;
   dirty = true;
 }
 
@@ -347,22 +317,8 @@ void stopRinging() {
   if (haveData) Serial.println("STOP");
 }
 
-void deckMove(int steps) {
-  deckTarget = constrain(deckTarget + steps, 0, max(deckCount - 1, 0));
-  dirty = true;
-}
-
-void deckPress(int index) {
-  if (index < 0 || index >= deckCount || !haveData) return;
-  deckTarget = index;
-  deckPressedAt = millis() | 1;
-  dirty = true;
-  haptic(EFFECT_CLICK);
-  Serial.printf("BTN %d\n", index);
-}
-
 void sendKey(uint16_t usage);
-void slideTo(int step, bool vertical = false);
+void slideTo(int step);
 
 // Copies the next tab-separated field; returns whether it changed.
 bool takeField(char *&rest, char *out, size_t size) {
@@ -384,12 +340,162 @@ bool takeIcon(char *&rest, int &icon) {
   return icon != before;
 }
 
+// The SD card slot is wired for 4-bit SDMMC (clock 4, command 3, data 5, 6, 42, 2), with no power switch or card detect.
+bool sdReady = false;
+int weatherLoaded = 0;
+const char *weatherWhy = "not tried";
+File putFile;
+uint32_t putLeft = 0, putSinceAck = 0;  // "PUT": a file arriving over the serial port
+
+void mountSd() {
+  SD_MMC.setPins(4, 3, 5, 6, 42, 2);
+  sdReady = SD_MMC.begin("/sdcard", false, false, 20000);
+}
+
+// The weather pictures, from /weather/<line|fill>-<name>.wxi into PSRAM (tools/make_weather.py makes them, tools/sd_put.py copies them).
+void loadWeather() {
+  static const char *const names[10] = {"clear-day", "clear-night", "partly-cloudy-day", "partly-cloudy-night", "cloudy",
+                                        "fog", "rain", "sleet", "snow", "thunderstorms"};
+  if (!sdReady) {
+    weatherWhy = "no card";
+    return;
+  }
+  weatherWhy = "ok";
+  for (int style = 0; style < 2; style++) {
+    for (int i = 0; i < 10; i++) {
+      char path[64];
+      snprintf(path, sizeof path, "/weather/%s-%s.wxi", style ? "fill" : "line", names[i]);
+      File f = SD_MMC.open(path);
+      uint8_t head[16];
+      if (!f) {
+        weatherWhy = "file missing";
+        continue;
+      }
+      if (f.read(head, sizeof head) != sizeof head || memcmp(head, "WXI1", 4)) {
+        weatherWhy = "bad header";
+        continue;
+      }
+      const int size = head[4] | head[5] << 8, frames = head[6] | head[7] << 8, loopMs = head[8] | head[9] << 8;
+      if (size != WEATHER_ART || frames < 1 || frames > 40) {
+        weatherWhy = "bad size";
+        continue;
+      }
+      const size_t pixels = (size_t)size * size * frames;
+      uint16_t *color = (uint16_t *)ps_malloc(pixels * 2);
+      uint8_t *alpha = (uint8_t *)ps_malloc(pixels);
+      if (!color || !alpha || f.read((uint8_t *)color, pixels * 2) != pixels * 2 || f.read(alpha, pixels) != pixels) {
+        weatherWhy = "out of memory or short read";
+        free(color);
+        free(alpha);
+        continue;
+      }
+      WeatherArt &art = (style ? kWeatherFlat : kWeatherLine)[i];
+      art.color = color, art.alpha = alpha, art.frames = frames, art.loopMs = loopMs, art.shiftX = (int8_t)head[10], art.shiftY = (int8_t)head[11];
+      weatherLoaded++;
+    }
+  }
+}
+
+// "SD" or "SD /folder" from the PC: say what is on the card.
+void sdReport(const char *path) {
+  if (!sdReady) {
+    Serial.println("SD: no card, or it could not be mounted (is it FAT32?)");
+    return;
+  }
+  const char *type[] = {"none", "MMC", "SD", "SDHC", "unknown"};
+  Serial.printf("SD: %s card, %llu MB, %llu MB used\n", type[SD_MMC.cardType() < 5 ? SD_MMC.cardType() : 4], SD_MMC.cardSize() / 1048576ULL,
+                SD_MMC.usedBytes() / 1048576ULL);
+  File dir = SD_MMC.open(path);
+  if (!dir || !dir.isDirectory()) {
+    Serial.printf("SD: %s is not a folder\n", path);
+    return;
+  }
+  int shown = 0;
+  for (File f = dir.openNextFile(); f; f = dir.openNextFile(), shown++) {
+    if (shown < 60) Serial.printf("SD:   %s%s %u\n", f.name(), f.isDirectory() ? "/" : "", (unsigned)f.size());
+  }
+  Serial.printf("SD: %d entries in %s\n", shown, path);
+}
+
+// "PUT /folder/name size": the next size bytes are the file. The PC waits for a "." after each 4096 bytes, so the knob's buffer keeps up.
+void startPut(const char *args) {
+  char path[96];
+  unsigned size;
+  if (!sdReady || sscanf(args, "%95s %u", path, &size) != 2 || path[0] != '/') {
+    Serial.println("PUT: no");
+    return;
+  }
+  for (char *slash = strchr(path + 1, '/'); slash; slash = strchr(slash + 1, '/')) {  // make the folders
+    *slash = 0;
+    SD_MMC.mkdir(path);
+    *slash = '/';
+  }
+  putFile = SD_MMC.open(path, FILE_WRITE);
+  if (!putFile) {
+    Serial.println("PUT: no");
+    return;
+  }
+  putLeft = size;
+  putSinceAck = 0;
+  Serial.println("PUT: go");
+}
+
 void parseLine(char *line) {
+  if (line[0] == 'S' && line[1] == 'D' && (!line[2] || line[2] == ' ')) return sdReport(line[2] ? line + 3 : "/");
+  if (!strcmp(line, "WX")) {
+    Serial.printf("WX: %d of 20 weather pictures loaded (%s), card %s\n", weatherLoaded, weatherWhy, sdReady ? "mounted" : "not mounted");
+    return;
+  }
+  if (!strncmp(line, "PUT ", 4)) return startPut(line + 4);
   if (line[0] == 'S') {
     Stats s;
     if (sscanf(line + 1, "%d %d %d %d %d %d", &s.cpu, &s.cpuTemp, &s.ram, &s.ramTenthsGb, &s.gpu, &s.gpuTemp) != 6) return;
     stats = s;
     if (page == PAGE_STATS && !showVolume) dirty = true;
+  } else if (line[0] == 'Q' && line[1] == ' ') {  // network speed, bytes per second down and up
+    unsigned down, up;
+    if (sscanf(line + 2, "%u %u", &down, &up) != 2) return;
+    if (down != stats.netDown || up != stats.netUp) {
+      stats.netDown = down;
+      stats.netUp = up;
+      if (page == PAGE_STATS && !showVolume) dirty = true;
+    }
+  } else if (!strncmp(line, "WIFI", 4) && (line[4] == ' ' || !line[4])) {  // "WIFI <network>\t<password>" from the PC; "WIFI" alone forgets it
+    char *tab = strchr(line, '\t');
+    if (tab) *tab = 0;
+    net.setNetwork(line[4] ? line + 5 : "", tab ? tab + 1 : "");
+    if (page == PAGE_SETTINGS) dirty = true;
+    return;
+  } else if (line[0] == 'G' && line[1] == ' ') {  // a cover is coming: "G <width> <height>", or "G 0 0" when there is none
+    int w, h;
+    if (sscanf(line + 2, "%d %d", &w, &h) != 2) return;
+    artReady = false;
+    artBytes = 0;
+    artW = artH = 0;
+    if (w >= 1 && h >= 1 && w <= ART_MAX && h <= ART_MAX) {
+      if (!artPixels) artPixels = (uint16_t *)ps_malloc(ART_MAX * ART_MAX * sizeof(uint16_t));
+      if (artPixels) artW = w, artH = h;
+    }
+    if (scrubView) dirty = true;
+  } else if (line[0] == 'D' && line[1] == ' ') {  // the pixels, 16 bits each, low byte first, as base 64
+    if (!artW || artReady) return;
+    uint32_t bits = 0;
+    int have = 0;
+    const size_t total = (size_t)artW * artH * 2;
+    for (const char *c = line + 2; *c && artBytes < total; c++) {
+      const int v = *c >= 'A' && *c <= 'Z' ? *c - 'A' : *c >= 'a' && *c <= 'z' ? *c - 'a' + 26 : *c >= '0' && *c <= '9' ? *c - '0' + 52 : *c == '+' ? 62 : *c == '/' ? 63 : -1;
+      if (v < 0) continue;  // padding
+      bits = bits << 6 | v;
+      have += 6;
+      if (have >= 8) {
+        have -= 8;
+        ((uint8_t *)artPixels)[artBytes++] = bits >> have & 0xFF;
+      }
+    }
+    if (artBytes >= total) {
+      artReady = true;
+      if (page == PAGE_MEDIA && scrubView) dirty = true;
+    }
   } else if (line[0] == 'V') {
     int v, m;
     if (sscanf(line + 1, "%d %d", &v, &m) != 2) return;
@@ -404,17 +510,21 @@ void parseLine(char *line) {
     if (strcmp(title, line + 2) || strcmp(artist, tab + 1)) {
       strlcpy(title, line + 2, sizeof title);
       strlcpy(artist, tab + 1, sizeof artist);
+      artReady = false;  // the PC sends the new cover
+      artW = artH = 0;
       if (showVolume || page == PAGE_MEDIA) dirty = true;
     }
   } else if (line[0] == 'J' && line[1] == ' ') {
-    int at, length, playing, seek;
-    if (sscanf(line + 2, "%d %d %d %d", &at, &length, &playing, &seek) != 4) return;
-    if ((playing != 0) != mediaPlaying || length != mediaLength || (seek != 0) != mediaCanSeek) dirty = true;
+    int at, length, playing, seek, live = 0;
+    if (sscanf(line + 2, "%d %d %d %d %d", &at, &length, &playing, &seek, &live) < 4) return;  // older hosts leave live off
+    if ((playing != 0) != mediaPlaying || length != mediaLength || (seek != 0) != mediaCanSeek || (live != 0) != mediaLive) dirty = true;
     if (!scrubMs) {  // the player catches up with a scrub a little later
       mediaAt = at;
       mediaAtMs = millis();
     }
     mediaPlaying = playing;
+    if (length > 2 * 86400) length = 0;  // not a real length
+    mediaLive = live != 0;
     mediaLength = length;
     mediaCanSeek = seek && length > 0 && at >= 0;
   } else if (line[0] == 'F' && line[1] == ' ') {
@@ -427,7 +537,7 @@ void parseLine(char *line) {
       changed |= takeField(rest, d.chance, sizeof d.chance);
       changed |= takeIcon(rest, d.icon);
     }
-    if (changed && page == PAGE_FORECAST && !showVolume) dirty = true;
+    if (changed && page == PAGE_HOME && forecastView && !showVolume) dirty = true;
   } else if (line[0] == 'U' && line[1] == ' ') {
     char *rest = line + 2, five[8] = "", seven[8] = "";
     takeField(rest, five, sizeof five);
@@ -439,7 +549,7 @@ void parseLine(char *line) {
     changed |= f != usage.fiveHour || s != usage.sevenDay;
     usage.fiveHour = f;
     usage.sevenDay = s;
-    if (changed && page == PAGE_CLAUDE && !showVolume) dirty = true;
+    if (changed && page == PAGE_HOME && !forecastView && !timerView && !showVolume) dirty = true;
   } else if (line[0] == 'A' && line[1] == ' ') {
     startRinging(line + 2);
   } else if (line[0] == 'T' && line[1] == ' ') {
@@ -448,27 +558,12 @@ void parseLine(char *line) {
     timerRun(timerTotalS = min(seconds, TIMER_MAX_S));
     sliding = false;
     panel = PANEL_NONE;
-    if (launcherPosition(PAGE_TIMER) >= 0) page = PAGE_TIMER;
+    page = PAGE_HOME, timerView = true, forecastView = false;
     showVolume = showNote = false;
     lastActivity = millis();
     dirty = true;
-  } else if (line[0] == 'D' && line[1] == ' ') {
-    char *rest = line + 2;
-    int count = 0;
-    bool changed = false;
-    while (rest && *rest && count < DECK_MAX) {
-      changed |= takeField(rest, deckLabels[count], sizeof deckLabels[0]);
-      count++;
-    }
-    if (changed || count != deckCount) {
-      deckCount = count;
-      deckMove(0);
-    }
-  } else if (line[0] == 'K' && line[1] == ' ') {
-    sendKey(strtol(line + 2, nullptr, 16));
-  } else if (line[0] == 'X' && line[1] == ' ') {  // for testing: slide a page (1, -) or a panel (u, d)
-    if (line[2] == 'u' || line[2] == 'd') slideTo(line[2] == 'u' ? 1 : -1, true);
-    else slideTo(line[2] == '-' ? -1 : 1);
+  } else if (line[0] == 'X' && line[1] == ' ') {  // for testing: slide a panel (u, d)
+    if (line[2] == 'u' || line[2] == 'd') slideTo(line[2] == 'u' ? 1 : -1);
   } else if (line[0] == 'Y' && line[1] == ' ') {  // for testing: turn the knob
     knobSteps += atoi(line + 2);
   } else if (line[0] == 'H') {  // for testing: "H x y" taps the dice there, "H" tries each 5000 times
@@ -495,8 +590,6 @@ void parseLine(char *line) {
     lcd->setRotation(usbOnTop ? 2 : 0);
     lastActivity = millis();
     dirty = true;
-  } else if (line[0] == 'P' && line[1] == ' ') {
-    setPages(line + 2);
   } else if (line[0] == 'N' && line[1] == ' ') {
     memmove(notes + 1, notes, sizeof(Note) * (NOTES_KEPT - 1));
     char *rest = line + 2;
@@ -523,6 +616,7 @@ void parseLine(char *line) {
       changed |= takeField(rest, wall.sky, sizeof wall.sky);
       changed |= takeField(rest, wall.range, sizeof wall.range);
       changed |= takeIcon(rest, wall.icon);
+      changed |= takeField(rest, wall.wind, sizeof wall.wind);  // from newer hosts; empty from older ones
     }
     if (changed && page != PAGE_SCROLL && !showVolume) dirty = true;
   } else {
@@ -537,6 +631,22 @@ void readSerial() {
   static char line[300];
   static size_t len = 0;
   while (Serial.available()) {
+    if (putLeft) {  // a file: bytes, not lines
+      uint8_t chunk[512];
+      const size_t want = min(min((size_t)putLeft, sizeof chunk), (size_t)Serial.available());
+      const size_t got = Serial.readBytes(chunk, want);
+      if (putFile) putFile.write(chunk, got);
+      putLeft -= got;
+      putSinceAck += got;
+      if (!putLeft) {
+        putFile.close();
+        Serial.println("PUT: ok");
+      } else if (putSinceAck >= 4096) {
+        putSinceAck = 0;
+        Serial.print('.');
+      }
+      continue;
+    }
     char c = Serial.read();
     if (c == '\n') {
       line[len] = 0;
@@ -550,26 +660,46 @@ void readSerial() {
 
 void drawPage(uint16_t *into, int p) {
   Ui ui(into);
-  if (p == PAGE_TIMER)
+  ui.animMs = millis();  // the weather icons play their loops
+  if (p == PAGE_HOME && timerView)
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
+  else if (p == PAGE_HOME && forecastView) ui.forecast(wall, forecast);
   else if (p == PAGE_DICE) drawDice(ui);
-  else if (p == PAGE_SCROLL) ui.scroll(scrollPosition, scrollSpeed);
-  else if (!haveData) ui.message("Waiting for PC");
-  else if (p == PAGE_MEDIA) ui.media(title, artist, mediaPlaying, mediaSeconds(), mediaLength, mediaCanSeek);
-  else if (p == PAGE_DECK) ui.deck(deckLabels, deckCount, deckScroll, deckPressedAt);
-  else if (p == PAGE_CLAUDE) ui.usage(usage);
-  else if (p == PAGE_FORECAST) ui.forecast(wall, forecast);
-  else if (p == PAGE_HOME) ui.clock(wall);
+  else if (p == PAGE_SCROLL) ui.scroll();
+  else if (p == PAGE_SETTINGS && flow == FLOW_SCAN) ui.message("Looking for networks");
+  else if (p == PAGE_SETTINGS && flow == FLOW_LIST) {
+    const char *names[FOUND_MAX];
+    int bars[FOUND_MAX];
+    bool locked[FOUND_MAX];
+    for (int i = 0; i < net.foundCount(); i++) names[i] = net.foundAt(i).ssid, bars[i] = net.foundAt(i).bars, locked[i] = net.foundAt(i).locked;
+    ui.wifiList(listScroll, names, bars, locked, net.foundCount());
+  } else if (p == PAGE_SETTINGS && flow == FLOW_PASSWORD) {
+    char title[48];
+    snprintf(title, sizeof title, "Password for %s", net.foundAt(chosen).ssid);
+    ui.keyboard(title, typed, !keyShow, keyGroup, keyMode, keyHot);
+  } else if (p == PAGE_SETTINGS) {
+    const NetState s = net.state();
+    char status[40];
+    uint16_t color = GREY;
+    if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
+    else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
+    (void)color;
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop);
+  } else if (!haveData && !(p == PAGE_HOME && net.timeReady())) ui.message("Waiting for PC");
+  else if (p == PAGE_MEDIA && scrubView) {
+    const Art art = {artReady ? artPixels : nullptr, artW, artH};
+    ui.scrub(title, artist, mediaSeconds(), mediaLength, mediaCanSeek, &art, mediaLive);
+  } else if (p == PAGE_MEDIA) ui.media(title, artist, mediaPlaying, mediaSeconds(), mediaLength, mediaCanSeek, mediaLive);
+  else if (p == PAGE_HOME) ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, usage.fiveHour >= 0 || usage.sevenDay >= 0 ? &usage : nullptr);
   else ui.stats(stats);
-  ui.topLine(unread, haveData && p != PAGE_HOME && p != PAGE_SCROLL && p != PAGE_DICE ? wall.time : "");
-  ui.pageDots(pagePosition(p), pageCount, p == PAGE_MEDIA && title[0] && haveData ? MEDIA_DOTS_Y : 347);
+  ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS);
 }
 
 void drawPanel(uint16_t *into, Panel which) {
   Ui ui(into);
   if (which == PANEL_QUICK && adjusting) ui.adjust("Brightness", brightness, true, CREAM);
   else if (which == PANEL_QUICK) ui.quickPanel(notes, unread, vibrate, quiet);
-  else ui.launcher(launcherOrder, launcherCount, launcherSelected);
+  else ui.radial(launcherSelected);
 }
 
 void draw() {
@@ -587,37 +717,43 @@ void draw() {
     if (volume >= 0) ui.volume(volume, muted, mediaPlaying ? title : "", artist);
     else ui.message("Volume");  // the PC has not reported a level
     ui.topLine(unread, "");
-    ui.pageDots(pagePosition(page), pageCount);
   } else {
     drawPage(frame, page);
   }
   lcd->draw16bitRGBBitmap(0, 0, frame, SCREEN, SCREEN);
 }
 
-int neighbour(int step) {
-  const int at = pagePosition(page);
-  if (at < 0) return pageOrder[step > 0 ? 0 : pageCount - 1];  // from a launcher-only page
-  return pageOrder[(at + step + pageCount) % pageCount];
-}
-
-bool canSwipePages() { return !panel && (pageCount > 1 || pagePosition(page) < 0); }
-
 // Which way (-1 = down, 1 = up) the screen may be dragged: open a panel, or put it back.
 bool panelStepAllowed(int step) { return !panel || (panel == PANEL_QUICK ? step > 0 : step < 0); }
 
 void drawSide(int side) {
-  if (!slideVertical) return drawPage(sideFrame[side], neighbour(side ? 1 : -1));
   if (panel) return drawPage(sideFrame[side], page);
-  if (side) launcherSelected = max(launcherPosition(page), 0);
+  if (side) launcherSelected = page;
   drawPanel(sideFrame[side], side ? PANEL_LAUNCHER : PANEL_QUICK);
 }
 
-void slideBegin(bool vertical = false) {
-  slideVertical = vertical;
+void slideBegin() {
+  slideSideways = false;
+  clockUnderReady = false;  // sideFrame[0] is used for something else now
   sliding = slideHeld = true;
   slideX = slideTarget = 0;
   sideReady[0] = sideReady[1] = false;
   showVolume = showNote = false;
+}
+
+// Swiping the forecast or the timer away: it follows the finger either way, and the clock is revealed where it was.
+void slideBeginSideways() {
+  sliding = slideHeld = slideSideways = true;
+  slideX = slideTarget = 0;
+  showVolume = showNote = false;
+}
+
+// The clock, drawn without the forecast or timer on top of it.
+void drawClockUnder(uint16_t *into) {
+  const bool forecast = forecastView, timer = timerView;
+  forecastView = timerView = false;
+  drawPage(into, PAGE_HOME);
+  forecastView = forecast, timerView = timer;
 }
 
 // Let go: settle on what is right or below (1), left or above (-1), or back (0).
@@ -627,22 +763,24 @@ void slideRelease(int step) {
   if (step) haptic(EFFECT_TICK);
 }
 
-void slideTo(int step, bool vertical) {
+void slideTo(int step) {
   if (ringing || sliding) return;
-  if (vertical ? !panelStepAllowed(step) : !canSwipePages()) return;
-  slideBegin(vertical);
+  if (!panelStepAllowed(step)) return;
+  slideBegin();
   slideRelease(step);
 }
 
 void slideFinish() {
+  if (slideSideways) {
+    if (slideTarget != 0) forecastView = timerView = false;  // away: the clock is what is left
+    slideSideways = false;
+    sliding = false;
+    dirty = true;
+    return;
+  }
   if (slideTarget != 0) {
     const int step = slideTarget < 0 ? 1 : -1, side = step > 0;
-    if (slideVertical) {
-      panel = panel ? PANEL_NONE : step > 0 ? PANEL_LAUNCHER : PANEL_QUICK;
-    } else {
-      page = neighbour(step);
-      pageChosen = true;
-    }
+    panel = panel ? PANEL_NONE : step > 0 ? PANEL_LAUNCHER : PANEL_QUICK;
     if (sideReady[side]) std::swap(frame, sideFrame[side]);
   }
   sliding = false;
@@ -652,6 +790,34 @@ void slideFinish() {
 void slideDraw() {
   if (!frame || !sideFrame[0] || !sideFrame[1]) return;
   const uint32_t t0 = micros();
+  if (slideSideways) {  // the page slides off to one side, the clock stays put and shows where it left
+    const int shift = constrain((int)lroundf(slideX), -SCREEN, SCREEN);
+    if (!clockUnderReady) {  // it is normally drawn ahead of time, while idle; this is only if it was not
+      drawClockUnder(sideFrame[0]);
+      clockUnderReady = true;
+    }
+    constexpr int ROWS = 2;
+    static uint16_t rows[ROWS * SCREEN];
+    lcd->startWrite();
+    lcd->writeAddrWindow(0, 0, SCREEN, SCREEN);
+    for (int y = 0; y < SCREEN; y += ROWS) {
+      for (int k = 0; k < ROWS; k++) {
+        uint16_t *out = rows + k * SCREEN;
+        const uint16_t *page = frame + (y + k) * SCREEN, *clock = sideFrame[0] + (y + k) * SCREEN;
+        if (shift >= 0) {
+          memcpy(out, clock, shift * 2);
+          memcpy(out + shift, page, (SCREEN - shift) * 2);
+        } else {
+          memcpy(out, page - shift, (SCREEN + shift) * 2);
+          memcpy(out + SCREEN + shift, clock + SCREEN + shift, -shift * 2);
+        }
+      }
+      bus->writePixels(rows, ROWS * SCREEN);
+    }
+    lcd->endWrite();
+    slideUs = micros() - t0;
+    return;
+  }
   const int offset = constrain((int)lroundf(slideX), -SCREEN, SCREEN), side = offset < 0;
   if (offset && !sideReady[side]) {
     drawSide(side);
@@ -660,26 +826,14 @@ void slideDraw() {
   // Both pages go straight to the screen, a few rows at a time.
   constexpr int ROWS = 2;
   static uint16_t rows[ROWS * SCREEN];
-  const int moved = abs(offset);
   lcd->startWrite();
   lcd->writeAddrWindow(0, 0, SCREEN, SCREEN);
   for (int y = 0; y < SCREEN; y += ROWS) {
     for (int k = 0; k < ROWS; k++) {
       uint16_t *out = rows + k * SCREEN;
-      if (slideVertical) {
-        const int from = y + k - offset;
-        memcpy(out, from < 0 ? sideFrame[0] + (from + SCREEN) * SCREEN
-                    : from < SCREEN ? frame + from * SCREEN : sideFrame[1] + (from - SCREEN) * SCREEN, SCREEN * 2);
-        continue;
-      }
-      const uint16_t *here = frame + (y + k) * SCREEN, *there = sideFrame[side] + (y + k) * SCREEN;
-      if (side) {
-        memcpy(out, here + moved, (SCREEN - moved) * 2);
-        memcpy(out + SCREEN - moved, there, moved * 2);
-      } else {
-        memcpy(out, there + SCREEN - moved, moved * 2);
-        memcpy(out + moved, here, (SCREEN - moved) * 2);
-      }
+      const int from = y + k - offset;
+      memcpy(out, from < 0 ? sideFrame[0] + (from + SCREEN) * SCREEN
+                  : from < SCREEN ? frame + from * SCREEN : sideFrame[1] + (from - SCREEN) * SCREEN, SCREEN * 2);
     }
     bus->writePixels(rows, ROWS * SCREEN);
   }
@@ -720,12 +874,12 @@ bool readTouch(bool &down, int &x, int &y) {
 void panelTap(int x, int y) {
   lastActivity = millis();
   if (panel == PANEL_LAUNCHER) {
-    const int i = Ui::launcherHit(x, y, launcherCount);
+    int i = Ui::radialHit(x, y);
     if (i < 0) return;
-    page = launcherOrder[i];
-    pageChosen = true;
+    if (i == PAGE_COUNT) i = launcherSelected;  // the middle: the one the knob is on
+    page = i;
     haptic(EFFECT_CLICK);
-    slideTo(-1, true);
+    slideTo(-1);
     return;
   }
   if (adjusting) {
@@ -750,16 +904,18 @@ void pollTouch() {
   static bool wasDown = false, moved = false;
   static int startX, startY, lastX, lastY;
   static uint32_t startMs, lastMs;
-  static enum { NO_DRAG, DRAG_PAGES, DRAG_PANEL, DRAG_LIST, DRAG_NOTHING } drag;
-  static int dragX, dragY;         // where the drag began
-  static float dragScroll, vx, vy;  // pixels a second
+  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY } drag;
+  static int dragY, dragX;  // where the drag began
+  static float vx;
+  static int padX, padY;  // the last place on the touchpad
+  static float vy;   // pixels a second
   bool down;
   int x, y;
   if (!readTouch(down, x, y)) return;
   const uint32_t touchMs = millis();
   if (down && wasDown && touchMs > lastMs) {
-    vx = vx * 0.6f + 0.4f * 1000 * (x - lastX) / (touchMs - lastMs);
     vy = vy * 0.6f + 0.4f * 1000 * (y - lastY) / (touchMs - lastMs);
+    vx = vx * 0.6f + 0.4f * 1000 * (x - lastX) / (touchMs - lastMs);
   }
   if (down) {
     lastX = x;
@@ -772,53 +928,110 @@ void pollTouch() {
     startMs = millis();
     moved = false;
     drag = NO_DRAG;
-    vx = vy = 0;
+    vy = vx = 0;
     if (sliding) slideFinish();
-    if (page == PAGE_DECK && !panel && fabsf(deckTarget - deckScroll) > 0.15f) {  // caught while moving: not a tap
-      deckTarget = lroundf(deckScroll);
-      moved = true;
+    if (page == PAGE_MEDIA && scrubView && !panel && mediaCanSeek && title[0] && Ui::scrubTouch(x, y, mediaLength) >= 0) drag = DRAG_RING;  // a finger on the ring moves the position
+  }
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SCROLL && !panel && !ringing && hypotf(x - 180, y - 180) < PAD_RADIUS) {
+    drag = DRAG_PAD;  // a finger on the touchpad: the swipes for the panel and menu start outside it
+    padX = x;
+    padY = y;
+  }
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SETTINGS && flow == FLOW_PASSWORD && !panel && !ringing &&
+      Ui::keyHit(x, y) >= 0) {
+    drag = DRAG_KEYS;  // a finger on the keys: the wedge under it is picked when it lifts
+    if (keyGroup < 0) keyGroup = Ui::keyHit(x, y);  // the group under the finger opens at once
+  }
+  if (down && drag == DRAG_KEYS) {
+    const int hot = Ui::keyHit(x, y);
+    if (hot != keyHot) keyHot = hot, dirty = true;
+    if (max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE) moved = true;
+    lastActivity = millis();
+  } else if (down && drag == DRAG_PAD) {
+    if (hid.ready() && wasDown) {
+      const int dx = (x - padX) * 2, dy = (y - padY) * 2;
+      if (dx || dy) mouse.move(constrain(dx, -127, 127), constrain(dy, -127, 127));
     }
+    padX = x;
+    padY = y;
+    if (max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE) moved = true;
+    lastActivity = millis();
+  } else if (down && drag == DRAG_RING) {
+    const int at = Ui::scrubTouch(x, y, mediaLength);
+    if (at >= 0) {
+      const uint32_t now = millis();
+      mediaAt = constrain(at, 0, max(mediaLength - 1, 0));
+      mediaAtMs = now;
+      scrubMs = now | 1;
+      scrubSent = false;
+      moved = true;
+      lastActivity = now;
+      dirty = true;
+    }
+  } else if (down && !wasDown) {
   } else if (down) {
     if (drag == NO_DRAG && !ringing && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE) {
-      dragX = x;
       dragY = y;
-      dragScroll = deckScroll;
       if (abs(x - startX) > abs(y - startY)) {
-        drag = canSwipePages() ? DRAG_PAGES : DRAG_NOTHING;
-        if (drag == DRAG_PAGES) slideBegin();
+        if (page == PAGE_HOME && (forecastView || timerView) && !panel) {
+          drag = DRAG_AWAY;  // swipe it off, either way, to the clock
+          dragX = x;
+          slideBeginSideways();
+        } else {
+          drag = DRAG_NOTHING;  // no page swipes: pages come from the menu
+        }
       } else {
-        // The controller's list scrolls, except from the screen's edges.
-        const bool edge = y > startY ? startY < 56 : startY > SCREEN - 56;
-        drag = page == PAGE_DECK && !panel && !showNote && !showVolume && !edge ? DRAG_LIST : DRAG_PANEL;
-        deckHeld = drag == DRAG_LIST;
-        if (drag == DRAG_PANEL) slideBegin(true);
+        drag = DRAG_PANEL;
+        slideBegin();
       }
     }
     if (drag != NO_DRAG) {
       moved = true;
       lastActivity = millis();
     }
-    if (drag == DRAG_PAGES && sliding) slideX = x - dragX;
+    if (drag == DRAG_AWAY && sliding) slideX = x - dragX;
     if (drag == DRAG_PANEL && sliding) {
       slideX = y - dragY;
       if (!panelStepAllowed(slideX < 0 ? 1 : -1)) slideX = 0;
     }
-    if (drag == DRAG_LIST) {
-      float to = dragScroll - (y - dragY) / (float)DECK_STEP, last = max(deckCount - 1, 0);
-      deckScroll = to < 0 ? to * 0.35f : to > last ? last + (to - last) * 0.35f : to;  // gives a little at the ends
-      dirty = true;
-    }
   } else if (wasDown) {
-    deckHeld = false;
-    if (ringing) {
+    if (drag == DRAG_RING) {
+      // the position was sent as it moved
+    } else if (drag == DRAG_KEYS) {
+      const int length = strlen(typed), key = keyGroup >= 0 && keyHot >= 0 ? Ui::keyAtSlot(keyGroup, keyHot) : -1;
+      if (key >= 0 && length < 63) {  // lifting over a key types it: a plain tap lands on the group's own first key
+        typed[length] = Ui::keyChar(keyGroup, key, keyMode), typed[length + 1] = 0;
+        if (keyMode == 1) keyMode = 0;  // shift is for one letter
+      }
+      keyGroup = -1;  // typed, or cancelled by lifting off the keys
+      keyHot = -1;
+      haptic(EFFECT_CLICK);
+      lastActivity = millis();
+      dirty = true;
+    } else if (drag == DRAG_PAD) {
+      if (!moved && millis() - startMs <= TAP_MAX_MS) {
+        haptic(EFFECT_CLICK);
+        if (hid.ready()) mouse.click(MOUSE_LEFT);
+      }
+    } else if (ringing) {
       stopRinging();
     } else if (panel && !showNote && drag == NO_DRAG && !moved) {
       panelTap(startX, startY);
-    } else if (drag == DRAG_PAGES || drag == DRAG_PANEL) {
-      const float reach = slideX + (slideVertical ? vy : vx) * 0.12f;  // where a flick would carry it
+    } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE))) {
+      if (page == PAGE_SETTINGS) flow = flow == FLOW_PASSWORD ? FLOW_LIST : FLOW_NONE;  // a swipe either way goes back a step
+      forecastView = scrubView = false;  // ...or to the clock, or to now playing
+      lastActivity = millis();
+      dirty = true;
+    } else if (drag == DRAG_AWAY) {
+      const float reach = slideX + vx * 0.12f;  // where a flick would carry it
+      if (sliding) {
+        slideHeld = false;
+        slideTarget = fabsf(reach) > SCREEN / 3 ? (slideX < 0 ? -SCREEN : SCREEN) : 0;
+        if (slideTarget) haptic(EFFECT_TICK);
+      }
+    } else if (drag == DRAG_PANEL) {
+      const float reach = slideX + vy * 0.12f;  // where a flick would carry it
       if (sliding) slideRelease(slideX < 0 && reach < -SCREEN / 3 ? 1 : slideX > 0 && reach > SCREEN / 3 ? -1 : 0);
-    } else if (drag == DRAG_LIST) {
-      deckTarget = constrain((int)lroundf(deckScroll - vy * 0.15f / DECK_STEP), 0, max(deckCount - 1, 0));
     } else if (!moved && millis() - startMs <= TAP_MAX_MS) {
       haptic(EFFECT_CLICK);
       if (showNote) {  // the popup: seen that one
@@ -826,18 +1039,7 @@ void pollTouch() {
         showNote = false;
         lastActivity = millis();
         dirty = true;
-      } else if (page == PAGE_HOME && !showVolume) {
-        touchVolume();
-      } else if (page == PAGE_DECK) {
-        deckPress(deckTarget + lroundf((startY - SCREEN / 2) / (float)DECK_STEP));
-        lastActivity = millis();
-      } else if (page == PAGE_MEDIA) {
-        Serial.printf("MEDIA %s\n", startX < 138 ? "previous" : startX > 222 ? "next" : "play");
-        lastActivity = millis();
-      } else if (page == PAGE_DICE) {
-        diceTap(startX, startY);
-        lastActivity = millis();
-      } else if (page == PAGE_TIMER) {
+      } else if (page == PAGE_HOME && timerView) {
         if (timerTotalS && startX < TIMER_CANCEL_MAX_X && startY > TIMER_BUTTONS_Y) {
           timerTotalS = 0;
           timerRunning = false;
@@ -846,11 +1048,87 @@ void pollTouch() {
         }
         lastActivity = millis();
         dirty = true;
-      } else if (page == PAGE_SCROLL) {
-        int wanted = constrain(scrollSpeed + (startX < SCREEN / 2 ? -1 : 1), 1, SCROLL_SPEED_MAX);
-        if (wanted != scrollSpeed) settings.putInt("scrollSpeed", scrollSpeed = wanted);
+      } else if (page == PAGE_HOME && !forecastView && !showVolume) {
+        if ((haveData || net.timeReady()) && Ui::timeHit(startX, startY)) {
+          timerView = true;
+          lastActivity = millis();
+          dirty = true;
+        } else if ((haveData || net.timeReady()) && Ui::weatherHit(wall, startX, startY)) {
+          forecastView = true;
+          lastActivity = millis();
+          dirty = true;
+        } else {
+          touchVolume();
+        }
+      } else if (page == PAGE_SETTINGS && flow == FLOW_LIST) {
+        const int hit = Ui::listHit(startY, listSelected, net.foundCount());
+        if (hit >= 0 && hit != listSelected) {
+          listSelected = hit;
+        } else if (hit >= 0) {
+          chosen = hit;
+          typed[0] = 0, keyGroup = -1, keyMode = 0, keyShow = false;
+          if (net.foundAt(hit).locked) {
+            flow = FLOW_PASSWORD;
+          } else {  // an open network: no password
+            net.setNetwork(net.foundAt(hit).ssid, "");
+            flow = FLOW_NONE;
+          }
+        }
         lastActivity = millis();
         dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_PASSWORD) {
+        const int button = Ui::keyButtonHit(startX, startY), length = strlen(typed);
+        if (Ui::keyFieldHit(startX, startY)) keyShow = !keyShow;
+        else if (button == 0 && length) typed[length - 1] = 0;
+        else if (button == 1 && length < 63) typed[length] = ' ', typed[length + 1] = 0;
+        else if (button == 2) {  // shift: once for the next letter, twice (quickly) to lock, again to turn off
+          static uint32_t shiftAt = 0;
+          const uint32_t now = millis();
+          keyMode = keyMode == 0 ? 1 : keyMode == 1 && now - shiftAt < 400 ? 2 : 0;
+          shiftAt = now;
+        }
+        else if (button == 3) {  // OK: join
+          net.setNetwork(net.foundAt(chosen).ssid, typed);
+          typed[0] = 0;
+          flow = FLOW_NONE;
+        }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SETTINGS) {
+        const int hit = Ui::settingsHit(startY, settingsSelected);
+        if (hit >= 0 && hit != settingsSelected) {
+          settingsSelected = hit;  // bring it to the middle
+        } else if (hit >= 0) {
+          switch (hit) {
+            case 0: net.requestScan(); flow = FLOW_SCAN; break;  // choose a network, then type its password
+            case 1: net.refresh(); break;
+            case 2: net.setFahrenheit(!net.fahrenheitUnits()); break;
+            case 3: net.setClock24(!net.is24Hour()); break;
+            case 4:  // turn the picture and touch half way round
+              settings.putBool("usbOnTop", usbOnTop = !usbOnTop);
+              lcd->setRotation(usbOnTop ? 2 : 0);
+              break;
+          }
+        }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_MEDIA && !scrubView && title[0] && Ui::titleHit(startX, startY)) {
+        scrubView = true;
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_MEDIA) {
+        if (title[0]) {  // the PC tells the player, and sends back what happened
+          Serial.printf("MEDIA %s\n", scrubView ? "play" : startX < 138 ? "previous" : startX > 222 ? "next" : "play");
+        } else {  // no player to tell: press the media key for whatever listens
+          sendKey(startX < 138 ? CONSUMER_CONTROL_SCAN_PREVIOUS : startX > 222 ? CONSUMER_CONTROL_SCAN_NEXT : CONSUMER_CONTROL_PLAY_PAUSE);
+        }
+        lastActivity = millis();
+      } else if (page == PAGE_DICE) {
+        diceTap(startX, startY);
+        lastActivity = millis();
+      } else if (page == PAGE_SCROLL) {
+        // a tap outside the pad does nothing
+        lastActivity = millis();
       } else {
         sendKey(CONSUMER_CONTROL_MUTE);
         touchVolume();
@@ -861,6 +1139,7 @@ void pollTouch() {
 }
 
 void setup() {
+  Serial.setRxBufferSize(8192);  // the covers arrive as a burst of text
   pinMode(PIN_KNOB_CW, INPUT_PULLUP);
   pinMode(PIN_KNOB_CCW, INPUT_PULLUP);
 
@@ -883,13 +1162,15 @@ void setup() {
   vibrate = settings.getBool("vibrate", true);
   quiet = settings.getBool("quiet", false);
   usbOnTop = settings.getBool("usbOnTop", true);
-  scrollSpeed = constrain(settings.getInt("scrollSpeed", 1), 1, SCROLL_SPEED_MAX);
 
+  net.begin(settings);
+  mountSd();
   lcd->begin(80000000);
   lcd->setRotation(usbOnTop ? 2 : 0);
   lcd->fillScreen(0);
   ledcAttach(PIN_BACKLIGHT, 20000, 8);
   for (uint16_t **f : {&frame, &sideFrame[0], &sideFrame[1]}) *f = (uint16_t *)ps_malloc(SCREEN * SCREEN * sizeof(uint16_t));
+  loadWeather();  // the pictures on the SD card
 
   consumer.begin();
   mouse.begin();
@@ -913,30 +1194,41 @@ void loop() {
         }  // otherwise the knob does nothing here
         steps = 0;
       } else {
-        launcherSelected = constrain(launcherSelected + steps, 0, launcherCount - 1);
+        launcherSelected = ((launcherSelected + steps) % PAGE_COUNT + PAGE_COUNT) % PAGE_COUNT;
         steps = 0;
       }
       lastActivity = millis();
       dirty = true;
-    } else if (page == PAGE_DECK) {
-      deckMove(steps);
-      steps = 0;
-      showVolume = showNote = false;
-      lastActivity = millis();
-    } else if (page == PAGE_MEDIA && mediaCanSeek && title[0] && !showVolume) {
+    } else if (page == PAGE_MEDIA && scrubView && mediaCanSeek && title[0] && !showVolume) {
       mediaScrub(steps);
       steps = 0;
       showNote = false;
       lastActivity = millis();
-    } else if (page == PAGE_TIMER) {
+    } else if (page == PAGE_HOME && timerView) {
       timerTurn(steps);
       steps = 0;
       showNote = false;
       lastActivity = millis();
       dirty = true;
+    } else if (page == PAGE_SETTINGS && flow == FLOW_PASSWORD) {
+      steps = 0;  // nothing to turn on the keyboard
+      lastActivity = millis();
+    } else if (page == PAGE_SETTINGS && flow == FLOW_LIST) {
+      listSelected = constrain(listSelected + steps, 0, max(net.foundCount() - 1, 0));
+      steps = 0;
+      showVolume = showNote = false;
+      lastActivity = millis();
+      dirty = true;
+    } else if (page == PAGE_SETTINGS && flow == FLOW_SCAN) {
+      steps = 0;
+    } else if (page == PAGE_SETTINGS) {
+      settingsSelected = constrain(settingsSelected + steps, 0, Ui::SETTING_COUNT - 1);  // the knob goes through the list
+      steps = 0;
+      showVolume = showNote = false;
+      lastActivity = millis();
+      dirty = true;
     } else if (page == PAGE_SCROLL) {
-      if (hid.ready()) mouse.move(0, 0, constrain(-steps * scrollSpeed, -127, 127));  // clockwise = down
-      scrollPosition = ((scrollPosition + steps) % 24 + 24) % 24;
+      if (hid.ready()) mouse.move(0, 0, constrain(-steps, -127, 127));  // clockwise = down
       steps = 0;
       showVolume = showNote = false;
       lastActivity = millis();
@@ -953,7 +1245,16 @@ void loop() {
     brightnessChangedAt = 0;
   }
   if (panel != PANEL_QUICK) adjusting = false;
-  if (panel && !sliding && !ringing && millis() - lastActivity > PANEL_CLOSE_MS) slideTo(panel == PANEL_QUICK ? 1 : -1, true);
+  if (page != PAGE_HOME) timerView = forecastView = false;
+  if (page != PAGE_MEDIA || !title[0]) scrubView = false;
+  if (page != PAGE_SETTINGS) flow = FLOW_NONE, typed[0] = 0;
+  if (flow == FLOW_SCAN && net.scanDone()) {
+    flow = FLOW_LIST;
+    listSelected = 0;
+    listScroll = 0;
+    dirty = true;
+  }
+  if (panel && !sliding && !ringing && millis() - lastActivity > PANEL_CLOSE_MS) slideTo(panel == PANEL_QUICK ? 1 : -1);
 
   static uint32_t lastTouch = 0;
   if (millis() - lastTouch >= 15) {
@@ -962,6 +1263,31 @@ void loop() {
   }
 
   readSerial();
+  static uint32_t netCheckedAt = 0;
+  if (millis() - netCheckedAt > 1000) {  // what the knob's own WiFi knows fills in whatever the PC is not sending
+    netCheckedAt = millis();
+    net.take(netWeather);
+    if (!haveData) {
+      Clock fresh = wall;
+      if (net.wallTime(fresh)) {
+        if (strcmp(fresh.time, wall.time) || strcmp(fresh.ampm, wall.ampm)) dirty |= page == PAGE_HOME && !showVolume;
+        strlcpy(wall.time, fresh.time, sizeof wall.time);
+        strlcpy(wall.ampm, fresh.ampm, sizeof wall.ampm);
+        strlcpy(wall.date, fresh.date, sizeof wall.date);
+        strlcpy(wall.day, fresh.day, sizeof wall.day);
+        strlcpy(wall.city, fresh.city, sizeof wall.city);
+      }
+      if (net.weatherReady() && (strcmp(wall.temp, netWeather.temp) || strcmp(wall.sky, netWeather.sky) || strcmp(wall.wind, netWeather.wind) || wall.icon != netWeather.icon)) {
+        strlcpy(wall.temp, netWeather.temp, sizeof wall.temp);
+        strlcpy(wall.sky, netWeather.sky, sizeof wall.sky);
+        strlcpy(wall.range, netWeather.range, sizeof wall.range);
+        strlcpy(wall.wind, netWeather.wind, sizeof wall.wind);
+        wall.icon = netWeather.icon;
+        for (int i = 0; i < FORECAST_DAYS; i++) forecast[i] = netWeather.days[i];
+        dirty |= page == PAGE_HOME && !showVolume;
+      }
+    }
+  }
   if (haveData && millis() - lastData > DATA_STALE_MS) {
     haveData = false;
     volume = -1;
@@ -981,17 +1307,40 @@ void loop() {
     if (mediaSeconds() != shownAt) dirty = true;
     shownAt = mediaSeconds();
   }
+  if (page == PAGE_HOME && !panel && !showVolume && !timerView && Ui::iconFrames(wall.icon) > 1) {  // an animated weather icon: about 12 frames a second
+    static uint32_t animatedAt = 0;
+    if (millis() - animatedAt >= 80) animatedAt = millis(), dirty = true;
+  }
   diceStep();
+  if (listScroll != listSelected) {  // the networks glide the same way
+    static uint32_t listGlideMs = 0;
+    const uint32_t now = millis();
+    const float dt = listGlideMs ? min((now - listGlideMs) / 1000.0f, 0.05f) : 0.016f;
+    listGlideMs = now;
+    listScroll += (listSelected - listScroll) * (1 - expf(-dt * 16));
+    if (fabsf(listSelected - listScroll) < 0.01f) listScroll = listSelected, listGlideMs = 0;
+    if (page == PAGE_SETTINGS && flow == FLOW_LIST && !panel) dirty = true;
+  }
+  if (settingsScroll != settingsSelected) {  // glides to the chosen one
+    static uint32_t glideMs = 0;
+    const uint32_t now = millis();
+    const float dt = glideMs ? min((now - glideMs) / 1000.0f, 0.05f) : 0.016f;
+    glideMs = now;
+    settingsScroll += (settingsSelected - settingsScroll) * (1 - expf(-dt * 16));
+    if (fabsf(settingsSelected - settingsScroll) < 0.01f) settingsScroll = settingsSelected, glideMs = 0;
+    if (page == PAGE_SETTINGS && !panel) dirty = true;
+  }
   if (timerRunning) {
     static int shown = -1;
     int left = timerSeconds();
     if (left != shown) {
       shown = left;
-      if (page == PAGE_TIMER) dirty = true;
+      if (page == PAGE_HOME) dirty = true;
     }
     if (left == 0) {
       timerRunning = false;
       timerTotalS = 0;
+      timerView = false;
       startRinging("Timer done");
     }
   }
@@ -1008,18 +1357,9 @@ void loop() {
     showNote = false;
     dirty = true;
   }
-  if (deckPressedAt && millis() - deckPressedAt > DECK_LIT_MS) {
-    deckPressedAt = 0;
-    dirty = true;
-  }
   static uint32_t lastStep = 0;
   uint32_t now = millis();
   const float dt = min(now - lastStep, (uint32_t)50) / 1000.0f;
-  if (!deckHeld && deckScroll != deckTarget) {
-    deckScroll += (deckTarget - deckScroll) * (1 - expf(-dt * 16));
-    if (fabsf(deckTarget - deckScroll) < 0.01f) deckScroll = deckTarget;
-    if (page == PAGE_DECK && !panel) dirty = true;
-  }
   if (sliding && ringing) {
     sliding = false;
     dirty = true;
@@ -1034,10 +1374,18 @@ void loop() {
     }
   }
   lastStep = now;
+  if (!forecastView && !timerView) clockUnderReady = false;  // drawn afresh each time one of them opens
   if (dirty && !sliding) {
     dirty = false;
     draw();
     frameMs = millis() - now;
+  } else if (!sliding && !dirty && !panel && page == PAGE_HOME && (forecastView || timerView) && !showVolume && !ringing &&
+             (!clockUnderReady || strcmp(clockUnderTime, wall.time) || (timerView && millis() - clockUnderMs > 5000))) {
+    // Idle: draw the clock that is revealed when this is swiped away, so the swipe can follow the finger straight away.
+    drawClockUnder(sideFrame[0]);
+    clockUnderReady = true;
+    clockUnderMs = millis();
+    strlcpy(clockUnderTime, wall.time, sizeof clockUnderTime);
   }
   updateBacklight();
   delay(1);

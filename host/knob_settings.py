@@ -14,9 +14,9 @@ import knob_config  # noqa: E402
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 PLACES = {"swipe": "Swipe and app list", "list": "App list only", "hidden": "Hidden"}
-PAGE_TITLES = {"volume": "Clock, weather and volume", "stats": "PC stats", "clock": "Weather forecast",
-               "claude": "Claude usage", "timer": "Timer", "scroll": "Scroll wheel",
-               "controller": "Controller", "media": "Now playing", "dice": "Dice"}
+PAGE_TITLES = {"volume": "Clock, weather and volume", "stats": "PC stats",
+               "claude": "Claude usage", "scroll": "Scroll wheel",
+               "media": "Now playing", "dice": "Dice"}
 
 
 def days_text(days):
@@ -46,15 +46,13 @@ class Window(Adw.PreferencesWindow):
         self.add(clocks)
 
         display = Adw.PreferencesPage(title="Display", icon_name="video-display-symbolic")
+        display.add(self.wifi_group())
         display.add(self.weather_group())
         display.add(self.pages_group())
         display.add(self.notifications_group())
         display.add(self.screen_group())
         self.add(display)
 
-        controller = Adw.PreferencesPage(title="Controller", icon_name="input-gaming-symbolic")
-        controller.add(self.buttons_group())
-        self.add(controller)
         self.display = display
 
     def save(self, edit):
@@ -72,9 +70,40 @@ class Window(Adw.PreferencesWindow):
         self.usb_row = row
         return group
 
+    # The knob's own Wi-Fi: it keeps the network, finds its location from its IP address and fetches the weather itself.
+    def wifi_group(self):
+        group = Adw.PreferencesGroup(title="Knob Wi-Fi", description="Lets the knob show the clock and weather on its own, on any computer. The password is kept on the knob and sent to nobody else.")
+        self.wifi_name = Adw.EntryRow(title="Network name")
+        self.wifi_pass = Adw.PasswordEntryRow(title="Password")
+        send = Gtk.Button(label="Send to knob", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+        send.connect("clicked", self.send_wifi)
+        forget = Gtk.Button(label="Forget", valign=Gtk.Align.CENTER)
+        forget.connect("clicked", lambda _: self.tell_knob("wifi-forget", "Told the knob to forget its network"))
+        self.wifi_pass.add_suffix(send)
+        self.wifi_name.add_suffix(forget)
+        group.add(self.wifi_name)
+        group.add(self.wifi_pass)
+        return group
+
+    def send_wifi(self, _):
+        name, password = self.wifi_name.get_text(), self.wifi_pass.get_text()
+        if not name or "\t" in name + password:
+            self.toast("Enter the network name first")
+            return
+        self.tell_knob(f"wifi {name}\t{password}", "Sent to the knob")
+        self.wifi_pass.set_text("")
+
+    def tell_knob(self, command, done):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                s.sendto(command.encode(), knob_config.SOCKET)
+            self.toast(done)
+        except OSError:
+            self.toast("The knob program is not running")
+
     # Timer
     def timer_group(self):
-        group = Adw.PreferencesGroup(title="Timer", description="Shown on the knob, where you can also turn to adjust and tap to pause.")
+        group = Adw.PreferencesGroup(title="Timer", description="Shown on the knob's clock screen, where you can also turn to adjust and tap to pause.")
         row = Adw.SpinRow.new_with_range(1, 99, 1)
         row.set_title("Minutes")
         row.set_value(5)
@@ -239,92 +268,6 @@ class Window(Adw.PreferencesWindow):
         self.clear_places()
         self.city.set_text(text)
         self.toast("Weather location saved")
-
-    # Controller buttons
-    def buttons_group(self):
-        group = Adw.PreferencesGroup(title="Controller buttons", description=f"On the knob, turn to choose one and tap to press it. Up to {knob_config.MAX_BUTTONS}.")
-        add = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Add button", css_classes=["flat"])
-        add.connect("clicked", lambda _: self.add_button())
-        group.set_header_suffix(add)
-        self.buttons_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
-        group.add(self.buttons_list)
-        self.show_buttons()
-        return group
-
-    def show_buttons(self):
-        self.buttons_list.remove_all()
-        buttons = knob_config.buttons(self.config)
-        for i, b in enumerate(buttons):
-            detail = b.get("command") if b["do"] == "command" else knob_config.ACTIONS.get(b["do"], "")
-            row = Adw.ActionRow(title=GLib.markup_escape_text(b["label"]), subtitle=GLib.markup_escape_text(detail or ""))
-            for icon, tip, change, usable in (("go-up-symbolic", "Move up", -1, i > 0),
-                                              ("go-down-symbolic", "Move down", 1, i < len(buttons) - 1),
-                                              ("user-trash-symbolic", "Remove", 0, True)):
-                button = Gtk.Button(icon_name=icon, tooltip_text=tip, sensitive=usable, valign=Gtk.Align.CENTER, css_classes=["flat"])
-                button.connect("clicked", lambda _, n=i, c=change: self.change_button(n, c))
-                row.add_suffix(button)
-            self.buttons_list.append(row)
-
-    def change_button(self, index, move):
-        """move = -1 or 1; 0 removes."""
-        buttons = list(knob_config.buttons(self.config))
-        button = buttons.pop(index)
-        if move:
-            buttons.insert(index + move, button)
-        self.save_buttons(buttons)
-
-    def save_buttons(self, buttons):
-        self.save(lambda c: c.update(buttons=buttons))
-        GLib.idle_add(self.show_buttons)
-
-    def add_button(self):
-        if len(knob_config.buttons(self.config)) >= knob_config.MAX_BUTTONS:
-            self.toast(f"The knob holds up to {knob_config.MAX_BUTTONS} buttons")
-            return
-        actions = list(knob_config.ACTIONS)
-        apps = sorted((a for a in Gio.AppInfo.get_all() if a.should_show() and a.get_id()), key=lambda a: a.get_name().lower())
-        kind = Gtk.DropDown.new_from_strings(list(knob_config.ACTIONS.values()))
-        app = Gtk.DropDown.new_from_strings([a.get_name() for a in apps])
-        app.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
-        app.set_enable_search(True)
-        command = Gtk.Entry(placeholder_text="Command")
-        label = Gtk.Entry(placeholder_text="Name on the knob (optional)", max_length=20)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        for w in (kind, app, command, label):
-            box.append(w)
-
-        def show_fields(*_):
-            app.set_visible(actions[kind.get_selected()] == "app")
-            command.set_visible(actions[kind.get_selected()] == "command")
-        kind.connect("notify::selected", show_fields)
-        show_fields()
-
-        dialog = Adw.AlertDialog(heading="Add button", extra_child=box)
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("add", "Add")
-        dialog.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
-        dialog.set_default_response("add")
-
-        def done(_, response):
-            if response != "add":
-                return
-            action = actions[kind.get_selected()]
-            button = {"label": label.get_text().strip() or knob_config.ACTIONS[action], "do": action}
-            if action == "app":
-                if not apps:
-                    return
-                chosen = apps[app.get_selected()]
-                button["app"] = chosen.get_id()
-                button["label"] = label.get_text().strip() or chosen.get_name()
-            elif action == "command":
-                button["command"] = command.get_text().strip()
-                if not button["command"]:
-                    self.toast("Nothing added: no command given")
-                    return
-                button["label"] = label.get_text().strip() or button["command"][:20]
-            self.save_buttons([*knob_config.buttons(self.config), button])
-        dialog.connect("response", done)
-        dialog.present(self)
 
     # Pages
     def pages_group(self):

@@ -1,6 +1,6 @@
 """Settings shared by the PC program and the settings app.
 
-~/.config/desk-knob.json:
+~/.config/desk-knob.json (on Windows %APPDATA%\\desk-knob.json):
   latitude, longitude, place   where the weather is for
   units                        "fahrenheit" or "celsius"
   clock                        12 or 24
@@ -11,7 +11,6 @@
   page_order                   names from PAGES, in swipe order
   alarms                       [{time: "07:30", label, days: [0-6, Monday = 0], enabled}];
                                no days = rings once
-  buttons                      the controller page: [{label, do, app | command}], see ACTIONS
 """
 import json
 import os
@@ -20,23 +19,15 @@ import urllib.parse
 import urllib.request
 
 APP_NAME = "Desk Knob"
-CONFIG = os.path.expanduser("~/.config/desk-knob.json")
-SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "desk-knob.sock")
-PAGES = ["volume", "stats", "clock", "claude", "timer", "scroll", "controller", "media", "dice"]  # numbered as Page in src/ui.h
-# ("volume" is the home page, "clock" the forecast: names kept so saved settings stay valid)
-
-
-# What a controller button can do. The media ones are sent back to the knob, which
-# presses the media key (its USB code).
-ACTIONS = {"play": "Play / pause", "next": "Next track", "previous": "Previous track", "lock": "Lock screen",
-           "app": "Open an app", "command": "Run a command"}
-MEDIA_KEYS = {"play": "CD", "next": "B5", "previous": "B6"}
-DEFAULT_BUTTONS = [{"label": ACTIONS[a], "do": a} for a in ("play", "next", "previous", "lock")]
-MAX_BUTTONS = 12
-
-
-def buttons(config):
-    return config.get("buttons", DEFAULT_BUTTONS)[:MAX_BUTTONS]
+if os.name == "nt":  # Windows: the settings are in %APPDATA%, and the settings window reaches the program on a local port
+    CONFIG = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "desk-knob.json")
+    SOCKET = None
+else:
+    CONFIG = os.path.expanduser("~/.config/desk-knob.json")
+    SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "desk-knob.sock")
+CONTROL_PORT = 47731  # Windows only, on 127.0.0.1
+PAGES = ["volume", "stats", "claude", "scroll", "media", "dice"]  # numbered as Page in src/ui.h
+# ("volume" is the home page: the name is kept so saved settings stay valid)
 
 
 def load():

@@ -32,7 +32,6 @@ need wpctl "showing the volume (WirePlumber)"
 need pactl "showing volume changes straight away (libpulse / pulseaudio-utils)"
 need pw-play "the alarm sound (PipeWire)"
 need notify-send "alarm notifications on the PC (libnotify)"
-need gtk-launch "opening apps from the Controller page (GTK 3)"
 
 if ! cmp -s host/70-desk-knob.rules "$RULE"; then
   echo "Giving the logged-in user access to the knob's serial port (needs your password):"
