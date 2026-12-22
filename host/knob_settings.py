@@ -15,8 +15,8 @@ import knob_config  # noqa: E402
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 PLACES = {"swipe": "Swipe and app list", "list": "App list only", "hidden": "Hidden"}
 PAGE_TITLES = {"volume": "Clock, weather and volume", "stats": "PC stats", "clock": "Weather forecast",
-               "claude": "Claude usage", "timer": "Timer", "notifications": "Notifications", "scroll": "Scroll wheel",
-               "controller": "Controller", "games": "Games", "media": "Now playing", "dice": "Dice"}
+               "claude": "Claude usage", "timer": "Timer", "scroll": "Scroll wheel",
+               "controller": "Controller", "media": "Now playing", "dice": "Dice"}
 
 
 def days_text(days):

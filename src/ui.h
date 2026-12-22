@@ -11,7 +11,9 @@
 constexpr int SCREEN = 360;
 
 constexpr int SCROLL_SPEED_MAX = 10;
-constexpr int QUICK_X[] = {132, 228}, QUICK_Y = 236;  // quick settings buttons
+constexpr int QUICK_BUTTONS = 3, QUICK_NOTES = 3;  // QUICK_NOTES: what quickHit says for a tap on the notifications
+constexpr int QUICK_X[QUICK_BUTTONS] = {108, 180, 252}, QUICK_Y = 262;
+constexpr int OK_X = 110, OK_Y = 196, OK_W = 140, OK_H = 60;  // the button that ends an adjustment
 constexpr int MEDIA_BUTTONS_Y = 218, MEDIA_DOTS_Y = 320;  // dots inside the position ring
 constexpr int DICE = 6;
 constexpr int DICE_SIDES[DICE] = {4, 6, 8, 10, 12, 20};
@@ -19,7 +21,7 @@ constexpr int SLICE_INNER = 57, SLICE_OUTER = 160;
 constexpr int DECK_STEP = 62;  // pixels between controller buttons
 constexpr int TIMER_CANCEL_MAX_X = 164, TIMER_BUTTONS_Y = 212;  // where a tap cancels a started timer
 
-enum Page { PAGE_HOME, PAGE_STATS, PAGE_FORECAST, PAGE_CLAUDE, PAGE_TIMER, PAGE_NOTES, PAGE_SCROLL, PAGE_DECK, PAGE_GAMES, PAGE_MEDIA, PAGE_DICE, PAGE_COUNT };
+enum Page { PAGE_HOME, PAGE_STATS, PAGE_FORECAST, PAGE_CLAUDE, PAGE_TIMER, PAGE_SCROLL, PAGE_DECK, PAGE_MEDIA, PAGE_DICE, PAGE_COUNT };
 
 struct Stats {
   int cpu = 0, cpuTemp = 0, ram = 0, ramTenthsGb = 0, gpu = 0, gpuTemp = 0;
@@ -189,21 +191,6 @@ class Ui {
     paragraph(kSmall, 148 + lines * 34 + 6, 28, n.body, 270, GREY);
   }
 
-  void notes(const Note *list, int unread) {  // newest first
-    if (!unread) return message("No notifications");
-    clear();
-    centered(kSmall, 66, "Notifications", GREY);
-    for (int i = 0; i < NOTES_KEPT && i < unread; i++) {
-      int w = i == 1 ? 312 : 284, x = (SCREEN - w) / 2, y = 82 + i * 72;
-      char line[136];
-      box(x, y, w, 66, 24, CARD);
-      cut(line, kTiny, list[i].app, w - 40);
-      text(kTiny, x + 20, y + 26, line, LAVENDER);
-      cut(line, kSmall, list[i].title, w - 40);
-      text(kSmall, x + 20, y + 51, line, WHITE);
-    }
-  }
-
   // Unread notifications, or else the time.
   void topLine(int count, const char *time) {
     if (count <= 0) return centered(kTiny, 36, time, GREY);
@@ -278,13 +265,11 @@ class Ui {
     char text[8];
     for (int i = 0; i < DICE; i++) {
       const float a = (i + 0.5f) * 6.28319f / DICE;
-      const int x = 180 + lroundf(110 * sinf(a)), y = 172 - lroundf(110 * cosf(a));
+      const int x = 180 + lroundf(110 * sinf(a)), y = 180 - lroundf(110 * cosf(a));
       if (roll[i] >= 1) die(i, x, y, scale[i] * 0.74f, colors[i], fills[i]);
       else if (i != last) tumble(i, x, y, 32, roll[i], colors[i], fills[i]);
       snprintf(text, sizeof text, "%d", shown[i]);
       if (shown[i] && roll[i] >= 1) centeredAt(kTiny, x + (i == 0 ? -1 : i == 1 ? -6 : 0), y + numberAt[i], text, WHITE);
-      snprintf(text, sizeof text, "d%d", DICE_SIDES[i]);
-      centeredAt(kTiny, x, y + 52, text, lit[i] ? WHITE : GREY);
     }
     if (last < 0) {
       centered(kTiny, 178, "Tap a", GREY);
@@ -294,13 +279,11 @@ class Ui {
     if (roll[last] < 1) {  // from its slice to the middle, bouncing lower each time
       const float a = (last + 0.5f) * 6.28319f / DICE, t = roll[last], away = t < 0.25f ? (1 - t * 4) * (1 - t * 4) : 0;
       const float bounce = fabsf(cosf(t * t * 3.14159f * 3.5f)) * (1 - t) * 16;
-      tumble(last, 180 + 110 * away * sinf(a), 184 - 110 * away * cosf(a) - bounce, 48 - 14 * away, t, colors[last], 0);
+      tumble(last, 180 + 110 * away * sinf(a), 180 - 110 * away * cosf(a) - bounce, 48 - 14 * away, t, colors[last], 0);
       return;
     }
     snprintf(text, sizeof text, "%d", shown[last]);
-    centered(kNumber, 199, text, colors[last]);
-    snprintf(text, sizeof text, "d%d", DICE_SIDES[last]);
-    centered(kTiny, 221, text, GREY);
+    centered(kNumber, 206, text, colors[last]);
   }
 
   // The die whose slice this is, DICE for the middle, -1 outside.
@@ -374,14 +357,32 @@ class Ui {
       px[i] = cx + x * nearer;
       py[i] = cy + y * nearer;
     }
+    // Every edge is a hairline, the far ones dimmer; the thick pen goes only round the outline of what is seen,
+    // wherever that falls as the die turns, as it does round the die at rest.
     for (int pass = 0; pass < 2; pass++) {  // far edges first
       for (int e = 0; e < s.edges; e++) {
         const int i = s.edge[e][0], j = s.edge[e][1];
         const float depth = (pz[i] + pz[j]) / 2;
         if ((depth > 0) != (pass == 1)) continue;
-        stroke(px[i], py[i], px[j], py[j], pass ? 1.6f : 1, pass ? color : mix(color, behind, 170));
+        stroke(px[i], py[i], px[j], py[j], INNER_PEN, mix(color, behind, pass ? 110 : 170));
       }
     }
+    int order[20], hull[41], h = 0;  // the outline: the corners round the edge, found by sweeping across them
+    for (int i = 0; i < s.points; i++) {
+      int k = i;
+      while (k > 0 && (px[order[k - 1]] > px[i] || (px[order[k - 1]] == px[i] && py[order[k - 1]] > py[i]))) order[k] = order[k - 1], k--;
+      order[k] = i;
+    }
+    auto turn = [&](int o, int a, int b) { return (px[a] - px[o]) * (py[b] - py[o]) - (py[a] - py[o]) * (px[b] - px[o]); };
+    for (int i = 0; i < s.points; i++) {
+      while (h >= 2 && turn(hull[h - 2], hull[h - 1], order[i]) <= 0) h--;
+      hull[h++] = order[i];
+    }
+    for (int i = s.points - 2, from = h + 1; i >= 0; i--) {
+      while (h >= from && turn(hull[h - 2], hull[h - 1], order[i]) <= 0) h--;
+      hull[h++] = order[i];
+    }
+    for (int k = 0; k + 1 < h; k++) stroke(px[hull[k]], py[hull[k]], px[hull[k + 1]], py[hull[k + 1]], OUTER_PEN, color);
   }
 
   struct Solid {
@@ -430,6 +431,8 @@ class Ui {
     }
   };
 
+  static constexpr float OUTER_PEN = 2.1f, INNER_PEN = 0.65f;  // half line widths: a thick outline, hairline edges inside
+
   void die(int kind, int cx, int cy, float scale, uint16_t color, uint16_t behind) {
     const uint16_t inner = mix(color, behind, 110);
     // Corners from the middle at rest, then pairs of corners to join: first the outline, then the inner edges.
@@ -457,12 +460,12 @@ class Ui {
     const Shape &s = shapes[kind];
     auto X = [&](int i) { return cx + s.at[i][0] * scale; };
     auto Y = [&](int i) { return cy + s.at[i][1] * scale; };
+    if (kind == 3) stroke(X(7), Y(7), X(3), Y(3), INNER_PEN, inner);
     for (int e = s.edges - 1; e >= 0; e--) {  // the outline last, over the ends of the others
       const int a = s.join[e][0], b = s.join[e][1];
       const bool outer = e < s.outline;
-      stroke(X(a), Y(a), X(b), Y(b), outer ? 1.8f : 1, outer ? color : inner);
+      stroke(X(a), Y(a), X(b), Y(b), outer ? OUTER_PEN : INNER_PEN, outer ? color : inner);
     }
-    if (kind == 3) stroke(X(7), Y(7), X(3), Y(3), 1, inner);
   }
 
   // seconds < 0: the player does not say where it is.
@@ -516,35 +519,68 @@ class Ui {
     }
   }
 
-  void quickSettings(int brightness, bool vibrate, bool quiet) {
+  // Swiped down: the notifications, then buttons for brightness, vibrate and quiet.
+  void quickPanel(const Note *list, int unread, bool vibrate, bool quiet) {
     clear();
-    dial(brightness, CREAM);
-    char n[8];
-    snprintf(n, sizeof n, "%d", brightness);
-    centered(kNumber, 146, n, WHITE);
-    centered(kSmall, 184, "Brightness", GREY);
-    const bool on[] = {vibrate, quiet};
-    const char *names[] = {"Vibrate", "Quiet"};
-    for (int i = 0; i < 2; i++) {
-      const int cx = QUICK_X[i];
-      const uint16_t ink = on[i] ? INK : WHITE;
-      disc(cx, QUICK_Y, 31, on[i] ? LAVENDER : TRACK);
-      if (i == 0) {  // a phone shaking
-        box(cx - 7, QUICK_Y - 12, 14, 24, 4, ink);
-        for (int side = -1; side <= 1; side += 2) stroke(cx + side * 14, QUICK_Y - 7, cx + side * 14, QUICK_Y + 7, 1.5f, ink);
-      } else {  // a moon
-        disc(cx - 1, QUICK_Y, 13, ink);
-        disc(cx + 6, QUICK_Y - 5, 11, on[i] ? LAVENDER : TRACK);
+    if (!unread) {
+      centered(kSmall, 132, "No notifications", GREY);
+    } else {
+      for (int i = 0; i < 2 && i < NOTES_KEPT && i < unread; i++) {
+        const int w = i ? 292 : 260, x = (SCREEN - w) / 2, y = 64 + i * 70;
+        char line[136];
+        box(x, y, w, 64, 24, CARD);
+        cut(line, kTiny, list[i].app, w - 40);
+        text(kTiny, x + 20, y + 26, line, LAVENDER);
+        cut(line, kSmall, list[i].title, w - 40);
+        text(kSmall, x + 20, y + 51, line, WHITE);
       }
-      centeredAt(kTiny, cx, QUICK_Y + 52, names[i], GREY);
+      char more[24];
+      if (unread > 2) snprintf(more, sizeof more, "%d more, tap to clear", unread - 2);
+      else snprintf(more, sizeof more, "Tap to clear");
+      centered(kTiny, 216, more, GREY);
+    }
+    const bool on[QUICK_BUTTONS] = {false, vibrate, quiet};
+    for (int i = 0; i < QUICK_BUTTONS; i++) {
+      const int cx = QUICK_X[i], cy = QUICK_Y;
+      const uint16_t ink = on[i] ? INK : WHITE, back = on[i] ? LAVENDER : TRACK;
+      disc(cx, cy, 29, back);
+      if (i == 0) {  // a sun
+        disc(cx, cy, 7, ink);
+        for (int k = 0; k < 8; k++) {
+          const float a = k * 0.785398f, s = sinf(a), c = cosf(a);
+          stroke(cx + 12 * s, cy - 12 * c, cx + 16 * s, cy - 16 * c, 1.5f, ink);
+        }
+      } else if (i == 1) {  // a phone shaking
+        box(cx - 7, cy - 12, 14, 24, 4, ink);
+        for (int side = -1; side <= 1; side += 2) stroke(cx + side * 14, cy - 7, cx + side * 14, cy + 7, 1.5f, ink);
+      } else {  // a moon
+        disc(cx - 1, cy, 13, ink);
+        disc(cx + 6, cy - 5, 11, back);
+      }
     }
     stroke(164, 346, 196, 346, 2, GREY);
   }
 
+  // The brightness: a dial and the number to turn the knob for, and OK in the middle to go back.
+  void adjust(const char *label, int value, bool known, uint16_t color) {
+    clear();
+    dial(known ? value : 0, color);
+    char n[8];
+    if (known) snprintf(n, sizeof n, "%d", value);
+    else snprintf(n, sizeof n, "--");
+    centered(kSmall, 98, label, GREY);
+    centered(kNumber, 164, n, WHITE);
+    box(OK_X, OK_Y, OK_W, OK_H, OK_H / 2, color);
+    centered(kSmall, OK_Y + 40, "OK", INK);
+  }
+
+  static bool okHit(int x, int y) { return x > OK_X - 16 && x < OK_X + OK_W + 16 && y > OK_Y - 16 && y < OK_Y + OK_H + 24; }
+
+  // A button of quickPanel, or QUICK_NOTES for the notifications above them, or -1.
   static int quickHit(int x, int y) {
-    for (int i = 0; i < 2; i++)
-      if (abs(x - QUICK_X[i]) < 46 && abs(y - QUICK_Y) < 48) return i;
-    return -1;
+    for (int i = 0; i < QUICK_BUTTONS; i++)
+      if (abs(x - QUICK_X[i]) < 34 && abs(y - QUICK_Y) < 40) return i;
+    return y < 232 && y > 48 ? QUICK_NOTES : -1;
   }
 
   // Where the i-th of count icons goes: rows of three, a short last row in the middle; ten make 3, 4, 3, eleven 3, 4, 4.
@@ -574,7 +610,7 @@ class Ui {
 
   void launcher(const int *pages, int count, int selected) {
     static const char *const names[PAGE_COUNT] = {"Clock", "PC stats", "Weather", "Claude", "Timer",
-                                                  "Notifications", "Scroll", "Controller", "Games", "Now playing", "Dice"};
+                                                  "Scroll", "Controller", "Now playing", "Dice"};
     clear();
     if (selected < count) centered(kSmall, 48, names[pages[selected]], WHITE);
     for (int i = 0; i < count; i++) {
@@ -587,8 +623,8 @@ class Ui {
   }
 
   void pageIcon(int page, int x, int y) {
-    static const uint16_t fills[PAGE_COUNT] = {LAVENDER, MINT, rgb(38, 68, 98), CORAL, CREAM, rgb(251, 197, 117),
-                                               SKY_BLUE, rgb(200, 170, 240), RED, rgb(255, 170, 200), MINT};
+    static const uint16_t fills[PAGE_COUNT] = {LAVENDER, MINT, rgb(38, 68, 98), CORAL, CREAM,
+                                               SKY_BLUE, rgb(200, 170, 240), rgb(255, 170, 200), MINT};
     const uint16_t fill = fills[page];
     disc(x, y, 33, fill);
     switch (page) {
@@ -612,11 +648,6 @@ class Ui {
         stroke(x - 4, y - 18, x + 4, y - 18, 1.8f, INK);
         stroke(x, y + 2, x + 5, y - 5, 1.7f, INK);
         break;
-      case PAGE_NOTES:
-        box(x - 16, y - 14, 32, 24, 8, INK);
-        for (int i = 0; i < 8; i++) stroke(x - 8 + i, y + 9 + i * 0.1f, x - 8, y + 17, 0.8f, INK);
-        for (int i = -1; i <= 1; i++) disc(x + i * 8, y - 2, 2.2f, fill);
-        break;
       case PAGE_SCROLL:
         box(x - 11, y - 17, 22, 34, 11, INK);
         box(x - 8, y - 14, 16, 28, 8, fill);
@@ -637,37 +668,10 @@ class Ui {
         stroke(x + 13.5f, y + 6, x + 13.5f, y - 16, 1.8f, INK);
         stroke(x - 3, y - 11, x + 13, y - 15, 3, INK);
         break;
-      case PAGE_GAMES:
-        for (int k = 0; k < 4; k++) box(x - 15 + k % 2 * 16, y - 15 + k / 2 * 16, 14, 14, 4, k == 1 ? CREAM : INK);
-        break;
     }
   }
 
-  void gamesMenu(int orbitBest, int tilesBest) {
-    clear();
-    centered(kSmall, 72, "Games", GREY);
-    const char *names[] = {"Orbit", "2048"};
-    const int best[] = {orbitBest, tilesBest};
-    for (int i = 0; i < 2; i++) {
-      int y = 92 + i * 92;
-      char n[20];
-      box(42, y, 276, 80, 32, CARD);
-      if (i == 0) {
-        arc(88, y + 40, 21, 3, 0, 360, GREY);
-        arc(88, y + 40, 21, 6, 130, 100, LAVENDER);
-        disc(94, y + 33, 5, CREAM);
-      } else {
-        const uint16_t c[] = {LAVENDER, SKY_BLUE, MINT, CREAM};
-        for (int k = 0; k < 4; k++) box(67 + k % 2 * 22, y + 19 + k / 2 * 22, 20, 20, 6, c[k]);
-      }
-      text(kMedium, 128, y + 37, names[i], WHITE);
-      snprintf(n, sizeof n, "Best %d", best[i]);
-      text(kTiny, 128, y + 61, n, GREY);
-    }
-    centered(kTiny, 300, "Hold to leave a game", GREY);
-  }
-
-  // Drawing primitives, also used by games.h.
+  // Drawing primitives.
   void clear() { memset(fb, 0, SCREEN * SCREEN * sizeof(uint16_t)); }
 
  private:

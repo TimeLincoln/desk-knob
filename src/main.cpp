@@ -1,13 +1,12 @@
 // USB volume knob for the Waveshare ESP32-S3-Knob-Touch-LCD-1.8.
-// Drag sideways to change page, up for the launcher, down for quick settings. Turning changes the volume and tapping mutes,
+// Drag sideways to change page, up for the launcher, down for the notifications and quick settings (tap brightness or
+// volume, turn the knob, tap OK). Turning changes the volume and tapping mutes,
 // except on these pages:
 //   home           clock and weather; a tap brings up the volume, a second one mutes
 //   now playing    turn = scrub, tap = previous, play/pause or next
 //   dice           tap one = roll it, tap the middle = again
 //   timer          turn = minutes, tap = start/pause, or the cancel button
-//   notifications  tap = clear
 //   controller     turn or drag = choose, tap = press (the PC acts on it)
-//   games          tap = open; in a game, hold the screen to leave
 //   scroll         turn = mouse wheel, tap left/right half = slower/faster
 // host/knob_stats.py on the PC sends what the screen shows; its docstring has the
 // line format.
@@ -21,7 +20,7 @@
 #include "USBHID.h"
 #include "USBHIDConsumerControl.h"
 #include "USBHIDMouse.h"
-#include "games.h"
+#include "ui.h"
 #include "ui.h"
 
 // Pins from the board schematic.
@@ -66,17 +65,11 @@ Stats stats;
 Clock wall;
 Day forecast[FORECAST_DAYS];
 Usage usage;
-int pageOrder[PAGE_COUNT] = {PAGE_HOME, PAGE_STATS, PAGE_FORECAST, PAGE_CLAUDE, PAGE_TIMER, PAGE_NOTES, PAGE_SCROLL, PAGE_DECK, PAGE_GAMES, PAGE_MEDIA, PAGE_DICE};
+int pageOrder[PAGE_COUNT] = {PAGE_HOME, PAGE_STATS, PAGE_FORECAST, PAGE_CLAUDE, PAGE_TIMER, PAGE_SCROLL, PAGE_DECK, PAGE_MEDIA, PAGE_DICE};
 int pageCount = PAGE_COUNT;  // how many of pageOrder are in use
-int launcherOrder[PAGE_COUNT] = {PAGE_HOME, PAGE_STATS, PAGE_FORECAST, PAGE_CLAUDE, PAGE_TIMER, PAGE_NOTES, PAGE_SCROLL, PAGE_DECK, PAGE_GAMES, PAGE_MEDIA, PAGE_DICE};
+int launcherOrder[PAGE_COUNT] = {PAGE_HOME, PAGE_STATS, PAGE_FORECAST, PAGE_CLAUDE, PAGE_TIMER, PAGE_SCROLL, PAGE_DECK, PAGE_MEDIA, PAGE_DICE};
 int launcherCount = PAGE_COUNT;
 bool pageChosen = false;     // swiped since power-on
-
-Orbit orbit;
-Tiles tiles;
-Game *game = nullptr;  // the open one
-constexpr uint32_t GAME_HOLD_MS = 800;
-constexpr int GAME_SWIPE_MOVE = 32;
 
 constexpr int DECK_MAX = 12;
 char deckLabels[DECK_MAX][24];
@@ -94,7 +87,6 @@ int timerLeftS = 0;        // while paused
 uint32_t timerEndMs = 0;   // while running
 bool timerRunning = false;
 
-uint32_t drawUs = 0;  // of a game's picture, without sending it to the screen
 uint32_t frameMs = 0;  // how long the last picture took
 // Pages sliding under the finger, or settling after it.
 bool sliding = false, slideHeld = false;
@@ -105,6 +97,7 @@ bool sideReady[2] = {};
 uint32_t slideUs = 0;               // how long the last sliding picture took
 
 enum Panel { PANEL_NONE, PANEL_QUICK, PANEL_LAUNCHER } panel = PANEL_NONE;
+bool adjusting = false;  // in the quick panel: the knob is turning the brightness
 int launcherSelected = 0;  // position in launcherOrder
 int brightness = 80;       // percent
 bool vibrate = true, quiet = false;  // quiet = count notifications without showing them
@@ -184,7 +177,7 @@ void haptic(uint8_t effect) {
 
 void touchVolume() {  // bring up the volume screen
   lastActivity = volumeShownAt = millis();
-  if (game || panel) return;
+  if (panel) return;
   sliding = false;
   showVolume = true;
   showNote = false;
@@ -245,7 +238,9 @@ void diceTap(int x, int y) {
   if (i < 0) return;
   diceLast = i;
   diceResult[i] = rollDie(i);
-  diceRolledAt[i] = millis() | 1;
+  const uint32_t now = millis();
+  diceRolledAt[i] = now ? now : 1;  // 0 means lying still. Never later than the clock: "| 1" could be 1 ms ahead, and the
+                                    // unsigned age then wrapped to ~49 days, so the die landed at once, with no tumble.
   dirty = true;
 }
 
@@ -352,28 +347,6 @@ void stopRinging() {
   if (haveData) Serial.println("STOP");
 }
 
-void openGame(Game *g) {
-  game = g;
-  panel = PANEL_NONE;
-  game->open();
-  showVolume = showNote = false;
-  dirty = true;
-}
-
-void saveGames() {
-  settings.putInt("orbitBest", orbit.best);
-  settings.putInt("tilesBest", tiles.best);
-  settings.putInt("tilesScore", tiles.score);
-  settings.putBytes("tilesBoard", tiles.board, sizeof tiles.board);
-}
-
-void closeGame() {
-  game = nullptr;
-  saveGames();
-  haptic(EFFECT_CLICK);
-  dirty = true;
-}
-
 void deckMove(int steps) {
   deckTarget = constrain(deckTarget + steps, 0, max(deckCount - 1, 0));
   dirty = true;
@@ -473,7 +446,6 @@ void parseLine(char *line) {
     int seconds = atoi(line + 2);
     if (seconds <= 0) return;
     timerRun(timerTotalS = min(seconds, TIMER_MAX_S));
-    if (game) closeGame();
     sliding = false;
     panel = PANEL_NONE;
     if (launcherPosition(PAGE_TIMER) >= 0) page = PAGE_TIMER;
@@ -494,9 +466,6 @@ void parseLine(char *line) {
     }
   } else if (line[0] == 'K' && line[1] == ' ') {
     sendKey(strtol(line + 2, nullptr, 16));
-  } else if (line[0] == 'G' && line[1] == ' ') {  // for testing: open a game, 0 = leave
-    if (line[2] == '0' && game) closeGame();
-    else if (line[2] != '0') openGame(line[2] == '1' ? (Game *)&orbit : &tiles);
   } else if (line[0] == 'X' && line[1] == ' ') {  // for testing: slide a page (1, -) or a panel (u, d)
     if (line[2] == 'u' || line[2] == 'd') slideTo(line[2] == 'u' ? 1 : -1, true);
     else slideTo(line[2] == '-' ? -1 : 1);
@@ -517,7 +486,7 @@ void parseLine(char *line) {
       Serial.printf("DICE d%d %d-%d mean %.2f, showing %d\n", DICE_SIDES[i], low, high, sum / 5000.0f, diceShown[i]);
     }
   } else if (line[0] == '?') {
-    Serial.printf("FRAME %lu ms, usb %s, drawing %lu us, sliding %lu us, page %d panel %d\n", (unsigned long)frameMs, usbOnTop ? "top" : "bottom", (unsigned long)drawUs,
+    Serial.printf("FRAME %lu ms, usb %s, sliding %lu us, page %d panel %d\n", (unsigned long)frameMs, usbOnTop ? "top" : "bottom",
                   (unsigned long)slideUs, page, (int)panel);
   } else if (line[0] == 'R' && line[1] == ' ') {
     const bool top = line[2] == '1';
@@ -535,7 +504,7 @@ void parseLine(char *line) {
     takeField(rest, notes[0].title, sizeof notes[0].title);
     takeField(rest, notes[0].body, sizeof notes[0].body);
     unread++;
-    if (!game && !quiet) {
+    if (!quiet) {
       lastActivity = noteShownAt = millis();
       showNote = dirty = true;
       haptic(EFFECT_NOTE);
@@ -581,10 +550,8 @@ void readSerial() {
 
 void drawPage(uint16_t *into, int p) {
   Ui ui(into);
-  if (p == PAGE_NOTES) ui.notes(notes, unread);
-  else if (p == PAGE_TIMER)
+  if (p == PAGE_TIMER)
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
-  else if (p == PAGE_GAMES) ui.gamesMenu(orbit.best, tiles.best);
   else if (p == PAGE_DICE) drawDice(ui);
   else if (p == PAGE_SCROLL) ui.scroll(scrollPosition, scrollSpeed);
   else if (!haveData) ui.message("Waiting for PC");
@@ -600,7 +567,8 @@ void drawPage(uint16_t *into, int p) {
 
 void drawPanel(uint16_t *into, Panel which) {
   Ui ui(into);
-  if (which == PANEL_QUICK) ui.quickSettings(brightness, vibrate, quiet);
+  if (which == PANEL_QUICK && adjusting) ui.adjust("Brightness", brightness, true, CREAM);
+  else if (which == PANEL_QUICK) ui.quickPanel(notes, unread, vibrate, quiet);
   else ui.launcher(launcherOrder, launcherCount, launcherSelected);
 }
 
@@ -610,13 +578,6 @@ void draw() {
   if (ringing || showNote) {
     if (ringing) ui.ringing(ringLabel);
     else ui.notePopup(notes[0]);
-    lcd->draw16bitRGBBitmap(0, 0, frame, SCREEN, SCREEN);
-    return;
-  }
-  if (game) {
-    uint32_t t0 = micros();
-    game->draw(ui);
-    drawUs = micros() - t0;
     lcd->draw16bitRGBBitmap(0, 0, frame, SCREEN, SCREEN);
     return;
   }
@@ -667,7 +628,7 @@ void slideRelease(int step) {
 }
 
 void slideTo(int step, bool vertical) {
-  if (game || ringing || sliding) return;
+  if (ringing || sliding) return;
   if (vertical ? !panelStepAllowed(step) : !canSwipePages()) return;
   slideBegin(vertical);
   slideRelease(step);
@@ -767,17 +728,26 @@ void panelTap(int x, int y) {
     slideTo(-1, true);
     return;
   }
-  const int button = Ui::quickHit(x, y);
-  if (button < 0) return;
-  if (button == 0) settings.putBool("vibrate", vibrate = !vibrate);
-  if (button == 1) settings.putBool("quiet", quiet = !quiet);
+  if (adjusting) {
+    if (!Ui::okHit(x, y)) return;
+    adjusting = false;
+  } else {
+    const int button = Ui::quickHit(x, y);
+    if (button < 0) return;
+    if (button == 0) adjusting = true;
+    if (button == 1) settings.putBool("vibrate", vibrate = !vibrate);
+    if (button == 2) settings.putBool("quiet", quiet = !quiet);
+    if (button == QUICK_NOTES) {
+      if (!unread) return;
+      unread = 0;
+    }
+  }
   haptic(EFFECT_CLICK);
   dirty = true;
 }
 
 void pollTouch() {
   static bool wasDown = false, moved = false;
-  static bool used = false;  // this touch already did something in a game
   static int startX, startY, lastX, lastY;
   static uint32_t startMs, lastMs;
   static enum { NO_DRAG, DRAG_PAGES, DRAG_PANEL, DRAG_LIST, DRAG_NOTHING } drag;
@@ -800,25 +770,13 @@ void pollTouch() {
     startX = x;
     startY = y;
     startMs = millis();
-    moved = used = false;
+    moved = false;
     drag = NO_DRAG;
     vx = vy = 0;
     if (sliding) slideFinish();
     if (page == PAGE_DECK && !panel && fabsf(deckTarget - deckScroll) > 0.15f) {  // caught while moving: not a tap
       deckTarget = lroundf(deckScroll);
       moved = true;
-    }
-  } else if (down && game && !ringing) {
-    int dx = x - startX, dy = y - startY;
-    if (abs(dx) > TAP_MAX_MOVE || abs(dy) > TAP_MAX_MOVE) moved = true;
-    if (used) {
-    } else if (max(abs(dx), abs(dy)) > GAME_SWIPE_MOVE) {
-      used = true;
-      if (abs(dx) > abs(dy)) game->swipe(dx > 0 ? 1 : -1, 0);
-      else game->swipe(0, dy > 0 ? 1 : -1);
-    } else if (!moved && millis() - startMs > GAME_HOLD_MS) {
-      used = true;
-      closeGame();
     }
   } else if (down) {
     if (drag == NO_DRAG && !ringing && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE) {
@@ -856,10 +814,6 @@ void pollTouch() {
       stopRinging();
     } else if (panel && !showNote && drag == NO_DRAG && !moved) {
       panelTap(startX, startY);
-    } else if (used) {
-      // done while the finger was down
-    } else if (game) {
-      if (!moved) game->tap(startX, startY);
     } else if (drag == DRAG_PAGES || drag == DRAG_PANEL) {
       const float reach = slideX + (slideVertical ? vy : vx) * 0.12f;  // where a flick would carry it
       if (sliding) slideRelease(slideX < 0 && reach < -SCREEN / 3 ? 1 : slideX > 0 && reach > SCREEN / 3 ? -1 : 0);
@@ -867,8 +821,8 @@ void pollTouch() {
       deckTarget = constrain((int)lroundf(deckScroll - vy * 0.15f / DECK_STEP), 0, max(deckCount - 1, 0));
     } else if (!moved && millis() - startMs <= TAP_MAX_MS) {
       haptic(EFFECT_CLICK);
-      if (showNote || page == PAGE_NOTES) {  // popup: seen that one; page: clear all
-        unread = showNote ? unread - 1 : 0;
+      if (showNote) {  // the popup: seen that one
+        unread--;
         showNote = false;
         lastActivity = millis();
         dirty = true;
@@ -882,9 +836,6 @@ void pollTouch() {
         lastActivity = millis();
       } else if (page == PAGE_DICE) {
         diceTap(startX, startY);
-        lastActivity = millis();
-      } else if (page == PAGE_GAMES) {
-        openGame(startY < 178 ? (Game *)&orbit : &tiles);
         lastActivity = millis();
       } else if (page == PAGE_TIMER) {
         if (timerTotalS && startX < TIMER_CANCEL_MAX_X && startY > TIMER_BUTTONS_Y) {
@@ -932,10 +883,6 @@ void setup() {
   vibrate = settings.getBool("vibrate", true);
   quiet = settings.getBool("quiet", false);
   usbOnTop = settings.getBool("usbOnTop", true);
-  orbit.best = settings.getInt("orbitBest", 0);
-  tiles.best = settings.getInt("tilesBest", 0);
-  tiles.score = settings.getInt("tilesScore", 0);
-  settings.getBytes("tilesBoard", tiles.board, sizeof tiles.board);
   scrollSpeed = constrain(settings.getInt("scrollSpeed", 1), 1, SCROLL_SPEED_MAX);
 
   lcd->begin(80000000);
@@ -954,23 +901,21 @@ void loop() {
   static uint32_t brightnessChangedAt = 0;
   int steps = knobSteps.exchange(0);
   if (steps) {
-    if (game != &orbit) haptic(EFFECT_TICK);
+    haptic(EFFECT_TICK);
     if (ringing) {
       stopRinging();
       steps = 0;
-    } else if (game == &orbit) {
-      game->turn(steps);
-      steps = 0;
-    } else if (game) {
-      // the volume, without its screen
     } else if (panel) {
       if (panel == PANEL_QUICK) {
-        brightness = constrain(brightness + steps * 5, 5, 100);
-        brightnessChangedAt = millis() | 1;
+        if (adjusting) {
+          brightness = constrain(brightness + steps * 5, 5, 100);
+          brightnessChangedAt = millis() | 1;
+        }  // otherwise the knob does nothing here
+        steps = 0;
       } else {
         launcherSelected = constrain(launcherSelected + steps, 0, launcherCount - 1);
+        steps = 0;
       }
-      steps = 0;
       lastActivity = millis();
       dirty = true;
     } else if (page == PAGE_DECK) {
@@ -1007,6 +952,7 @@ void loop() {
     settings.putInt("brightness", brightness);
     brightnessChangedAt = 0;
   }
+  if (panel != PANEL_QUICK) adjusting = false;
   if (panel && !sliding && !ringing && millis() - lastActivity > PANEL_CLOSE_MS) slideTo(panel == PANEL_QUICK ? 1 : -1, true);
 
   static uint32_t lastTouch = 0;
@@ -1030,7 +976,7 @@ void loop() {
     scrubSent = true;
   }
   if (scrubMs && millis() - scrubMs > SCRUB_HOLD_MS) scrubMs = 0;
-  if (page == PAGE_MEDIA && !panel && !game && !showVolume) {
+  if (page == PAGE_MEDIA && !panel && !showVolume) {
     static int shownAt = -1;
     if (mediaSeconds() != shownAt) dirty = true;
     shownAt = mediaSeconds();
@@ -1068,20 +1014,13 @@ void loop() {
   }
   static uint32_t lastStep = 0;
   uint32_t now = millis();
-  if (game && !ringing) {
-    lastActivity = now;
-    if (game->step(min(now - lastStep, (uint32_t)50) / 1000.0f)) dirty = true;
-    const uint8_t effects[] = {0, EFFECT_TICK, EFFECT_CLICK, EFFECT_NOTE};
-    if (game->buzz) haptic(effects[game->buzz]);
-    game->buzz = BUZZ_NONE;
-  }
   const float dt = min(now - lastStep, (uint32_t)50) / 1000.0f;
   if (!deckHeld && deckScroll != deckTarget) {
     deckScroll += (deckTarget - deckScroll) * (1 - expf(-dt * 16));
     if (fabsf(deckTarget - deckScroll) < 0.01f) deckScroll = deckTarget;
     if (page == PAGE_DECK && !panel) dirty = true;
   }
-  if (sliding && (ringing || game)) {
+  if (sliding && ringing) {
     sliding = false;
     dirty = true;
   } else if (sliding) {

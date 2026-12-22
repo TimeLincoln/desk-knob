@@ -22,7 +22,7 @@ import urllib.request
 APP_NAME = "Desk Knob"
 CONFIG = os.path.expanduser("~/.config/desk-knob.json")
 SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "desk-knob.sock")
-PAGES = ["volume", "stats", "clock", "claude", "timer", "notifications", "scroll", "controller", "games", "media", "dice"]  # numbered as Page in src/ui.h
+PAGES = ["volume", "stats", "clock", "claude", "timer", "scroll", "controller", "media", "dice"]  # numbered as Page in src/ui.h
 # ("volume" is the home page, "clock" the forecast: names kept so saved settings stay valid)
 
 

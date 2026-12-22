@@ -3,7 +3,7 @@
 Turns a [Waveshare ESP32-S3-Knob-Touch-LCD-1.8](https://www.waveshare.com/esp32-s3-knob-touch-lcd-1.8.htm) into a USB
 volume knob, desk display and small controller for a Linux PC.
 
-![Pages: clock, now playing, forecast, timer, app list, quick settings, dice and Orbit](docs/pages.png)
+![Pages: clock, now playing, forecast, timer, app list, quick settings, dice and forecast](docs/pages.png)
 
 ## Pages
 
@@ -14,14 +14,12 @@ volume knob, desk display and small controller for a Linux PC.
 | Weather forecast, 3 days | volume | mute |
 | Now playing | scrub | previous, play/pause, next |
 | Timer | set the minutes | start, pause, cancel |
-| Notifications | volume | clear |
 | Scroll wheel | scroll | change the speed |
 | Controller: your own buttons for media keys, apps and commands | choose | press |
 | Dice: d4, d6, d8, d10, d12, d20 | volume | roll that one; the middle rolls it again |
-| Games: Orbit and 2048 | depends on the game | open; hold the screen to leave |
 | Claude usage | volume | mute |
 
-Drag sideways to change page, up for the app list, down for brightness, vibration and quiet mode. On the Controller page,
+Drag sideways to change page, up for the app list, down for notifications, brightness, vibration and quiet mode. To change the brightness, tap it in the swipe-down screen, turn the knob, then tap OK. On the Controller page,
 start the drag from the very top or bottom edge.
 
 ## Set up a PC
@@ -59,7 +57,7 @@ If the knob isn't found, turn the USB-C plug over. The board has two chips and t
 
 ## Files
 
-- `src/`: the firmware. `ui.h` has all the drawing and `games.h` the games.
+- `src/`: the firmware. `ui.h` has all the drawing.
 - `host/`: the PC program, its settings app, and the USB permission rule. The messages between PC and knob are listed at
   the top of `knob_stats.py`.
 - `tools/`: flashing, tests, and `preview.cpp`, which draws every screen on the PC. Stop the PC program before using the
@@ -69,8 +67,7 @@ If the knob isn't found, turn the USB-C plug over. The board has two chips and t
 
 The code is under the [MIT licence](LICENSE).
 
-- The look, and the ideas for Orbit and 2048, follow [figOS](https://github.com/lcoutodemos/figOS). No figOS code is used.
-- 2048 is by Gabriele Cirulli.
+- The look follows [figOS](https://github.com/lcoutodemos/figOS). No figOS code is used.
 - The font is Google Sans Flex, under the [SIL Open Font License](fonts/OFL.txt). See also
   [fonts/TRADEMARKS.md](fonts/TRADEMARKS.md). A few letters it lacks come from DejaVu Sans.
 - The firmware is built with [Arduino core for ESP32](https://github.com/espressif/arduino-esp32) (LGPL 2.1) and
