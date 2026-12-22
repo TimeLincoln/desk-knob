@@ -1,0 +1,5 @@
+/.pio/
+/.venv/
+/backup/
+/dist/
+__pycache__/

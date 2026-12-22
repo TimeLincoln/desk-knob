@@ -1,0 +1,2 @@
+# Lets the logged-in user open the desk knob's serial port (stats and flashing).
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", TAG+="uaccess"

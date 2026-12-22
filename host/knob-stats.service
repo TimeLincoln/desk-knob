@@ -1,0 +1,10 @@
+[Unit]
+Description=Send PC stats and volume to the desk knob
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/desk-knob/knob_stats.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

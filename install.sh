@@ -1,0 +1,60 @@
+#!/bin/bash
+# Install the desk knob's PC program for the current user.
+#   ./install.sh              install, or update after a git pull
+#   ./install.sh --uninstall  remove it (your settings stay in ~/.config/desk-knob.json)
+set -euo pipefail
+cd "$(dirname "$0")"
+APP=~/.local/share/desk-knob
+UNIT=~/.config/systemd/user/knob-stats.service
+DESKTOP=~/.local/share/applications/local.desk_knob.Settings.desktop
+RULE=/etc/udev/rules.d/70-desk-knob.rules
+
+[ "$(id -u)" != 0 ] || { echo "Run this as yourself, not with sudo. It asks for your password when needed."; exit 1; }
+
+if [ "${1:-}" = --uninstall ]; then
+  systemctl --user disable --now knob-stats 2>/dev/null || true
+  rm -f "$UNIT" "$DESKTOP"
+  rm -rf "$APP"
+  systemctl --user daemon-reload
+  echo "Removed. To also remove the USB permission: sudo rm $RULE"
+  exit 0
+fi
+
+if ! /usr/bin/python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")' 2>/dev/null; then
+  echo "Missing: Python 3 with GTK 4 and libadwaita. Install them and run this again:"
+  echo "  Arch, Manjaro:   sudo pacman -S python-gobject gtk4 libadwaita"
+  echo "  Debian, Ubuntu:  sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1"
+  echo "  Fedora:          sudo dnf install python3-gobject gtk4 libadwaita"
+  exit 1
+fi
+need() { command -v "$1" >/dev/null || echo "Note: $1 not found, so $2 will not work."; }
+need wpctl "showing the volume (WirePlumber)"
+need pactl "showing volume changes straight away (libpulse / pulseaudio-utils)"
+need pw-play "the alarm sound (PipeWire)"
+need notify-send "alarm notifications on the PC (libnotify)"
+need gtk-launch "opening apps from the Controller page (GTK 3)"
+
+if ! cmp -s host/70-desk-knob.rules "$RULE"; then
+  echo "Giving the logged-in user access to the knob's serial port (needs your password):"
+  sudo install -m 644 host/70-desk-knob.rules "$RULE"
+  sudo udevadm control --reload
+  sudo udevadm trigger --subsystem-match=tty
+fi
+
+mkdir -p "$APP" "$(dirname "$UNIT")" "$(dirname "$DESKTOP")"
+install -m 644 host/knob_stats.py host/knob_config.py host/knob_settings.py "$APP/"
+rm -f "$UNIT"  # it may be a link into a checkout
+install -m 644 host/knob-stats.service "$UNIT"
+cat > "$DESKTOP" <<END
+[Desktop Entry]
+Type=Application
+Name=Desk Knob
+Comment=Alarms, timer and settings for the desk knob
+Exec=/usr/bin/python3 "$APP/knob_settings.py"
+Icon=preferences-system-symbolic
+Categories=Utility;
+END
+systemctl --user daemon-reload
+systemctl --user enable knob-stats 2>/dev/null
+systemctl --user restart knob-stats
+echo "Installed. It starts by itself when you log in. Open \"Desk Knob\" from your apps for the settings."
