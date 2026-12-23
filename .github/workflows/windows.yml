@@ -34,6 +34,7 @@ jobs:
           $out = powershell -ExecutionPolicy Bypass -File tools\flash-release.ps1 --dry-run tools\flash_release.py 2>&1 | Out-String
           Write-Host $out
           if ($out -notmatch "Knob not found") { throw "the flash script did not run as expected" }
+          exit 0  # the script itself exits with an error when no knob is there
       - name: Package
         run: >
           pyinstaller --noconfirm --noconsole --name desk-knob --paths host --paths windows
