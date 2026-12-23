@@ -47,6 +47,8 @@ constexpr uint8_t EFFECT_CLICK = 1, EFFECT_TICK = 24, EFFECT_NOTE = 10, EFFECT_A
 constexpr uint32_t TAP_MAX_MS = 400;
 constexpr int TAP_MAX_MOVE = 30;  // pixels
 constexpr int DRAG_START_MOVE = 12;  // pixels before a touch is a drag
+// The swipes for the app menu (up) and notifications (down) start in the same place on every screen: from the bottom or top edge.
+constexpr int EDGE_TOP = 90, EDGE_BOTTOM = 270;
 
 USBHID hid;
 USBHIDConsumerControl consumer;
@@ -103,8 +105,12 @@ char clockUnderTime[8] = "";
 uint32_t clockUnderMs = 0;
 bool sliding = false, slideHeld = false, slideSideways = false;  // sideways: the forecast or timer being swiped away off the clock
 float slideX = 0, slideTarget = 0;  // offset of what is on screen, right or down
-uint16_t *sideFrame[2] = {};        // what comes in from the left or top, and from the right or bottom
-bool sideReady[2] = {};
+uint16_t *sideFrame[2] = {};        // the notification panel (what comes in from the top) and the app menu (from the bottom), drawn ahead of time
+uint16_t *clockFrame = nullptr;     // the clock under the forecast or timer
+uint32_t sideKey[2] = {};           // what each side frame holds (a hash of what it shows); 0 = nothing worth keeping
+uint32_t panelSerial = 0;           // counts panel openings: the page behind an open panel is drawn once per opening
+bool fingerDown = false;
+bool edgeTouch = false;  // a finger that began in the top or bottom band: a panel swipe may follow, so nothing slow is drawn meanwhile
 uint32_t slideUs = 0;               // how long the last sliding picture took
 
 enum Panel { PANEL_NONE, PANEL_QUICK, PANEL_LAUNCHER } panel = PANEL_NONE;
@@ -1066,6 +1072,30 @@ void draw() {
 // Which way (-1 = down, 1 = up) the screen may be dragged: open a panel, or put it back.
 bool panelStepAllowed(int step) { return !panel || (panel == PANEL_QUICK ? step > 0 : step < 0); }
 
+uint32_t mix(uint32_t h, const char *s) {
+  for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
+  return h;
+}
+
+// What a side frame should hold right now, as a number; the same number means the same picture. 0: nothing is needed there.
+// The notification panel and the app menu are kept drawn while idle, so a swipe never waits for a drawing. Behind an open panel is
+// the page, drawn once when the panel opens.
+uint32_t sideWant(int side) {
+  if (panel) return side == (panel == PANEL_QUICK ? 1 : 0) ? 0x80000000u | panelSerial : 0;
+  if (side) return 0x40000000u | page << 8 | 1;
+  uint32_t h = 2166136261u;
+  h = (h ^ (uint32_t)unread) * 16777619u;
+  h = (h ^ (vibrate | quiet << 1 | adjusting << 2)) * 16777619u;
+  if (adjusting) h = (h ^ (uint32_t)brightness) * 16777619u;
+  for (int i = 0; i < 2 && i < unread && i < NOTES_KEPT; i++) h = mix(mix(h, notes[i].app), notes[i].title);
+  return h | 1;
+}
+
+bool sideIsReady(int side) {
+  const uint32_t want = sideWant(side);
+  return want && sideKey[side] == want;
+}
+
 void drawSide(int side) {
   if (panel) return drawPage(sideFrame[side], page);
   if (side) launcherSelected = page;
@@ -1074,10 +1104,8 @@ void drawSide(int side) {
 
 void slideBegin() {
   slideSideways = false;
-  clockUnderReady = false;  // sideFrame[0] is used for something else now
   sliding = slideHeld = true;
   slideX = slideTarget = 0;
-  sideReady[0] = sideReady[1] = false;
   showVolume = showNote = false;
 }
 
@@ -1120,20 +1148,25 @@ void slideFinish() {
   }
   if (slideTarget != 0) {
     const int step = slideTarget < 0 ? 1 : -1, side = step > 0;
+    const bool ready = sideIsReady(side);
     panel = panel ? PANEL_NONE : step > 0 ? PANEL_LAUNCHER : PANEL_QUICK;
-    if (sideReady[side]) std::swap(frame, sideFrame[side]);
+    if (panel) panelSerial++;
+    if (ready) {
+      std::swap(frame, sideFrame[side]);
+      sideKey[side] = 0;  // that buffer now holds the screen that was just left
+    }
   }
   sliding = false;
   dirty = true;  // with what changed meanwhile
 }
 
 void slideDraw() {
-  if (!frame || !sideFrame[0] || !sideFrame[1]) return;
+  if (!frame || !sideFrame[0] || !sideFrame[1] || !clockFrame) return;
   const uint32_t t0 = micros();
   if (slideSideways) {  // the page slides off to one side, the clock stays put and shows where it left
     const int shift = constrain((int)lroundf(slideX), -SCREEN, SCREEN);
     if (!clockUnderReady) {  // it is normally drawn ahead of time, while idle; this is only if it was not
-      drawClockUnder(sideFrame[0]);
+      drawClockUnder(clockFrame);
       clockUnderReady = true;
     }
     constexpr int ROWS = 2;
@@ -1143,7 +1176,7 @@ void slideDraw() {
     for (int y = 0; y < SCREEN; y += ROWS) {
       for (int k = 0; k < ROWS; k++) {
         uint16_t *out = rows + k * SCREEN;
-        const uint16_t *page = frame + (y + k) * SCREEN, *clock = sideFrame[0] + (y + k) * SCREEN;
+        const uint16_t *page = frame + (y + k) * SCREEN, *clock = clockFrame + (y + k) * SCREEN;
         if (shift >= 0) {
           memcpy(out, clock, shift * 2);
           memcpy(out + shift, page, (SCREEN - shift) * 2);
@@ -1159,9 +1192,9 @@ void slideDraw() {
     return;
   }
   const int offset = constrain((int)lroundf(slideX), -SCREEN, SCREEN), side = offset < 0;
-  if (offset && !sideReady[side]) {
+  if (offset && !sideIsReady(side)) {  // normally drawn ahead of time, while idle; this is only if it was not
     drawSide(side);
-    sideReady[side] = true;
+    sideKey[side] = sideWant(side);
   }
   // Both pages go straight to the screen, a few rows at a time.
   constexpr int ROWS = 2;
@@ -1199,23 +1232,25 @@ void sendKey(uint16_t usage) {
 struct {
   volatile bool valid = false, down = false, sawDown = false;
   volatile int x = 0, y = 0, sawX = 0, sawY = 0;
+  volatile bool swipe = false;  // the chip itself saw a vertical swipe during this touch (it keeps tracking when ours loses the start)
 } touchNow;
 
-bool readTouchChip(bool &down, int &x, int &y) {
+bool readTouchChip(bool &down, int &x, int &y, uint8_t &gesture) {
   xSemaphoreTake(i2cLock, portMAX_DELAY);
-  uint8_t d[5];
+  uint8_t d[6];
   bool ok = false;
   Wire.beginTransmission(TOUCH_ADDR);
-  Wire.write(0x02);
-  if (Wire.endTransmission() == 0 && Wire.requestFrom(TOUCH_ADDR, (uint8_t)5) == 5) {
+  Wire.write(0x01);  // gesture, fingers, then the position
+  if (Wire.endTransmission() == 0 && Wire.requestFrom(TOUCH_ADDR, (uint8_t)6) == 6) {
     for (uint8_t &b : d) b = Wire.read();
     ok = true;
   }
   xSemaphoreGive(i2cLock);
   if (!ok) return false;
-  down = (d[0] & 0x0F) != 0;
-  x = ((d[1] & 0x0F) << 8) | d[2];
-  y = ((d[3] & 0x0F) << 8) | d[4];
+  gesture = d[0];  // 1 and 2: a swipe up or down
+  down = (d[1] & 0x0F) != 0;
+  x = ((d[2] & 0x0F) << 8) | d[3];
+  y = ((d[4] & 0x0F) << 8) | d[5];
   return true;
 }
 
@@ -1223,9 +1258,11 @@ void touchTask(void *) {
   for (;;) {
     bool down;
     int x, y;
-    if (readTouchChip(down, x, y)) {
+    uint8_t gesture;
+    if (readTouchChip(down, x, y, gesture)) {
+      if (gesture == 1 || gesture == 2) touchNow.swipe = true;
       if (down) {
-        if (!touchNow.down) touchNow.sawX = x, touchNow.sawY = y, touchNow.sawDown = true;  // where it first landed
+        if (!touchNow.down) touchNow.sawX = x, touchNow.sawY = y, touchNow.sawDown = true, touchNow.swipe = false;  // where it first landed
         touchNow.x = x, touchNow.y = y;
       }
       touchNow.down = down;
@@ -1294,9 +1331,16 @@ void pollTouch() {
   static float vx;
   static int padX, padY;  // the last place on the touchpad
   static float vy;   // pixels a second
+  static int fallbackStep = 0;  // a touch that began in a panel band: -1 the notifications, 1 the menu; the chip's own swipe can still open it
+  static uint32_t fallbackUntil = 0, settleUntil = 0;
   bool down;
   int x, y;
   if (!readTouch(down, x, y)) return;
+  fingerDown = down;
+  if (!down) edgeTouch = false;
+  else if (!wasDown) {  // a band is switched off while its own panel is showing: the notifications have their own content at the top, the menu at the bottom
+    edgeTouch = (y <= EDGE_TOP && panel != PANEL_QUICK) || (y >= EDGE_BOTTOM && panel != PANEL_LAUNCHER);
+  }
   const uint32_t touchMs = millis();
   if (down && wasDown && touchMs > lastMs) {
     vy = vy * 0.6f + 0.4f * 1000 * (y - lastY) / (touchMs - lastMs);
@@ -1315,14 +1359,22 @@ void pollTouch() {
     drag = NO_DRAG;
     vy = vx = 0;
     if (sliding) slideFinish();
-    if (page == PAGE_MEDIA && scrubView && !panel && mediaCanSeek && title[0] && Ui::scrubTouch(x, y, mediaLength) >= 0) drag = DRAG_RING;  // a finger on the ring moves the position
+    fallbackStep = 0;
+    if (!panel && !ringing) {
+      if (y <= EDGE_TOP) fallbackStep = -1;
+      else if (y >= EDGE_BOTTOM) fallbackStep = 1;
+    }
+    // Right at the rim the chip's first readings jump about: the touch starts from the first steady one.
+    settleUntil = hypotf(x - 180, y - 180) > 160 ? millis() + 60 : 0;
+    if (page == PAGE_MEDIA && scrubView && !panel && mediaCanSeek && title[0] && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::scrubTouch(x, y, mediaLength) >= 0) drag = DRAG_RING;  // a finger on the ring moves the position
   }
-  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SCROLL && !panel && !ringing && hypotf(x - 180, y - 180) < PAD_RADIUS) {
+  if (down && wasDown && drag == NO_DRAG && millis() < settleUntil) startX = x, startY = y;
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SCROLL && !panel && !ringing && y > EDGE_TOP && y < EDGE_BOTTOM && hypotf(x - 180, y - 180) < PAD_RADIUS) {
     drag = DRAG_PAD;  // a finger on the touchpad: the swipes for the panel and menu start outside it
     padX = x;
     padY = y;
   }
-  if (down && !wasDown && drag == NO_DRAG && page == PAGE_MEMO && memoView == MV_RECORD && !panel && !ringing && !memoBusy && Ui::memoHit(x, y)) {
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_MEMO && memoView == MV_RECORD && !panel && !ringing && !memoBusy && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::memoHit(x, y)) {
     drag = DRAG_MEMO;  // a finger on the button: it records until it lifts
     memoStart();
     haptic(EFFECT_CLICK);
@@ -1372,15 +1424,20 @@ void pollTouch() {
     lastActivity = millis();
   } else if (down) {
     if (drag == NO_DRAG && !ringing && !panel && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE && abs(y - startY) > abs(x - startX) &&
-        startY > 70 && startY < 300 &&
+        startY > EDGE_TOP && startY < EDGE_BOTTOM &&
         ((page == PAGE_SETTINGS && (flow == FLOW_NONE || flow == FLOW_LIST)) || (page == PAGE_MEMO && memoView == MV_LIST))) {
       drag = DRAG_LIST;  // from the middle of a list, up and down moves along it; the panels come from the edges
       listBase = page == PAGE_MEMO ? memoSelected : flow == FLOW_LIST ? listSelected : settingsSelected;
       moved = true;
     }
-    if (drag == NO_DRAG && !ringing && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE) {
-      dragY = y;
-      if (abs(x - startX) > abs(y - startY)) {
+    if (drag == NO_DRAG && !ringing && (edgeTouch ? (abs(y - startY) >= 8 || abs(x - startX) >= 36)  // along the edge a finger first slides sideways a little: wait for a real direction
+                                                                                              : max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE)) {
+      dragY = edgeTouch ? startY : y;  // the panel follows from where the finger first touched
+      // From an edge, a swipe that goes the right way and is at least half as much up or down as sideways counts: a finger often
+      // starts a little crooked, and a round screen's edge curves away.
+      const bool toPanel = (startY >= EDGE_BOTTOM && y < startY) || (startY <= EDGE_TOP && y > startY);
+      const bool crooked = edgeTouch && toPanel && abs(y - startY) * 2 >= abs(x - startX);
+      if (abs(x - startX) > abs(y - startY) && !crooked) {
         if (page == PAGE_HOME && (forecastView || timerView) && !panel) {
           drag = DRAG_AWAY;  // swipe it off, either way, to the clock
           dragX = x;
@@ -1388,9 +1445,11 @@ void pollTouch() {
         } else {
           drag = DRAG_NOTHING;  // no page swipes: pages come from the menu
         }
-      } else {
-        drag = DRAG_PANEL;
+      } else if (panel || (y < startY && startY >= EDGE_BOTTOM) || (y > startY && startY <= EDGE_TOP)) {
+        drag = DRAG_PANEL;  // up from the bottom edge: the app menu; down from the top edge: notifications. The same on every screen
         slideBegin();
+      } else {
+        drag = DRAG_NOTHING;  // a vertical drag anywhere else is for the screen itself (a list, say), or nothing
       }
     }
     if (drag != NO_DRAG) {
@@ -1403,6 +1462,7 @@ void pollTouch() {
       if (!panelStepAllowed(slideX < 0 ? 1 : -1)) slideX = 0;
     }
   } else if (wasDown) {
+    if (fallbackStep) fallbackUntil = millis() + 250;  // the chip may report its swipe a moment after the lift
     if (drag == DRAG_RING) {
       // the position was sent as it moved
     } else if (drag == DRAG_KEYS) {
@@ -1574,6 +1634,15 @@ void pollTouch() {
       }
     }
   }
+  if (fallbackStep && (drag == DRAG_PANEL || panel || ringing)) fallbackStep = 0;
+  else if (fallbackStep && !down && millis() > fallbackUntil) fallbackStep = 0;
+  else if (fallbackStep && touchNow.swipe && (drag == NO_DRAG || drag == DRAG_NOTHING) && !sliding && panelStepAllowed(fallbackStep) &&
+           (fallbackStep < 0 ? y > startY - 10 : y < startY + 10)) {  // not heading for the edge it started at
+    slideTo(fallbackStep);
+    drag = DRAG_NOTHING;
+    fallbackStep = 0;
+    touchNow.swipe = false;
+  }
   wasDown = down;
 }
 
@@ -1612,7 +1681,7 @@ void setup() {
   lcd->setRotation(usbOnTop ? 2 : 0);
   lcd->fillScreen(0);
   ledcAttach(PIN_BACKLIGHT, 20000, 8);
-  for (uint16_t **f : {&frame, &sideFrame[0], &sideFrame[1]}) *f = (uint16_t *)ps_malloc(SCREEN * SCREEN * sizeof(uint16_t));
+  for (uint16_t **f : {&frame, &sideFrame[0], &sideFrame[1], &clockFrame}) *f = (uint16_t *)ps_malloc(SCREEN * SCREEN * sizeof(uint16_t));
   loadWeather();  // the pictures on the SD card
 
   consumer.begin();
@@ -1798,7 +1867,7 @@ void loop() {
     if (mediaSeconds() != shownAt) dirty = true;
     shownAt = mediaSeconds();
   }
-  if (page == PAGE_HOME && !panel && !showVolume && !timerView && Ui::iconFrames(wall.icon) > 1) {  // an animated weather icon: about 12 frames a second
+  if (page == PAGE_HOME && forecastView && !panel && !showVolume && !timerView && Ui::iconFrames(wall.icon) > 1) {  // the forecast icons move: about 12 frames a second
     static uint32_t animatedAt = 0;
     if (millis() - animatedAt >= 80) animatedAt = millis(), dirty = true;
   }
@@ -1866,17 +1935,27 @@ void loop() {
   }
   lastStep = now;
   if (!forecastView && !timerView) clockUnderReady = false;  // drawn afresh each time one of them opens
-  if (dirty && !sliding) {
+  if (dirty && !sliding && !edgeTouch) {
     dirty = false;
     draw();
     frameMs = millis() - now;
-  } else if (!sliding && !dirty && !panel && page == PAGE_HOME && (forecastView || timerView) && !showVolume && !ringing &&
+  } else if (!sliding && !dirty && !edgeTouch && !panel && page == PAGE_HOME && (forecastView || timerView) && !showVolume && !ringing &&
              (!clockUnderReady || strcmp(clockUnderTime, wall.time) || (timerView && millis() - clockUnderMs > 5000))) {
     // Idle: draw the clock that is revealed when this is swiped away, so the swipe can follow the finger straight away.
-    drawClockUnder(sideFrame[0]);
+    drawClockUnder(clockFrame);
     clockUnderReady = true;
     clockUnderMs = millis();
     strlcpy(clockUnderTime, wall.time, sizeof clockUnderTime);
+  }
+  else if (!sliding && !dirty && !fingerDown && !edgeTouch && !showVolume && !showNote && !ringing) {
+    // Idle: keep the notification panel and the app menu drawn, so a swipe can follow the finger straight away.
+    for (int side = 0; side < 2; side++) {
+      if (sideWant(side) && !sideIsReady(side) && sideFrame[side]) {
+        drawSide(side);
+        sideKey[side] = sideWant(side);
+        break;  // one a turn, so touches and the ring are still looked at
+      }
+    }
   }
   updateBacklight();
   delay(1);

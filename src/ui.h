@@ -197,7 +197,10 @@ class Ui {
     const float below = row + 24 - SCREEN / 2.0f, half = sqrtf(R * R - below * below);
     const int leftMid = lroundf(SCREEN / 2.0f - half / 2), rightMid = lroundf(SCREEN / 2.0f + half / 2);
     if (c.icon) {
+      const uint32_t playing = animMs;
+      animMs = 0;  // the clock shows the still first picture of the icon; only the forecast moves
       icon(c.icon, leftMid, row, S, fill, dark);
+      animMs = playing;
       stroke(SCREEN / 2, row - 24, SCREEN / 2, row + 24, 0.8f, mix(fill, ink, 60));
     }
     const int tempMid = c.icon ? rightMid : SCREEN / 2;
