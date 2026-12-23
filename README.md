@@ -53,7 +53,7 @@ cd desk-knob
 ```
 
 Then open **Desk Knob** from your apps to set your city, alarms, voice memos and which way up the screen is.
-Run `./install.sh` again after a `git pull` to update, or `./install.sh --uninstall` to remove it.
+To update, open the **Updates** page in the settings app and press **Check for updates**, then **Download and install** if a newer release is there. (Or run `./install.sh` again after a `git pull`.) `./install.sh --uninstall` removes it. The update replaces the PC program only: a new knob firmware comes from the releases page (see below), and flashing it resets what is saved in the knob.
 
 ### Windows
 

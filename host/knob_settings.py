@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import threading
 import time
 import json
@@ -16,6 +17,8 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 import knob_config  # noqa: E402
+import knob_update  # noqa: E402
+from knob_version import VERSION  # noqa: E402
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 PLACES = {"swipe": "Swipe and app list", "list": "App list only", "hidden": "Hidden"}
@@ -62,6 +65,8 @@ class Window(Adw.PreferencesWindow):
         self.add(display)
 
         self.display = display
+
+        self.add(self.updates_page())
 
     def save(self, edit):
         self.config = knob_config.change(edit)
@@ -197,6 +202,78 @@ class Window(Adw.PreferencesWindow):
                 self.wait_for(lambda: os.path.exists(listing) and os.stat(listing).st_mtime >= since, lambda _: self.refresh_memos(), seconds=5)
         dialog.connect("response", answered)
         dialog.present(self)
+
+    # Updates: look on GitHub for a newer release, and install it when asked
+    def updates_page(self):
+        page = Adw.PreferencesPage(title="Updates", icon_name="software-update-available-symbolic")
+        group = Adw.PreferencesGroup(title="Desk Knob", description="Checking sends GitHub a plain request for the latest release and nothing else about you. Nothing is installed until you press Install.")
+        self.version_row = Adw.ActionRow(title="Installed version", subtitle=VERSION)
+        self.check_button = Gtk.Button(label="Check for updates", valign=Gtk.Align.CENTER)
+        self.check_button.connect("clicked", lambda _: self.check_updates())
+        self.version_row.add_suffix(self.check_button)
+        group.add(self.version_row)
+        self.update_row = Adw.ActionRow(title="", visible=False)
+        self.install_button = Gtk.Button(label="Download and install", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+        self.install_button.connect("clicked", lambda _: self.install_update())
+        self.update_row.add_suffix(self.install_button)
+        group.add(self.update_row)
+        page.add(group)
+        self.latest_info = None
+        return page
+
+    def check_updates(self):
+        self.check_button.set_sensitive(False)
+        self.update_row.set_visible(False)
+
+        def work():
+            try:
+                info = knob_update.latest()
+                error = None
+            except OSError as e:
+                info, error = None, str(e)
+            GLib.idle_add(self.show_update, info, error)
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_update(self, info, error):
+        self.check_button.set_sensitive(True)
+        self.latest_info = info
+        self.update_row.set_visible(True)
+        self.install_button.set_visible(False)
+        if error:
+            self.update_row.set_title("Couldn't check")
+            self.update_row.set_subtitle(GLib.markup_escape_text(error))
+        elif knob_update.is_newer(info):
+            self.update_row.set_title(f"Version {info['version']} is available")
+            notes = " ".join(line.strip("-* ") for line in info["notes"].splitlines()[:3] if line.strip())
+            self.update_row.set_subtitle(GLib.markup_escape_text(notes[:200]))
+            self.install_button.set_visible(True)
+            self.install_button.set_sensitive(True)
+        else:
+            self.update_row.set_title("You have the latest version")
+            self.update_row.set_subtitle("")
+        return False
+
+    def install_update(self):
+        info = self.latest_info
+        if not info:
+            return
+        self.install_button.set_sensitive(False)
+        self.check_button.set_sensitive(False)
+        self.update_row.set_subtitle("Downloading and installing...")
+
+        def work():
+            try:
+                message = knob_update.install(info)
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
+                message = f"Update failed: {e}"
+            GLib.idle_add(self.update_done, message)
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_done(self, message):
+        self.check_button.set_sensitive(True)
+        self.update_row.set_subtitle(GLib.markup_escape_text(message))
+        self.toast(message[:80])
+        return False
 
     def toast(self, text):
         self.add_toast(Adw.Toast(title=text, timeout=3))

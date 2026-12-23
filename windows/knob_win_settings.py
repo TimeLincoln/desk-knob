@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -19,6 +20,8 @@ for path in (HERE, os.path.join(HERE, "..", "host")):
         break
 
 import knob_config  # noqa: E402
+import knob_update  # noqa: E402
+import knob_version  # noqa: E402
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
@@ -45,7 +48,7 @@ class Settings(tk.Tk):
         self.config_data = knob_config.load()
         tabs = ttk.Notebook(self)
         tabs.pack(fill="both", expand=True, padx=8, pady=8)
-        for name, build in (("Weather", self.weather_tab), ("Timer and alarms", self.alarms_tab), ("Voice memos", self.memos_tab), ("Knob", self.knob_tab)):
+        for name, build in (("Weather", self.weather_tab), ("Timer and alarms", self.alarms_tab), ("Voice memos", self.memos_tab), ("Knob", self.knob_tab), ("Updates", self.updates_tab)):
             frame = ttk.Frame(tabs, padding=12)
             tabs.add(frame, text=name)
             build(frame)
@@ -326,6 +329,66 @@ class Settings(tk.Tk):
             lambda c: c.update(usb_on_top=self.usb_top.get()))).pack(anchor="w")
         ttk.Separator(f).pack(fill="x", pady=12)
         ttk.Label(f, text="Desktop notifications are not supported on Windows.").pack(anchor="w")
+
+    # Updates: look on GitHub for a newer release, and install it when asked
+    def updates_tab(self, f):
+        ttk.Label(f, text="Checking sends GitHub a plain request for the latest release and nothing else about you. Nothing is installed until you press Install.",
+                  wraplength=400).pack(anchor="w")
+        ttk.Label(f, text=f"Installed version: {knob_version.VERSION}", font=("", 10, "bold")).pack(anchor="w", pady=(12, 4))
+        self.check_button = ttk.Button(f, text="Check for updates", command=self.check_updates)
+        self.check_button.pack(anchor="w")
+        self.update_text = tk.StringVar()
+        ttk.Label(f, textvariable=self.update_text, wraplength=400, justify="left").pack(anchor="w", pady=8)
+        self.install_button = ttk.Button(f, text="Download and install", command=self.install_update)
+        self.latest_info = None
+
+    def check_updates(self):
+        self.check_button.state(["disabled"])
+        self.install_button.pack_forget()
+        self.update_text.set("Checking...")
+
+        def work():
+            try:
+                info, error = knob_update.latest(), None
+            except OSError as e:
+                info, error = None, str(e)
+            self.after(0, self.show_update, info, error)
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_update(self, info, error):
+        self.check_button.state(["!disabled"])
+        self.latest_info = info
+        if error:
+            self.update_text.set(f"Couldn't check: {error}")
+        elif knob_update.is_newer(info):
+            notes = "\n".join(line.strip("-* ") for line in info["notes"].splitlines()[:4] if line.strip())
+            self.update_text.set(f"Version {info['version']} is available.\n{notes}")
+            self.install_button.state(["!disabled"])
+            self.install_button.pack(anchor="w")
+        else:
+            self.update_text.set("You have the latest version.")
+
+    def install_update(self):
+        info = self.latest_info
+        if not info:
+            return
+        self.install_button.state(["disabled"])
+        self.check_button.state(["disabled"])
+        self.update_text.set("Downloading and installing...")
+
+        def work():
+            try:
+                message, error = knob_update.install(info), False
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
+                message, error = f"Update failed: {e}", True
+            self.after(0, self.update_done, message, error)
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_done(self, message, error):
+        self.update_text.set(message)
+        self.check_button.state(["!disabled"])
+        if not error and os.name == "nt":
+            self.after(1500, self.destroy)  # the installer restarts the program
 
     def tell(self, command):
         if not tell_program(command):

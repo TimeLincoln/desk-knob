@@ -1,6 +1,7 @@
 #!/bin/bash
 # Install the desk knob's PC program for the current user.
 #   ./install.sh              install, or update after a git pull
+#   ./install.sh --update     the same, without asking for a password (what the settings window uses)
 #   ./install.sh --uninstall  remove it (your settings stay in ~/.config/desk-knob.json)
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -34,14 +35,18 @@ need pw-play "the alarm sound (PipeWire)"
 need notify-send "alarm notifications on the PC (libnotify)"
 
 if ! cmp -s host/70-desk-knob.rules "$RULE"; then
-  echo "Giving the logged-in user access to the knob's serial port (needs your password):"
-  sudo install -m 644 host/70-desk-knob.rules "$RULE"
-  sudo udevadm control --reload
-  sudo udevadm trigger --subsystem-match=tty
+  if [ "${1:-}" = --update ]; then
+    echo "Note: the USB permission rule changed. Run ./install.sh from a terminal to update it."
+  else
+    echo "Giving the logged-in user access to the knob's serial port (needs your password):"
+    sudo install -m 644 host/70-desk-knob.rules "$RULE"
+    sudo udevadm control --reload
+    sudo udevadm trigger --subsystem-match=tty
+  fi
 fi
 
 mkdir -p "$APP" "$(dirname "$UNIT")" "$(dirname "$DESKTOP")"
-install -m 644 host/knob_stats.py host/knob_config.py host/knob_settings.py "$APP/"
+install -m 644 host/knob_stats.py host/knob_config.py host/knob_settings.py host/knob_update.py host/knob_version.py "$APP/"
 rm -f "$UNIT"  # it may be a link into a checkout
 install -m 644 host/knob-stats.service "$UNIT"
 cat > "$DESKTOP" <<END
