@@ -92,7 +92,7 @@ class Ui {
     const int percents[3] = {s.cpu, s.ram, s.gpu};
     const float radii[3] = {172, 164, 156};
     // the rings stop a little short of where the labels reach when they are all at their widest
-    const char *labels[3] = {"CPU", "RAM", "GPU"}, *widest[3] = {"100%", "100%", "100%"};
+    const char *labels[3] = {"CPU", "RAM", "GPU"}, *widest[3] = {"99%", "99%", "99%"};  // a full 100% pushes its neighbours a little, which is rare
     const float halfGap = (edgeSpan(labels, widest, 3) / 2.0f + 18) / 175 * 57.29578f;  // degrees either side of straight down
     const float start = 180 + halfGap, sweep = 360 - 2 * halfGap;
     char values[3][8];
@@ -221,13 +221,10 @@ class Ui {
       colors[n++] = b.percent >= 90 ? RED : b.color;
     }
     // the widest each can be (the widest digit in every place), so the labels stay put as the times count down
-    char digit[2] = "0", widestFive[8], widestSeven[8];
-    for (char d = '1'; d <= '9'; d++) {
-      char t[2] = {d, 0};
-      if (width(kTiny, t) > width(kTiny, digit)) digit[0] = d;
-    }
-    snprintf(widestFive, sizeof widestFive, "%sh %s%sm", digit, digit, digit);
-    snprintf(widestSeven, sizeof widestSeven, "%sd %s%sh", digit, digit, digit);
+    // (only the digits a time can really have: under 5 hours and 60 minutes, under 7 days and 24 hours)
+    char widestFive[8], widestSeven[8];
+    snprintf(widestFive, sizeof widestFive, "%ch %c%cm", widestDigit('1', '4'), widestDigit('0', '5'), widestDigit('0', '9'));
+    snprintf(widestSeven, sizeof widestSeven, "%cd %c%ch", widestDigit('1', '6'), widestDigit('0', '2'), widestDigit('0', '9'));
     const char *widest[2] = {widestFive, widestSeven};
     const char *reserve[2];
     int r = 0;
@@ -240,6 +237,16 @@ class Ui {
       if (b.percent > 0) arc(180, 180, b.radius, 5, 180 + halfGap, (360 - 2 * halfGap) * (b.percent > 100 ? 100 : b.percent) / 100.0f, b.percent >= 90 ? RED : b.color);
     }
     edgeLabels(labels, rests, colors, n, reserve);
+  }
+
+  // The widest of the digits from lo to hi in the small font.
+  char widestDigit(char lo, char hi) {
+    char best = lo;
+    for (char d = lo; d <= hi; d++) {
+      char a[2] = {d, 0}, b[2] = {best, 0};
+      if (width(kTiny, a) > width(kTiny, b)) best = d;
+    }
+    return best;
   }
 
   static constexpr int EDGE_GAP = 14;  // between two labels along the bottom edge (three are closer)
@@ -272,7 +279,8 @@ class Ui {
     for (int i = 0; i < n; i++) {
       const float r = 175;
       arcText(kTiny, r, (at + width(kTiny, labels[i]) / 2.0f) / r, labels[i], colors[i]);
-      arcText(kTiny, r, (at + labelWidths[i] + width(kTiny, rests[i]) / 2.0f) / r, rests[i], WHITE);
+      // right-justified in its slot: the end stays put and a longer value grows towards the name
+      arcText(kTiny, r, (at + slots[i] - width(kTiny, rests[i]) / 2.0f) / r, rests[i], WHITE);
       at += slots[i] + gap;
     }
   }

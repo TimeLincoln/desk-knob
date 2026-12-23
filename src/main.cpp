@@ -16,6 +16,7 @@
 #include <SD_MMC.h>
 #include <Wire.h>
 #include <Arduino_GFX_Library.h>
+#include <ESP_I2S.h>
 #include <atomic>
 #include <utility>
 #include "USB.h"
@@ -396,6 +397,120 @@ void loadWeather() {
   }
 }
 
+// Voice memos: hold the screen, the PDM microphone (clock 45, data 46) is written to /memos as a 16 kHz mono WAV, named by the date and time.
+constexpr int MEMO_RATE = 16000, MEMO_GAIN = 6, MEMO_MAX_S = 20 * 60;
+enum MemoState { MEMO_READY, MEMO_RECORDING, MEMO_SAVED, MEMO_PROBLEM };
+volatile MemoState memoState = MEMO_READY;
+volatile bool memoStop = false, memoBusy = false;  // memoBusy: the recording task is running
+volatile float memoLevel = 0;
+volatile uint32_t memoSamples = 0;
+uint32_t memoDoneAt = 0;
+int memoCount = 0, memoFreeMinutes = 0;
+char memoNote[40] = "";
+I2SClass pdm;
+
+void memoCountFiles() {
+  memoCount = 0;
+  memoFreeMinutes = 0;
+  if (!sdReady) return;
+  File dir = SD_MMC.open("/memos");
+  if (dir && dir.isDirectory())
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile())
+      if (!f.isDirectory()) memoCount++;
+  const uint64_t room = SD_MMC.totalBytes() - SD_MMC.usedBytes();
+  memoFreeMinutes = (int)(room / (MEMO_RATE * 2ULL * 60));
+}
+
+void wavHeader(uint8_t *h, uint32_t dataBytes) {
+  const uint32_t rate = MEMO_RATE, bytesPerSecond = MEMO_RATE * 2, riff = dataBytes + 36;
+  memcpy(h, "RIFF", 4), memcpy(h + 4, &riff, 4), memcpy(h + 8, "WAVEfmt ", 8);
+  const uint32_t fmtSize = 16;
+  const uint16_t pcm = 1, channels = 1, align = 2, bits = 16;
+  memcpy(h + 16, &fmtSize, 4), memcpy(h + 20, &pcm, 2), memcpy(h + 22, &channels, 2), memcpy(h + 24, &rate, 4);
+  memcpy(h + 28, &bytesPerSecond, 4), memcpy(h + 32, &align, 2), memcpy(h + 34, &bits, 2), memcpy(h + 36, "data", 4), memcpy(h + 40, &dataBytes, 4);
+}
+
+void memoFail(const char *why) {
+  snprintf(memoNote, sizeof memoNote, "%s", why);
+  memoState = MEMO_PROBLEM;
+  memoDoneAt = millis();
+}
+
+// Runs while the finger is down: the microphone to the file. Its own task so the screen never makes it miss sound.
+void memoTask(void *) {
+  char path[64];
+  time_t now = time(nullptr);
+  if (now > 1700000000) {
+    struct tm tm;
+    localtime_r(&now, &tm);
+    snprintf(path, sizeof path, "/memos/%04d-%02d-%02d_%02d-%02d-%02d.wav", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+  } else {  // the clock is not known: a number, in the order they were made
+    snprintf(path, sizeof path, "/memos/memo-%04d.wav", memoCount + 1);
+  }
+  SD_MMC.mkdir("/memos");
+  File f = SD_MMC.open(path, FILE_WRITE);
+  pdm.setPinsPdmRx(45, 46);
+  if (!f) {
+    memoFail("Can't write to the card");
+  } else if (!pdm.begin(I2S_MODE_PDM_RX, MEMO_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO)) {
+    f.close();
+    SD_MMC.remove(path);
+    memoFail("Microphone did not start");
+  } else {
+    uint8_t head[44];
+    wavHeader(head, 0);
+    f.write(head, sizeof head);
+    static int16_t buf[1024];
+    uint32_t bytes = 0;
+    bool full = false;
+    while (!memoStop && !full) {
+      const size_t got = pdm.readBytes((char *)buf, sizeof buf) & ~1u;
+      if (!got) continue;
+      int peak = 0;
+      for (size_t i = 0; i < got / 2; i++) {
+        const int v = constrain((int)buf[i] * MEMO_GAIN, -32768, 32767);
+        buf[i] = v;
+        peak = max(peak, abs(v));
+      }
+      memoLevel = memoLevel * 0.6f + 0.4f * min(1.0f, peak / 12000.0f);
+      if (f.write((uint8_t *)buf, got) != got) full = true;
+      bytes += got;
+      memoSamples = bytes / 2;
+      if (bytes / 2 >= (uint32_t)MEMO_RATE * MEMO_MAX_S) full = true;
+    }
+    pdm.end();
+    wavHeader(head, bytes);
+    f.seek(0);
+    f.write(head, sizeof head);
+    f.close();
+    if (bytes < MEMO_RATE) {  // under a second: a stray touch, not a memo
+      SD_MMC.remove(path);
+      memoState = MEMO_READY;
+    } else {
+      memoState = MEMO_SAVED;
+      memoDoneAt = millis();
+    }
+    if (full) memoDoneAt = millis();
+  }
+  memoLevel = 0;
+  memoBusy = false;
+  vTaskDelete(nullptr);
+}
+
+void memoStart() {
+  if (!sdReady) {
+    memoFail("No card in the slot");
+    return;
+  }
+  if (memoBusy) return;
+  memoStop = false;
+  memoLevel = 0;
+  memoSamples = 0;
+  memoBusy = true;
+  memoState = MEMO_RECORDING;
+  xTaskCreatePinnedToCore(memoTask, "memo", 6144, nullptr, 3, nullptr, 0);
+}
+
 // "SD" or "SD /folder" from the PC: say what is on the card.
 void sdReport(const char *path) {
   if (!sdReady) {
@@ -666,6 +781,7 @@ void drawPage(uint16_t *into, int p) {
   else if (p == PAGE_HOME && forecastView) ui.forecast(wall, forecast);
   else if (p == PAGE_DICE) drawDice(ui);
   else if (p == PAGE_SCROLL) ui.scroll();
+  else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, memoLevel, memoCount, memoFreeMinutes, memoNote);
   else if (p == PAGE_SETTINGS && flow == FLOW_SCAN) ui.message("Looking for networks");
   else if (p == PAGE_SETTINGS && flow == FLOW_LIST) {
     const char *names[FOUND_MAX];
@@ -904,7 +1020,7 @@ void pollTouch() {
   static bool wasDown = false, moved = false;
   static int startX, startY, lastX, lastY;
   static uint32_t startMs, lastMs;
-  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY } drag;
+  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO } drag;
   static int dragY, dragX;  // where the drag began
   static float vx;
   static int padX, padY;  // the last place on the touchpad
@@ -937,12 +1053,20 @@ void pollTouch() {
     padX = x;
     padY = y;
   }
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_MEMO && !panel && !ringing && !memoBusy && Ui::memoHit(x, y)) {
+    drag = DRAG_MEMO;  // a finger on the button: it records until it lifts
+    memoStart();
+    haptic(EFFECT_CLICK);
+    dirty = true;
+  }
   if (down && !wasDown && drag == NO_DRAG && page == PAGE_SETTINGS && flow == FLOW_PASSWORD && !panel && !ringing &&
       Ui::keyHit(x, y) >= 0) {
     drag = DRAG_KEYS;  // a finger on the keys: the wedge under it is picked when it lifts
     if (keyGroup < 0) keyGroup = Ui::keyHit(x, y);  // the group under the finger opens at once
   }
-  if (down && drag == DRAG_KEYS) {
+  if (down && drag == DRAG_MEMO) {
+    lastActivity = millis();
+  } else if (down && drag == DRAG_KEYS) {
     const int hot = Ui::keyHit(x, y);
     if (hot != keyHot) keyHot = hot, dirty = true;
     if (max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE) moved = true;
@@ -1005,6 +1129,11 @@ void pollTouch() {
       }
       keyGroup = -1;  // typed, or cancelled by lifting off the keys
       keyHot = -1;
+      haptic(EFFECT_CLICK);
+      lastActivity = millis();
+      dirty = true;
+    } else if (drag == DRAG_MEMO) {
+      memoStop = true;
       haptic(EFFECT_CLICK);
       lastActivity = millis();
       dirty = true;
@@ -1126,8 +1255,8 @@ void pollTouch() {
       } else if (page == PAGE_DICE) {
         diceTap(startX, startY);
         lastActivity = millis();
-      } else if (page == PAGE_SCROLL) {
-        // a tap outside the pad does nothing
+      } else if (page == PAGE_SCROLL || page == PAGE_MEMO) {
+        // a tap outside the pad or the record button does nothing
         lastActivity = millis();
       } else {
         sendKey(CONSUMER_CONTROL_MUTE);
@@ -1248,6 +1377,20 @@ void loop() {
   if (page != PAGE_HOME) timerView = forecastView = false;
   if (page != PAGE_MEDIA || !title[0]) scrubView = false;
   if (page != PAGE_SETTINGS) flow = FLOW_NONE, typed[0] = 0;
+  static int lastPage = -1;
+  if (page == PAGE_MEMO) {
+    static uint32_t drawnAt = 0;
+    if (lastPage != PAGE_MEMO && !memoBusy) memoCountFiles(), dirty = true;  // arriving: look at the card
+    if (memoState == MEMO_RECORDING && !panel && millis() - drawnAt > 60) drawnAt = millis(), dirty = true;
+    if ((memoState == MEMO_SAVED || memoState == MEMO_PROBLEM) && !memoBusy && millis() - memoDoneAt > 2000) {
+      memoState = MEMO_READY;
+      memoCountFiles();
+      dirty = true;
+    }
+  } else if (!memoBusy && memoState != MEMO_READY) {
+    memoState = MEMO_READY;
+  }
+  lastPage = page;
   if (flow == FLOW_SCAN && net.scanDone()) {
     flow = FLOW_LIST;
     listSelected = 0;
