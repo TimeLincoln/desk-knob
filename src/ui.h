@@ -627,7 +627,8 @@ class Ui {
   }
 
   // group: -1 for the nine groups, otherwise the open group's keys. hot: the wedge under the finger. hidden: dots for the text.
-  void keyboard(const char *title, const char *typed, bool hidden, int group, int mode, int hot = -1) {
+  bool noEye = false;  // typing to the PC: the text is not a secret, so no eye
+  void keyboard(const char *title, const char *typed, bool hidden, int group, int mode, int hot = -1, const char *okLabel = "OK") {
     clear();
     fitted(kTiny, 40, title, 190, GREY);
     box(60, 52, 240, 46, 23, CARD);
@@ -643,7 +644,7 @@ class Ui {
       text(kSmall, 168 - w / 2 - 2, 83, tail, WHITE);
       box(168 + w / 2 + 2, 64, 2, 22, 1, LAVENDER);
     }
-    iconCentred(hidden ? 0xf070 : 0xf06e, 270, 75, hidden ? GREY : LAVENDER, 0.62f);  // tap the field to show or hide what has been typed
+    if (!noEye) iconCentred(hidden ? 0xf070 : 0xf06e, 270, 75, hidden ? GREY : LAVENDER, 0.62f);  // tap the field to show or hide what has been typed
     const uint16_t soft = mix(CARD, WHITE, 40);
     box(31, 116, 70, 46, 16, soft);  // delete
     stroke(53, 139, 79, 139, 2, WHITE);
@@ -656,7 +657,7 @@ class Ui {
     box(183, 116, 70, 46, 16, mode ? LAVENDER : soft);  // shift: an arrow, filled when on, with a bar under it when locked
     shiftArrow(218, 139, mode ? INK : WHITE, mode > 0, mode == 2);
     box(259, 116, 70, 46, 16, LAVENDER);  // OK
-    centeredAt(kSmall, 294, 147, "OK", INK);
+    centeredAt(kSmall, 294, 147, okLabel, INK);
 
     // the wedges, in one pass over the lower half; the same nine in both layers
     int keyOf[KEY_GROUPS];  // the key in each wedge when a group is open, or -1
@@ -828,12 +829,17 @@ class Ui {
   }
 
   // A touchpad over nearly the whole screen: slide to move the pointer, tap to click. The knob is the wheel.
-  void scroll() {
+  // The keyboard button on the touchpad: only a tap on it opens the keyboard, a slide from it still moves the pointer.
+  static constexpr int PAD_KEY_Y = 240;
+  static bool padKeyHit(int x, int y) { return hypotf(x - 180, y - PAD_KEY_Y) < 34; }
+  void scroll(bool keyPressed = false) {
     clear();
     disc(180, 180, PAD_RADIUS - 2, rgb(22, 24, 30));
     arc(180, 180, PAD_RADIUS - 1, 2, 0, 360, rgb(96, 100, 112));  // the edge of the active area
-    centered(kSmall, 178, "Touchpad", GREY);
-    centered(kTiny, 206, "tap to click", rgb(110, 110, 120));
+    centered(kSmall, 150, "Touchpad", GREY);
+    centered(kTiny, 178, "tap to click", rgb(110, 110, 120));
+    disc(180, PAD_KEY_Y, keyPressed ? 25 : 27, keyPressed ? LAVENDER : mix(CARD, WHITE, 40));  // a press shows on the button at once
+    iconCentred(0xf11c, 180, PAD_KEY_Y, keyPressed ? INK : WHITE, 0.62f);
   }
 
 

@@ -15,7 +15,7 @@ down for notifications, brightness, vibration and quiet mode. Taps and the ring 
 | **Home**: clock, weather, and your Claude usage as bars round the edge | volume (minutes in the timer) | the time opens the timer, the weather the 3 day forecast; swipe sideways to go back |
 | **PC stats**: processor, memory, graphics, network | volume | |
 | **Now playing**: title, artist, cover, position | scrub (in the scrub view) | previous, play/pause, next; the title opens the scrub view |
-| **Scroll**: a touchpad and scroll wheel | scroll | tap to click |
+| **Scroll**: a touchpad and scroll wheel | scroll | tap to click; tap the keyboard button to type on the PC with the knob's wedge keyboard (swipe sideways to leave) |
 | **Dice**: d4, d6, d8, d10, d12, d20 | volume | roll that one; the middle rolls it again |
 | **Voice memo**: hold the button to record, let go to save | volume | the "memos" text at the bottom opens the list; tap a memo to play it, drag it left to show a red delete button and tap that to delete it |
 | **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage | scroll the list (or drag it) | change the one in the middle |

@@ -22,6 +22,7 @@
 #include "USB.h"
 #include "USBHID.h"
 #include "USBHIDConsumerControl.h"
+#include "USBHIDKeyboard.h"
 #include "USBHIDMouse.h"
 #include "ui.h"
 #include "net.h"
@@ -53,6 +54,9 @@ constexpr int EDGE_TOP = 90, EDGE_BOTTOM = 270;
 USBHID hid;
 USBHIDConsumerControl consumer;
 USBHIDMouse mouse;
+USBHIDKeyboard pcKeyboard;  // the keyboard button on the touchpad page types on the PC
+bool pcKeys = false;         // that keyboard is open
+bool padKeyPressed = false;  // a finger is on its button
 std::atomic<int> knobSteps{0};
 
 Arduino_DataBus *bus =
@@ -1007,7 +1011,10 @@ void drawPage(uint16_t *into, int p) {
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
   else if (p == PAGE_HOME && forecastView) ui.forecast(wall, forecast);
   else if (p == PAGE_DICE) drawDice(ui);
-  else if (p == PAGE_SCROLL) ui.scroll();
+  else if (p == PAGE_SCROLL && pcKeys) {
+    ui.noEye = true;
+    ui.keyboard("Typing on the PC", typed, false, keyGroup, keyMode, keyHot, "Enter");
+  } else if (p == PAGE_SCROLL) ui.scroll(padKeyPressed);
   else if (p == PAGE_MEMO && memoView != MV_RECORD && millis() - hpShownAt < 1500) ui.volume(headphoneVolume, false, "", "", true);
   else if (p == PAGE_MEMO && memoView == MV_LIST) {
     const char *titles[MEMO_LIST_MAX];
@@ -1377,7 +1384,7 @@ void pollTouch() {
     if (page == PAGE_MEDIA && scrubView && !panel && mediaCanSeek && title[0] && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::scrubTouch(x, y, mediaLength) >= 0) drag = DRAG_RING;  // a finger on the ring moves the position
   }
   if (down && wasDown && drag == NO_DRAG && millis() < settleUntil) startX = x, startY = y;
-  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SCROLL && !panel && !ringing && y > EDGE_TOP && y < EDGE_BOTTOM && hypotf(x - 180, y - 180) < PAD_RADIUS) {
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SCROLL && !pcKeys && !panel && !ringing && y > EDGE_TOP && y < EDGE_BOTTOM && hypotf(x - 180, y - 180) < PAD_RADIUS) {
     drag = DRAG_PAD;  // a finger on the touchpad: the swipes for the panel and menu start outside it
     padX = x;
     padY = y;
@@ -1388,10 +1395,12 @@ void pollTouch() {
     haptic(EFFECT_CLICK);
     dirty = true;
   }
-  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SETTINGS && flow == FLOW_PASSWORD && !panel && !ringing &&
+  if (down && !wasDown && drag == NO_DRAG && ((page == PAGE_SETTINGS && flow == FLOW_PASSWORD) || (page == PAGE_SCROLL && pcKeys)) && !panel && !ringing &&
       Ui::keyHit(x, y) >= 0) {
     drag = DRAG_KEYS;  // a finger on the keys: the wedge under it is picked when it lifts
     if (keyGroup < 0) keyGroup = Ui::keyHit(x, y);  // the group under the finger opens at once
+    edgeTouch = false;  // the lower keys are in the menu's band, but a finger on a key is for typing: draw at once, and no menu from the chip's swipe
+    fallbackStep = 0;
   }
   if (down && drag == DRAG_MEMO) {
     lastActivity = millis();
@@ -1408,6 +1417,8 @@ void pollTouch() {
     padX = x;
     padY = y;
     if (max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE) moved = true;
+    const bool pressing = !moved && Ui::padKeyHit(startX, startY);
+    if (pressing != padKeyPressed) padKeyPressed = pressing, dirty = true;
     lastActivity = millis();
   } else if (down && drag == DRAG_RING) {
     const int at = Ui::scrubTouch(x, y, mediaLength);
@@ -1491,8 +1502,15 @@ void pollTouch() {
       // the position was sent as it moved
     } else if (drag == DRAG_KEYS) {
       const int length = strlen(typed), key = keyGroup >= 0 && keyHot >= 0 ? Ui::keyAtSlot(keyGroup, keyHot) : -1;
-      if (key >= 0 && length < 63) {  // lifting over a key types it: a plain tap lands on the group's own first key
-        typed[length] = Ui::keyChar(keyGroup, key, keyMode), typed[length + 1] = 0;
+      if (key >= 0 && (length < 63 || page == PAGE_SCROLL)) {  // lifting over a key types it: a plain tap lands on the group's own first key
+        const char c = Ui::keyChar(keyGroup, key, keyMode);
+        if (page == PAGE_SCROLL) {
+          if (hid.ready()) pcKeyboard.write(c);
+          if (length >= 40) memmove(typed, typed + 1, length), typed[40] = 0;  // the box only shows the last few characters
+          typed[strlen(typed) + 1] = 0, typed[strlen(typed)] = c;
+        } else {
+          typed[length] = c, typed[length + 1] = 0;
+        }
         if (keyMode == 1) keyMode = 0;  // shift is for one letter
       }
       keyGroup = -1;  // typed, or cancelled by lifting off the keys
@@ -1508,15 +1526,23 @@ void pollTouch() {
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_PAD) {
+      padKeyPressed = false;
       if (!moved && millis() - startMs <= TAP_MAX_MS) {
         haptic(EFFECT_CLICK);
-        if (hid.ready()) mouse.click(MOUSE_LEFT);
+        if (Ui::padKeyHit(startX, startY)) {  // a direct tap on the keyboard button
+          pcKeys = true;
+          typed[0] = 0, keyGroup = -1, keyMode = 0, keyHot = -1;
+        } else if (hid.ready()) {
+          mouse.click(MOUSE_LEFT);
+        }
       }
+      dirty = true;
     } else if (ringing) {
       stopRinging();
     } else if (panel && !showNote && drag == NO_DRAG && !moved) {
       panelTap(startX, startY);
-    } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE) || (page == PAGE_MEMO && memoView != MV_RECORD))) {
+    } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE) || (page == PAGE_MEMO && memoView != MV_RECORD) || (page == PAGE_SCROLL && pcKeys))) {
+      if (page == PAGE_SCROLL) pcKeys = false, typed[0] = 0;
       if (page == PAGE_MEMO) {
         if (memoView == MV_PLAY) playStop = true;
         memoView = memoView == MV_PLAY ? MV_LIST : MV_RECORD;
@@ -1582,6 +1608,25 @@ void pollTouch() {
             net.setNetwork(net.foundAt(hit).ssid, "");
             flow = FLOW_NONE;
           }
+        }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SCROLL && pcKeys) {
+        const int button = Ui::keyButtonHit(startX, startY), length = strlen(typed);
+        if (button == 0) {
+          if (hid.ready()) pcKeyboard.write(KEY_BACKSPACE);
+          if (length) typed[length - 1] = 0;
+        } else if (button == 1) {
+          if (hid.ready()) pcKeyboard.write(' ');
+          if (length < 40) typed[length] = ' ', typed[length + 1] = 0;
+        } else if (button == 2) {  // shift: once for the next letter, twice (quickly) to lock, again to turn off
+          static uint32_t shiftAt = 0;
+          const uint32_t now = millis();
+          keyMode = keyMode == 0 ? 1 : keyMode == 1 && now - shiftAt < 400 ? 2 : 0;
+          shiftAt = now;
+        } else if (button == 3) {  // Enter
+          if (hid.ready()) pcKeyboard.write(KEY_RETURN);
+          typed[0] = 0;
         }
         lastActivity = millis();
         dirty = true;
@@ -1722,6 +1767,7 @@ void setup() {
   loadWeather();  // the pictures on the SD card
 
   consumer.begin();
+  pcKeyboard.begin();
   mouse.begin();
   USB.begin();
   xTaskCreate(knobTask, "knob", 2048, nullptr, 5, nullptr);
@@ -1785,6 +1831,9 @@ void loop() {
       lastActivity = millis();
       dirty = true;
       hpSaveAt = millis() | 1;
+    } else if (page == PAGE_SCROLL && pcKeys) {
+      steps = 0;  // nothing to turn on the keyboard
+      lastActivity = millis();
     } else if (page == PAGE_SCROLL) {
       if (hid.ready()) mouse.move(0, 0, constrain(-steps, -127, 127));  // clockwise = down
       steps = 0;
@@ -1854,6 +1903,7 @@ void loop() {
     if (fabsf(memoSelected - memoScroll) < 0.01f) memoScroll = memoSelected;
     if (!panel) dirty = true;
   }
+  if (page != PAGE_SCROLL && pcKeys) pcKeys = false, typed[0] = 0;  // leaving the touchpad closes its keyboard
   lastPage = page;
   if (flow == FLOW_SCAN && net.scanDone()) {
     flow = FLOW_LIST;
