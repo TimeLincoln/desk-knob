@@ -1,0 +1,60 @@
+name: Windows program
+
+# Builds the Windows version of the PC program into a zip. It runs by hand (Actions tab), and when a release is published it
+# attaches the zip to that release.
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r windows/requirements.txt pyinstaller
+      - name: Try the script (no knob needed)
+        shell: bash
+        run: |
+          timeout 20 python windows/knob_win.py --print > print.txt 2>&1 || true
+          cat print.txt
+          grep -q "^S " print.txt
+      - name: Package
+        run: >
+          pyinstaller --noconfirm --noconsole --name desk-knob --paths host --paths windows
+          --hidden-import knob_win_settings --collect-submodules winrt --collect-all pystray
+          --collect-all pycaw --collect-all comtypes windows/knob_win.py
+      - name: Try the program
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\desk-knob\desk-knob.exe -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { throw "desk-knob.exe stopped (exit code $($p.ExitCode))" }
+          Stop-Process $p -Force
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pack | Out-Null
+          Copy-Item -Recurse dist\desk-knob pack\desk-knob
+          Copy-Item windows\install-packaged.ps1 pack\install.ps1
+          Copy-Item windows\README.md pack\README.md
+          Compress-Archive -Path pack\* -DestinationPath desk-knob-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desk-knob-windows-x64
+          path: desk-knob-windows-x64.zip
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" desk-knob-windows-x64.zip --clobber

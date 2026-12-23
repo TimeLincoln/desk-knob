@@ -527,6 +527,9 @@ def tray(program):
     draw.ellipse((22, 22, 42, 42), fill=(24, 24, 28, 255))
 
     def settings(*_):
+        if getattr(sys, "frozen", False):  # the packaged program opens its own settings window
+            subprocess.Popen([sys.executable, "--settings"])
+            return
         script = os.path.join(HERE, "knob_win_settings.py")
         exe = sys.executable.replace("python.exe", "pythonw.exe") if os.name == "nt" else sys.executable
         subprocess.Popen([exe, script])
@@ -544,7 +547,11 @@ def tray(program):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--print", action="store_true", help="print the lines instead of using the knob")
+    ap.add_argument("--settings", action="store_true", help="open the settings window instead")
     args = ap.parse_args()
+    if args.settings:
+        import knob_win_settings
+        return knob_win_settings.Settings().mainloop()
     if not args.print and serial is None:
         sys.exit("pyserial is not installed: pip install -r requirements.txt")
     program = Program(args.print)
