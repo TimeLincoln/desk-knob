@@ -28,6 +28,12 @@ jobs:
           timeout 20 python windows/knob_win.py --print > print.txt 2>&1 || true
           cat print.txt
           grep -q "^S " print.txt
+      - name: Try the flash script (no knob, so it should say so)
+        shell: pwsh
+        run: |
+          $out = powershell -ExecutionPolicy Bypass -File tools\flash-release.ps1 --dry-run tools\flash_release.py 2>&1 | Out-String
+          Write-Host $out
+          if ($out -notmatch "Knob not found") { throw "the flash script did not run as expected" }
       - name: Package
         run: >
           pyinstaller --noconfirm --noconsole --name desk-knob --paths host --paths windows

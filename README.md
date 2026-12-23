@@ -73,13 +73,14 @@ Settings from the app are saved on each PC. Brightness, headphone volume, the kn
 
 A knob that already runs this firmware only needs the PC step above.
 
-1. **Save the original firmware first.** It is the only way back. After step 2 has made `.venv`, or with your own
-   [esptool](https://github.com/espressif/esptool): `esptool --chip esp32s3 read-flash 0 0x1000000 factory.bin`
-2. Run `./install.sh`, then flash one of these:
-   - `tools/flash.sh desk-knob-<version>.bin`, with the file from the releases page. This resets what is saved in the knob.
-   - `tools/flash.sh` to build it from source. The first build downloads the compiler.
-3. Put a FAT32 SD card in the knob and copy the weather pictures to it (see Voice memos and the SD card above). The firmware
-   itself is 27% of the flash; the pictures are what the card is for.
+1. **Save the original firmware first.** It is the only way back. The flash script below offers to do it for you.
+2. Flash the firmware, either way:
+   - **From a release** (no source needed, Linux, macOS and Windows): from the [releases page](https://github.com/TimeLincoln/desk-knob/releases)
+     download `desk-knob-<version>.bin`, `flash_release.py` and `flash-release.sh` (or `flash-release.ps1` on Windows) into one
+     folder, then run `./flash-release.sh` (Windows: `powershell -ExecutionPolicy Bypass -File flash-release.ps1`). It needs
+     Python 3.8 or newer, installs what it needs itself, and asks before it changes anything. This resets what is saved in the knob.
+   - **From the source:** run `./install.sh`, then `tools/flash.sh` to build and flash it. The first build downloads the compiler.
+3. Put a FAT32 SD card in the knob and copy the weather pictures to it (see Voice memos and the SD card above).
 
 If the knob isn't found, turn the USB-C plug over. The board has two chips and the plug's direction picks one.
 
