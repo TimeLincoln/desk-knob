@@ -133,7 +133,8 @@ class Ui {
     text(kSmall, x + vw + 8, cy + 17, unit, GREY);
   }
 
-  void volume(int percent, bool muted, const char *title, const char *artist) {
+  // The volume, of the PC or (headphones) of the knob's own headphone output; an icon says which.
+  void volume(int percent, bool muted, const char *title, const char *artist, bool headphones = false) {
     clear();
     const uint16_t color = muted ? GREY : LAVENDER;
     dial(percent, color);
@@ -145,7 +146,8 @@ class Ui {
       fitted(kSmall, 202, title, 262, WHITE);
       fitted(kTiny, 228, artist, 240, GREY);
     }
-    pill(media ? 272 : 256, muted ? "Muted" : "Volume", muted ? RED : CARD, muted ? INK : WHITE);
+    iconCentred(headphones ? 0xf025 : 0xf108, 180, media ? 64 : 96, muted ? GREY : LAVENDER, media ? 0.8f : 0.95f);
+    pill(media ? 272 : 256, muted ? "Muted" : headphones ? "Headphones" : "PC volume", muted ? RED : CARD, muted ? INK : WHITE);
   }
 
   // The clock. timerLeft: seconds on a started timer, or -1 for none; the button beside the weather opens the timer.
@@ -154,25 +156,29 @@ class Ui {
   void clock(const Clock &c, int timerLeft = -1, int timerTotal = 0, bool timerRunning = false, const Usage *usage = nullptr) {
     clear();
     if (usage) usageBars(*usage);
-    int dateWidth = width(kSmall, c.date), dayWidth = width(kSmall, c.day) + 16;
+    // without the usage bars round the edge the rest grows to use their room
+    const float G = usage ? 1.0f : 1.08f;
+    const int dateBase = usage ? 76 : 71;
+    const int dateWidth = lroundf(width(kSmall, c.date) * G), dayWidth = lroundf(width(kSmall, c.day) * G) + 16;
     int x = (SCREEN - dateWidth - 8 - dayWidth) / 2;
-    text(kSmall, x, 76, c.date, WHITE);
-    if (c.day[0]) box(x + dateWidth + 8, 54, dayWidth, 30, 9, CHIP);
-    text(kSmall, x + dateWidth + 16, 76, c.day, LAVENDER);
+    textScaled(kSmall, x, dateBase, c.date, WHITE, G);
+    if (c.day[0]) box(x + dateWidth + 8, dateBase - 22 * G, dayWidth, 30 * G, 9, CHIP);
+    textScaled(kSmall, x + dateWidth + 16, dateBase, c.day, LAVENDER, G);
     if (timerLeft >= 0) {
       timerClock(c, timerLeft, timerTotal, timerRunning);
     } else {
-      int w = width(kClock, c.time), suffix = c.ampm[0] ? 4 + width(kTiny, c.ampm) : 0;
+      const int w = lroundf(width(kClock, c.time) * G), suffix = c.ampm[0] ? 4 + width(kTiny, c.ampm) : 0, base = usage ? 178 : 177;
       x = (SCREEN - w - suffix) / 2;
-      text(kClock, x, 178, c.time, WHITE);
-      text(kTiny, x + w + 4, 178, c.ampm, GREY);
+      textScaled(kClock, x, base, c.time, WHITE, G);
+      text(kTiny, x + w + 4, base, c.ampm, GREY);
     }
     if (!c.temp[0]) return;
     // A shape cut into the dial like a complication, its outer edge following the usage bars, in a solid colour for the weather.
     const uint16_t fill = weatherFill(c.icon);
     const bool dark = weatherDarkText(c.icon);
     const uint16_t ink = dark ? rgb(18, 16, 26) : WHITE, dim = mix(fill, ink, dark ? 215 : 205);
-    complication(200, 154, 24, fill);
+    const float R = usage ? 154.0f : 174.0f;  // the card follows the outer edge, which is further out with no bars
+    complication(usage ? 200 : 194, R, 24, fill);
     // the description small across the top, a big icon and temperature, the high and low arced above the bottom edge
     char high[20] = "", low[20] = "";
     const char *l = strstr(c.range, " L");
@@ -182,13 +188,13 @@ class Ui {
       snprintf(high, sizeof high, "H %.*s", (int)(l - h), h);
       snprintf(low, sizeof low, "L %s", l + 2 + (l[2] == ' '));
     }
-    fitted(kTiny, 221, c.sky, 240, dim);
-    constexpr float K = 0.62f, S = 1.05f;  // the temperature is a proportional number font, scaled down; the icon's scale
+    fitted(kTiny, usage ? 221 : 217, c.sky, usage ? 240 : 268, dim);
+    const float K = usage ? 0.62f : 0.68f, S = usage ? 1.05f : 1.15f;  // the temperature is a proportional number font, scaled down; the icon's scale
     // two sections, the icon in the left one and the temperature in the right one, each centred in its own
-    const float scale = fminf(K, 100.0f / width(kTemp, c.temp));  // three digits and a minus sign shrink to fit
-    const int tempW = lroundf(width(kTemp, c.temp) * scale), row = 262;
+    const float scale = fminf(K, (usage ? 100.0f : 112.0f) / width(kTemp, c.temp));  // three digits and a minus sign shrink to fit
+    const int tempW = lroundf(width(kTemp, c.temp) * scale), row = usage ? 262 : 266;
     // the card narrows towards its curved bottom: each section is centred on half the width it has where the content ends
-    const float below = row + 24 - SCREEN / 2.0f, half = sqrtf(154.0f * 154.0f - below * below);
+    const float below = row + 24 - SCREEN / 2.0f, half = sqrtf(R * R - below * below);
     const int leftMid = lroundf(SCREEN / 2.0f - half / 2), rightMid = lroundf(SCREEN / 2.0f + half / 2);
     if (c.icon) {
       icon(c.icon, leftMid, row, S, fill, dark);
@@ -198,7 +204,7 @@ class Ui {
     textScaled(kTemp, tempMid - tempW / 2, row + 9, c.temp, ink, scale);
     if (c.wind[0]) textScaled(kTiny, tempMid - lroundf(width(kTiny, c.wind) * 0.82f / 2), row + 29, c.wind, dim, 0.82f);  // the wind under it, a little smaller
     if (l) {
-      const float radius = 144, gap = 12;
+      const float radius = usage ? 144 : 164, gap = 12;
       const int hw = width(kTiny, high), lw = width(kTiny, low), total = hw + gap + lw;
       arcText(kTiny, radius, (-total / 2.0f + hw / 2.0f) / radius, high, ink);
       arcText(kTiny, radius, (-total / 2.0f + hw + gap + lw / 2.0f) / radius, low, dim);
@@ -212,11 +218,13 @@ class Ui {
     struct Bar { int percent; float radius; uint16_t color; const char *label, *reset; };
     const Bar bars[] = {{u.fiveHour, 172, CORAL, "5h", u.fiveReset}, {u.sevenDay, 164, rgb(176, 156, 236), "7d", u.sevenReset}};
     const char *labels[2], *rests[2];
+    char tags[2][12];  // the name and how much of the limit is used: "5h 62%"
     uint16_t colors[2];
     int n = 0;
     for (const Bar &b : bars) {
       if (b.percent < 0) continue;
-      labels[n] = b.label;
+      snprintf(tags[n], sizeof tags[n], "%s %d%%", b.label, b.percent > 100 ? 100 : b.percent);
+      labels[n] = tags[n];
       rests[n] = !strncmp(b.reset, "resets in ", 10) ? b.reset + 10 : !strncmp(b.reset, "resets ", 7) ? b.reset + 7 : b.reset;
       colors[n++] = b.percent >= 90 ? RED : b.color;
     }
@@ -227,16 +235,23 @@ class Ui {
     snprintf(widestSeven, sizeof widestSeven, "%cd %c%ch", widestDigit('1', '6'), widestDigit('0', '2'), widestDigit('0', '9'));
     const char *widest[2] = {widestFive, widestSeven};
     const char *reserve[2];
+    char tagReserve[2][12];  // the percentage at its widest realistic, so the times stay put as it changes
+    const char *tagWidest[2];
     int r = 0;
-    for (const Bar &b : bars) if (b.percent >= 0) reserve[r++] = widest[&b - bars];
+    for (const Bar &b : bars) {
+      if (b.percent < 0) continue;
+      snprintf(tagReserve[r], sizeof tagReserve[r], "%s %c%c%%", b.label, widestDigit('1', '9'), widestDigit('0', '9'));
+      tagWidest[r] = tagReserve[r];
+      reserve[r++] = widest[&b - bars];
+    }
     // the bars stop short of the labels by as much as the labels are apart from each other (and the round ends of the bars)
-    const float halfGap = (edgeSpan(labels, reserve, n) / 2.0f + EDGE_GAP + 2.5f) / 175.0f * 57.29578f;
+    const float halfGap = (edgeSpan(labels, reserve, n, tagWidest) / 2.0f + EDGE_GAP + 2.5f) / 175.0f * 57.29578f;
     for (const Bar &b : bars) {
       if (b.percent < 0) continue;
       arc(180, 180, b.radius, 5, 180 + halfGap, 360 - 2 * halfGap, TRACK);
       if (b.percent > 0) arc(180, 180, b.radius, 5, 180 + halfGap, (360 - 2 * halfGap) * (b.percent > 100 ? 100 : b.percent) / 100.0f, b.percent >= 90 ? RED : b.color);
     }
-    edgeLabels(labels, rests, colors, n, reserve);
+    edgeLabels(labels, rests, colors, n, reserve, tagWidest);
   }
 
   // The widest of the digits from lo to hi in the small font.
@@ -252,25 +267,25 @@ class Ui {
   static constexpr int EDGE_GAP = 14;  // between two labels along the bottom edge (three are closer)
   // One or two labels along the bottom edge, in the opening of the rings: the name in a colour, what follows it in white.
   // How wide the labels are along the edge, spaced for their widest case.
-  int edgeSpan(const char *const *labels, const char *const *reserve, int n) {
+  int edgeSpan(const char *const *labels, const char *const *reserve, int n, const char *const *labelReserve = nullptr) {
     const int gap = n > 2 ? 10 : EDGE_GAP;
     int total = 0;
     for (int i = 0; i < n; i++) {
-      char label[8];
-      snprintf(label, sizeof label, "%s ", labels[i]);
+      char label[14];
+      snprintf(label, sizeof label, "%s ", labelReserve && width(kTiny, labelReserve[i]) > width(kTiny, labels[i]) ? labelReserve[i] : labels[i]);
       total += width(kTiny, label) + width(kTiny, reserve[i]) + (i ? gap : 0);
     }
     return total;
   }
 
   // reserve, if given, is what each one is spaced for (their widest case), so they stay where they are as the numbers change.
-  void edgeLabels(const char *const *labels, const char *const *rests, const uint16_t *colors, int n, const char *const *reserve = nullptr) {
+  void edgeLabels(const char *const *labels, const char *const *rests, const uint16_t *colors, int n, const char *const *reserve = nullptr, const char *const *labelReserve = nullptr) {
     const int gap = n > 2 ? 10 : EDGE_GAP;
     int slots[3] = {0, 0, 0}, labelWidths[3] = {0, 0, 0}, total = 0;
     for (int i = 0; i < n; i++) {
-      char label[8];
-      snprintf(label, sizeof label, "%s ", labels[i]);
-      labelWidths[i] = width(kTiny, label);  // the name and the space after it
+      char label[14];
+      snprintf(label, sizeof label, "%s ", labelReserve && width(kTiny, labelReserve[i]) > width(kTiny, labels[i]) ? labelReserve[i] : labels[i]);
+      labelWidths[i] = width(kTiny, label);  // the name and the space after it (as wide as it can be, if told)
       const int shown = width(kTiny, rests[i]), spare = reserve ? width(kTiny, reserve[i]) : 0;
       slots[i] = labelWidths[i] + (shown > spare ? shown : spare);  // never narrower than what is shown
       total += slots[i] + (i ? gap : 0);
@@ -454,11 +469,11 @@ class Ui {
 
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
   // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
-  static constexpr int SETTING_COUNT = 5, SETTING_STEP = 62;
-  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop) {
+  static constexpr int SETTING_COUNT = 6, SETTING_STEP = 62;
+  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage) {
     clear();
-    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation"};
-    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom"};
+    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage"};
+    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden"};
     for (int i = 0; i < SETTING_COUNT; i++) {
       const float away = fabsf(i - selected);
       if (away > 2.4f) continue;
@@ -695,7 +710,7 @@ class Ui {
 
   // The icon for each setting (Wi-Fi, location, units, clock), sized by s (1 on the middle pill).
   void settingIcon(int which, int x, int y, float s, uint16_t color) {
-    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d};
+    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625};
     iconCentred(codes[which], x, y, color, 0.8f * s);
   }
 
@@ -707,15 +722,32 @@ class Ui {
 
   // Voice memo: hold the screen to record, let go to stop. state: 0 ready, 1 recording, 2 saved, 3 a problem (note says what).
   // seconds: how long the recording is, level 0 to 1: how loud it is now, count and freeMinutes: what is on the card.
-  static constexpr int MEMO_RADIUS = 76, MEMO_CY = 168;
+  int memoLook = 1;  // what shows the sound: 0 a spectrum round the button, 1 a level inside it
+  static constexpr int MEMO_RADIUS = 76, MEMO_CY = 168, MEMO_BANDS = 24;
+  static bool memoFooterHit(int x, int y) { return y > 296; }  // the "12 memos" at the bottom: it opens the list
   static bool memoHit(int x, int y) { return hypotf(x - 180, y - MEMO_CY) < MEMO_RADIUS + 36; }
-  void memo(int state, int seconds, float level, int count, int freeMinutes, const char *note) {
+  void memo(int state, int seconds, float level, int count, int freeMinutes, const char *note, int headphones = 0, const float *bands = nullptr) {
     clear();
     const uint16_t red = rgb(255, 107, 107), color = state == 1 ? red : state == 2 ? MINT : state == 3 ? CARD : CORAL;
     centered(kSmall, 54, state == 1 ? "Recording" : state == 2 ? "Saved" : state == 3 ? "Can't record" : "Voice memo", state == 1 ? red : state == 2 ? MINT : state == 3 ? red : GREY);
-    arc(180, MEMO_CY, MEMO_RADIUS + 14, 3, 0, 360, TRACK);
-    if (state == 1) arc(180, MEMO_CY, MEMO_RADIUS + 14, 3 + 8 * level, 0, 360, mix(red, 0, 90));  // swells with the sound
+    if (state == 1 && bands && memoLook == 0) {  // what it hears: the low sounds at the bottom, the high at the top, the same on both sides
+      for (int side = -1; side <= 1; side += 2) {
+        for (int j = 0; j < MEMO_BANDS; j++) {
+          const float theta = (j + 0.5f) * 3.14159f / MEMO_BANDS, v = fminf(1.0f, fmaxf(0.0f, bands[j]));
+          const float r0 = MEMO_RADIUS + 9, r1 = r0 + 2.5f + 15.5f * v, s = sinf(theta) * side, c = cosf(theta);
+          stroke(180 + r0 * s, MEMO_CY + r0 * c, 180 + r1 * s, MEMO_CY + r1 * c, 1.7f, mix(mix(red, 0, 110), red, (int)(255 * v)));
+        }
+      }
+    } else {
+      arc(180, MEMO_CY, MEMO_RADIUS + 14, 3, 0, 360, TRACK);
+      if (state == 1) arc(180, MEMO_CY, MEMO_RADIUS + 14, 3 + 8 * level, 0, 360, mix(red, 0, 90));  // swells with the sound
+    }
     disc(180, MEMO_CY, MEMO_RADIUS, color);
+    if (state == 1 && memoLook == 1) {  // a lighter disc inside that swells with the voice
+      float loud = 0;
+      for (int j = 0; j < MEMO_BANDS && bands; j++) loud = fmaxf(loud, bands[j]);
+      disc(180, MEMO_CY, 16 + (MEMO_RADIUS - 18) * fminf(1.0f, loud * 1.1f), mix(red, WHITE, 70));
+    }
     iconCentred(state == 2 ? 0xf00c : state == 3 ? 0xf071 : 0xf130, 180, MEMO_CY, state == 3 ? red : INK, 1.7f);
     char t[16];
     if (state == 3) {
@@ -728,7 +760,52 @@ class Ui {
     snprintf(t, sizeof t, count == 1 ? "1 memo" : "%d memos", count);
     char foot[40];
     snprintf(foot, sizeof foot, "%s · %d min left", t, freeMinutes);
-    arcText(kTiny, 172, 0, foot, rgb(110, 110, 120));  // along the bottom edge
+    if (headphones > 0) {  // for a moment after the ring is turned
+      snprintf(foot, sizeof foot, "Headphones %d%%", headphones);
+      arcText(kTiny, 172, 0, foot, MINT);
+    } else {
+      arcText(kTiny, 172, 0, foot, rgb(110, 110, 120));  // along the bottom edge
+    }
+  }
+
+  // The memos as a list of pills like the networks: when it was made and how long it is. Names are made by memoTitle.
+  void memoList(float selected, const char *const *titles, const int *seconds, int count, int headphones = 0) {
+    clear();
+    if (!count) return message("No memos yet");
+    centered(kTiny, 40, "Voice memos", GREY);
+    (void)headphones;
+    for (int i = 0; i < count; i++) {
+      const float away = fabsf(i - selected);
+      if (away > 2.4f) continue;
+      auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
+      const int w = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf((i - selected) * SETTING_STEP);
+      const bool middle = away < 0.5f;
+      const uint16_t fill = away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
+      const uint16_t ink = away < 0.3f ? INK : away < 1.5f ? WHITE : GREY;
+      box((SCREEN - w) / 2, cy - h / 2, w, h, h / 2, fill);
+      char length[12];
+      snprintf(length, sizeof length, "%d:%02d", seconds[i] / 60, seconds[i] % 60);
+      const int lw = width(kTiny, length), left = (SCREEN - w) / 2 + h / 2;
+      text(kTiny, (SCREEN + w) / 2 - h / 2 - lw + 4, cy + 6, length, away < 0.3f ? INK : GREY);
+      char line[136];
+      cut(line, middle ? kSmall : kTiny, titles[i], w - h - lw - 18);
+      text(middle ? kSmall : kTiny, left, cy + (middle ? 8 : 6), line, ink);
+    }
+  }
+
+  // A memo playing: a ring that fills as it plays, its time, and the volume for a moment after it changes (volume: 0 for not shown).
+  void memoPlayer(const char *title, int position, int length, bool playing, int volume) {
+    clear();
+    const uint16_t color = LAVENDER;
+    centered(kTiny, 54, title, GREY);
+    arc(180, MEMO_CY, MEMO_RADIUS + 14, 4, 0, 360, TRACK);
+    if (length > 0) arc(180, MEMO_CY, MEMO_RADIUS + 14, 4, 0, 360.0f * fminf(1.0f, (float)position / length), color);
+    disc(180, MEMO_CY, MEMO_RADIUS, color);
+    iconCentred(playing ? 0xf04c : 0xf04b, 180 + (playing ? 0 : 5), MEMO_CY, INK, 1.7f);
+    char t[24];
+    snprintf(t, sizeof t, "%d:%02d / %d:%02d", position / 60, position % 60, length / 60, length % 60);
+    centered(kSmall, 292, t, WHITE);
+    (void)volume;
   }
 
   // Which setting a touch is on (its pill), or -1.

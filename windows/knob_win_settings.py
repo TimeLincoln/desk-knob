@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Settings window for Desk Knob on Windows (opened from the tray icon). Uses the same settings file as the Linux app."""
+import datetime
+import json
 import os
+import re
+import shutil
 import socket
 import sys
 import threading
+import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 for path in (HERE, os.path.join(HERE, "..", "host")):
@@ -40,7 +45,7 @@ class Settings(tk.Tk):
         self.config_data = knob_config.load()
         tabs = ttk.Notebook(self)
         tabs.pack(fill="both", expand=True, padx=8, pady=8)
-        for name, build in (("Weather", self.weather_tab), ("Timer and alarms", self.alarms_tab), ("Knob", self.knob_tab)):
+        for name, build in (("Weather", self.weather_tab), ("Timer and alarms", self.alarms_tab), ("Voice memos", self.memos_tab), ("Knob", self.knob_tab)):
             frame = ttk.Frame(tabs, padding=12)
             tabs.add(frame, text=name)
             build(frame)
@@ -199,6 +204,109 @@ class Settings(tk.Tk):
                                        "days": [i for i, v in enumerate(days) if v.get()]})
             win.destroy()
         ttk.Button(top, text="Save", command=save).grid(row=4, column=0, columnspan=3, pady=6)
+
+    # Voice memos, recorded on the knob: the program fetches one from its card when it is wanted
+    def memos_tab(self, f):
+        ttk.Label(f, text="Recorded on the knob by holding its screen. They stay on its card until you delete them here.", wraplength=400).pack(anchor="w")
+        self.memo_list = tk.Listbox(f, height=12)
+        self.memo_list.pack(fill="both", expand=True, pady=6)
+        self.memos = []
+        buttons = ttk.Frame(f)
+        buttons.pack(fill="x")
+        for text, action in (("Play", self.play_memo), ("Save as", self.save_memo), ("Delete", self.delete_memo), ("Refresh", self.refresh_memos)):
+            ttk.Button(buttons, text=text, command=action).pack(side="left", padx=(0, 6))
+        self.memo_status = tk.StringVar()
+        ttk.Label(f, textvariable=self.memo_status).pack(anchor="w", pady=4)
+        self.refresh_memos()
+
+    def wait_for(self, ready, done, seconds=10):
+        end = time.monotonic() + seconds
+
+        def check():
+            found = ready()
+            if found or time.monotonic() > end:
+                done(found)
+            else:
+                self.after(250, check)
+        self.after(250, check)
+
+    def refresh_memos(self):
+        listing = os.path.join(knob_config.CACHE, "memos.json")
+        since = time.time()
+        if not tell_program("memo-list"):
+            self.memo_status.set("The knob program is not running.")
+            return
+
+        def ready():
+            try:
+                if os.stat(listing).st_mtime >= since:
+                    with open(listing) as f:
+                        return json.load(f)["memos"] or [None]
+            except (OSError, ValueError, KeyError):
+                pass
+
+        def show(found):
+            self.memos = [m for m in found or [] if m]
+            self.memo_list.delete(0, "end")
+            for m in self.memos:
+                seconds = max(0, m["size"] - 44) // 32000
+                self.memo_list.insert("end", f"{self.memo_title(m['name'])}    {seconds // 60}:{seconds % 60:02}    {m['size'] // 1024} KB")
+            self.memo_status.set("" if self.memos else "No memos." if found is not None else "Could not reach the knob.")
+        self.wait_for(ready, show)
+
+    def memo_title(self, name):
+        m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-(\d\d)\.wav", name)
+        if not m:
+            return name
+        when = datetime.datetime(*map(int, m.groups()))
+        clock = when.strftime("%H:%M") if self.config_data.get("clock", 12) == 24 else when.strftime("%I:%M %p").lstrip("0")
+        return f"{when.strftime('%a %b')} {when.day}, {when.year}  {clock}"
+
+    def selected_memo(self):
+        pick = self.memo_list.curselection()
+        return self.memos[pick[0]] if pick and pick[0] < len(self.memos) else None
+
+    def fetch_memo(self, memo, done):
+        path = os.path.join(knob_config.CACHE, "memos", memo["name"])
+        if os.path.exists(path) and os.path.getsize(path) == memo["size"]:
+            return done(path)
+        if not tell_program(f"memo-get {memo['name']}"):
+            self.memo_status.set("The knob program is not running.")
+            return
+        self.memo_status.set("Getting it from the knob ...")
+
+        def ready():
+            return "failed" if os.path.exists(path + ".failed") else path if os.path.exists(path) else None
+
+        def arrived(found):
+            if found in (None, "failed"):
+                self.memo_status.set("The knob would not send it.")
+            else:
+                self.memo_status.set("")
+                done(found)
+        self.wait_for(ready, arrived, seconds=180)
+
+    def play_memo(self):
+        memo = self.selected_memo()
+        if memo:
+            self.fetch_memo(memo, os.startfile)
+
+    def save_memo(self):
+        memo = self.selected_memo()
+        target = memo and filedialog.asksaveasfilename(initialfile=memo["name"], defaultextension=".wav")
+        if target:
+            self.fetch_memo(memo, lambda path: (shutil.copyfile(path, target), self.memo_status.set("Saved.")))
+
+    def delete_memo(self):
+        memo = self.selected_memo()
+        if not memo or not messagebox.askyesno("Delete", f"Delete {self.memo_title(memo['name'])} from the knob's card?"):
+            return
+        if tell_program(f"memo-del {memo['name']}"):
+            try:
+                os.unlink(os.path.join(knob_config.CACHE, "memos", memo["name"]))
+            except OSError:
+                pass
+            self.after(1500, self.refresh_memos)
 
     # The knob itself
     def knob_tab(self, f):

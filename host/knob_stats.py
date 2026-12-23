@@ -511,6 +511,72 @@ def open_control():
     return sock
 
 
+class Memos:
+    """The voice memos on the knob's card, for the settings app: it asks (memo-list, memo-get NAME, memo-del NAME) and the answers
+    appear in knob_config.CACHE: memos.json (the list), memos/NAME.wav (a fetched one; NAME.wav.failed if it could not be)."""
+    NAME = r"[A-Za-z0-9._-]{1,40}"
+
+    def __init__(self, send):
+        self.send, self.found, self.part, self.want = send, [], None, None
+        self.folder = os.path.join(knob_config.CACHE, "memos")
+        os.makedirs(self.folder, exist_ok=True)
+
+    def command(self, text):
+        """Handle a command from the settings app; False if it is not about memos."""
+        if text == "memo-list":
+            self.send("ML\n")
+        elif m := re.fullmatch(rf"memo-get ({self.NAME})", text):
+            self.send(f"MG {m[1]}\n")
+            self.want = m[1]
+            for ending in ("", ".failed"):
+                try:
+                    os.unlink(os.path.join(self.folder, m[1] + ending))
+                except OSError:
+                    pass
+        elif m := re.fullmatch(rf"memo-del ({self.NAME})", text):
+            self.send(f"MX {m[1]}\n")
+        else:
+            return False
+        return True
+
+    def abandon(self):
+        if self.part:
+            self.part.close()
+            self.part = None
+
+    def line(self, line):
+        """Handle a line from the knob; False if it is not about memos."""
+        text = line.decode(errors="ignore")
+        if text.startswith("MD ") and self.part:
+            try:
+                self.part.write(base64.b64decode(text[3:]))
+            except (ValueError, OSError):
+                self.abandon()
+        elif m := re.fullmatch(rf"ML: ({self.NAME}) (\d+)", text):
+            self.found.append({"name": m[1], "size": int(m[2])})
+        elif text == "ML: end":
+            tmp = os.path.join(knob_config.CACHE, "memos.json.part")
+            with open(tmp, "w") as f:
+                json.dump({"memos": sorted(self.found, key=lambda x: x["name"], reverse=True)}, f)
+            os.replace(tmp, os.path.join(knob_config.CACHE, "memos.json"))
+            self.found = []
+        elif m := re.fullmatch(rf"MG: ({self.NAME}) (\d+)", text):
+            self.abandon()
+            self.part = open(os.path.join(self.folder, m[1] + ".part"), "wb")
+        elif text == "MG: end" and self.part:
+            path = self.part.name
+            self.abandon()
+            os.replace(path, path[:-5])
+        elif text.startswith("MG: no"):
+            if self.want:
+                open(os.path.join(self.folder, self.want + ".failed"), "w").close()
+        elif text.startswith("MX: ok"):
+            self.send("ML\n")  # the list changed
+        elif not text.startswith("MX:"):
+            return False
+        return True
+
+
 class Program:
     def __init__(self, printing):
         self.printing = printing
@@ -521,6 +587,7 @@ class Program:
         self.audio, self.notes = watch_audio(), Notifications()
         self.cover_sent = None  # which picture the knob has
         self.control = None if printing else open_control()
+        self.memos = Memos(self.send)
 
     def send(self, line):
         if line is None:
@@ -556,6 +623,7 @@ class Program:
                 time.sleep(0.02)
 
     def disconnected(self):
+        self.memos.abandon()
         os.close(self.fd)
         self.fd = None
         self.cover_sent = None
@@ -583,9 +651,11 @@ class Program:
         if not data:
             return self.disconnected()
         *lines, self.inbox = (self.inbox + data).split(b"\n")
-        self.inbox = self.inbox[-100:]
+        self.inbox = self.inbox[-1000:]
         for line in map(bytes.strip, lines):
-            if line == b"RING":
+            if self.memos.line(line):
+                pass
+            elif line == b"RING":
                 self.ringer.start()
             elif line == b"STOP":
                 self.ringer.stop()
@@ -597,6 +667,8 @@ class Program:
 
     def read_control(self):
         command = self.control.recv(200).decode(errors="ignore")
+        if self.memos.command(command):
+            return
         m = re.fullmatch(r"timer (\d{1,5})", command)
         if m:
             self.send(f"T {int(m[1])}\n")

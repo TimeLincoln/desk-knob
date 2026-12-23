@@ -55,6 +55,7 @@ std::atomic<int> knobSteps{0};
 
 Arduino_DataBus *bus =
     new Arduino_ESP32QSPI(PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_D0, PIN_LCD_D1, PIN_LCD_D2, PIN_LCD_D3);
+bool showUsage = true;  // the Claude limits as bars round the clock
 bool usbOnTop = true;  // turns the picture and touch half way round
 Arduino_TFT *lcd = new Arduino_ST77916(bus, PIN_LCD_RST, 0, true, SCREEN, SCREEN, 0, 0, 0, 0,
                                        st77916_150_init_operations, sizeof(st77916_150_init_operations));
@@ -165,11 +166,15 @@ void knobTask(void *) {
   }
 }
 
+SemaphoreHandle_t i2cLock;  // the touch chip and the vibration motor share one bus, and the touch is read from its own task
+
 void hapticWrite(uint8_t reg, uint8_t value) {
+  xSemaphoreTake(i2cLock, portMAX_DELAY);
   Wire.beginTransmission(HAPTIC_ADDR);
   Wire.write(reg);
   Wire.write(value);
   Wire.endTransmission();
+  xSemaphoreGive(i2cLock);
 }
 
 void hapticBegin() {
@@ -403,6 +408,7 @@ enum MemoState { MEMO_READY, MEMO_RECORDING, MEMO_SAVED, MEMO_PROBLEM };
 volatile MemoState memoState = MEMO_READY;
 volatile bool memoStop = false, memoBusy = false;  // memoBusy: the recording task is running
 volatile float memoLevel = 0;
+volatile float memoBands[Ui::MEMO_BANDS];  // the sound by pitch, 0 to 1, for the picture round the button
 volatile uint32_t memoSamples = 0;
 uint32_t memoDoneAt = 0;
 int memoCount = 0, memoFreeMinutes = 0;
@@ -434,6 +440,44 @@ void memoFail(const char *why) {
   snprintf(memoNote, sizeof memoNote, "%s", why);
   memoState = MEMO_PROBLEM;
   memoDoneAt = millis();
+}
+
+// The sound split by pitch: a 256 point FFT of the latest samples, 24 bands from about 120 Hz to 6 kHz, each smoothed.
+void memoSpectrum(const int16_t *samples) {
+  constexpr int N = 256;
+  static float re[N], im[N], window[N];
+  static bool ready = false;
+  if (!ready) {
+    for (int i = 0; i < N; i++) window[i] = 0.5f - 0.5f * cosf(6.28319f * i / (N - 1));
+    ready = true;
+  }
+  for (int i = 0; i < N; i++) re[i] = samples[i] * window[i] / 32768.0f, im[i] = 0;
+  for (int i = 1, j = 0; i < N; i++) {  // in bit-reversed order
+    int bit = N >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) std::swap(re[i], re[j]), std::swap(im[i], im[j]);
+  }
+  for (int len = 2; len <= N; len <<= 1) {
+    const float angle = -6.28319f / len;
+    for (int i = 0; i < N; i += len) {
+      for (int k = 0; k < len / 2; k++) {
+        const float wr = cosf(angle * k), wi = sinf(angle * k);
+        const int a = i + k, b = i + k + len / 2;
+        const float tr = re[b] * wr - im[b] * wi, ti = re[b] * wi + im[b] * wr;
+        re[b] = re[a] - tr, im[b] = im[a] - ti;
+        re[a] += tr, im[a] += ti;
+      }
+    }
+  }
+  for (int band = 0; band < Ui::MEMO_BANDS; band++) {  // bins 2 to 100 (125 Hz to 6.2 kHz), spaced like pitch
+    const int from = (int)lroundf(2 * powf(50.0f, band / (float)Ui::MEMO_BANDS)), to = max(from + 1, (int)lroundf(2 * powf(50.0f, (band + 1) / (float)Ui::MEMO_BANDS)));
+    float peak = 0;
+    for (int b = from; b < to; b++) peak = fmaxf(peak, sqrtf(re[b] * re[b] + im[b] * im[b]));
+    const float db = 20 * log10f(peak / 64.0f + 1e-6f), now = constrain((db + 62) / 42, 0.0f, 1.0f);  // a full-scale tone is 64
+    const float old = memoBands[band];
+    memoBands[band] = now > old ? now : old * 0.75f + now * 0.25f;  // up at once, down smoothly
+  }
 }
 
 // Runs while the finger is down: the microphone to the file. Its own task so the screen never makes it miss sound.
@@ -473,6 +517,7 @@ void memoTask(void *) {
         peak = max(peak, abs(v));
       }
       memoLevel = memoLevel * 0.6f + 0.4f * min(1.0f, peak / 12000.0f);
+      if (got / 2 >= 256) memoSpectrum(buf + got / 2 - 256);
       if (f.write((uint8_t *)buf, got) != got) full = true;
       bytes += got;
       memoSamples = bytes / 2;
@@ -493,6 +538,7 @@ void memoTask(void *) {
     if (full) memoDoneAt = millis();
   }
   memoLevel = 0;
+  for (int i = 0; i < Ui::MEMO_BANDS; i++) memoBands[i] = 0;
   memoBusy = false;
   vTaskDelete(nullptr);
 }
@@ -509,6 +555,164 @@ void memoStart() {
   memoBusy = true;
   memoState = MEMO_RECORDING;
   xTaskCreatePinnedToCore(memoTask, "memo", 6144, nullptr, 3, nullptr, 0);
+}
+
+// The PC's memo commands: "ML" lists them ("ML: name size" lines, then "ML: end"), "MG name" sends one as base64 lines ("MD ..." then
+// "MG: end"), "MX name" deletes one. Names are checked so nothing outside /memos can be reached.
+File memoSending;
+bool memoNameOk(const char *n) {
+  if (!n[0] || strlen(n) > 40 || n[0] == '.') return false;
+  for (const char *c = n; *c; c++)
+    if (!isalnum((unsigned char)*c) && *c != '.' && *c != '_' && *c != '-') return false;
+  return true;
+}
+
+void memoCommand(char kind, const char *name) {
+  if (kind == 'L') {
+    File dir = sdReady ? SD_MMC.open("/memos") : File();
+    if (dir && dir.isDirectory())
+      for (File f = dir.openNextFile(); f; f = dir.openNextFile())
+        if (!f.isDirectory()) Serial.printf("ML: %s %u\n", f.name(), (unsigned)f.size());
+    Serial.println("ML: end");
+  } else if (kind == 'G') {
+    char path[64];
+    snprintf(path, sizeof path, "/memos/%s", name);
+    if (memoSending) memoSending.close();
+    memoSending = memoNameOk(name) && sdReady && !memoBusy ? SD_MMC.open(path) : File();
+    if (!memoSending) Serial.printf("MG: no %s\n", name);
+    else Serial.printf("MG: %s %u\n", name, (unsigned)memoSending.size());
+  } else if (kind == 'X') {
+    char path[64];
+    snprintf(path, sizeof path, "/memos/%s", name);
+    const bool ok = memoNameOk(name) && sdReady && !memoBusy && SD_MMC.remove(path);
+    Serial.printf("MX: %s %s\n", ok ? "ok" : "no", name);
+    if (ok) memoCountFiles();
+  }
+}
+
+// Sends the next piece of a memo being fetched, if the port has room. Called from the loop, so the screen carries on.
+void memoPump() {
+  if (!memoSending) return;
+  static const char *const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  uint8_t raw[384];
+  char line[3 + 512 + 2];
+  while (Serial.availableForWrite() > (int)sizeof line) {
+    const size_t got = memoSending.read(raw, sizeof raw);
+    if (!got) {
+      memoSending.close();
+      Serial.println("MG: end");
+      return;
+    }
+    int n = 0;
+    line[n++] = 'M', line[n++] = 'D', line[n++] = ' ';
+    for (size_t i = 0; i < got; i += 3) {
+      const uint32_t v = raw[i] << 16 | (i + 1 < got ? raw[i + 1] << 8 : 0) | (i + 2 < got ? raw[i + 2] : 0);
+      line[n++] = digits[v >> 18 & 63], line[n++] = digits[v >> 12 & 63];
+      line[n++] = i + 1 < got ? digits[v >> 6 & 63] : '=', line[n++] = i + 2 < got ? digits[v & 63] : '=';
+    }
+    line[n++] = '\n';
+    Serial.write((const uint8_t *)line, n);
+  }
+}
+
+// Listening: the memos on the card as a list, and playing one through the headphone output. The output is a DAC (PCM5100A) on I2S (bit
+// clock 39, word select 40, data 41) behind a switch (GPIO0, high for this chip) that picks which of the board's two chips feeds it.
+// It has no volume of its own, so the volume is applied here. (Nothing says when headphones are plugged in; see the page's ring.)
+enum MemoView { MV_RECORD, MV_LIST, MV_PLAY };
+MemoView memoView = MV_RECORD;
+constexpr int MEMO_LIST_MAX = 40;
+char memoNames[MEMO_LIST_MAX][44], memoTitles[MEMO_LIST_MAX][24];
+int memoLengths[MEMO_LIST_MAX], memoListCount = 0, memoSelected = 0, playingIndex = 0;
+float memoScroll = 0;
+uint32_t hpShownAt = 0, hpSaveAt = 0;  // the volume is kept two seconds after the last change
+int headphoneVolume = 30;  // 0 to 100, kept
+volatile bool playStop = false, playPaused = false, playBusy = false, playFinished = false;
+volatile uint32_t playSamples = 0;
+volatile uint32_t playTotal = 0;
+
+// "Dec 22 · 6:46 PM" from a name like 2026-12-22_18-46-05.wav; any other name as it is.
+void memoTitle(const char *name, char *out, size_t size, bool hours24) {
+  static const char *const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  int y, mo, d, h, mi, s;
+  if (sscanf(name, "%d-%d-%d_%d-%d-%d.wav", &y, &mo, &d, &h, &mi, &s) == 6 && mo >= 1 && mo <= 12) {
+    if (hours24) snprintf(out, size, "%s %d · %d:%02d", months[mo - 1], d, h, mi);
+    else snprintf(out, size, "%s %d · %d:%02d %s", months[mo - 1], d, h % 12 ? h % 12 : 12, mi, h < 12 ? "AM" : "PM");
+  } else {
+    snprintf(out, size, "%s", name);
+  }
+}
+
+void loadMemoList() {
+  memoListCount = 0;
+  if (!sdReady) return;
+  File dir = SD_MMC.open("/memos");
+  if (!dir || !dir.isDirectory()) return;
+  for (File f = dir.openNextFile(); f && memoListCount < MEMO_LIST_MAX; f = dir.openNextFile()) {
+    if (f.isDirectory() || strlen(f.name()) >= sizeof memoNames[0]) continue;
+    snprintf(memoNames[memoListCount], sizeof memoNames[0], "%s", f.name());
+    memoLengths[memoListCount++] = f.size() > 44 ? (f.size() - 44) / (MEMO_RATE * 2) : 0;
+  }
+  for (int i = 1; i < memoListCount; i++) {  // newest first (the names are dates)
+    for (int j = i; j > 0 && strcmp(memoNames[j], memoNames[j - 1]) > 0; j--) {
+      char n[44];
+      memcpy(n, memoNames[j], sizeof n), memcpy(memoNames[j], memoNames[j - 1], sizeof n), memcpy(memoNames[j - 1], n, sizeof n);
+      std::swap(memoLengths[j], memoLengths[j - 1]);
+    }
+  }
+}
+
+void playTask(void *arg) {
+  char path[64];
+  snprintf(path, sizeof path, "/memos/%s", (const char *)arg);
+  File f = SD_MMC.open(path);
+  uint8_t head[44];
+  Serial.printf("PLAY: start %s\n", path);
+  if (f && f.read(head, sizeof head) == sizeof head && !memcmp(head, "RIFF", 4) && !memcmp(head + 8, "WAVE", 4)) {
+    const uint32_t rate = head[24] | head[25] << 8 | head[26] << 16 | head[27] << 24;
+    playTotal = (f.size() - 44) / 2;
+    pinMode(0, OUTPUT);
+    digitalWrite(0, HIGH);
+    I2SClass out;
+    out.setPins(39, 40, 41);
+    const bool begun = out.begin(I2S_MODE_STD, rate, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+    Serial.printf("PLAY: %u Hz, output %s, volume %d\n", (unsigned)rate, begun ? "started" : "FAILED", headphoneVolume);
+    if (begun) {
+      static int16_t in[512], stereo[1024];
+      size_t got;
+      while (!playStop) {
+        if (playPaused) {
+          delay(20);
+          continue;
+        }
+        got = f.read((uint8_t *)in, sizeof in) / 2;
+        if (!got) break;
+        const float v = headphoneVolume / 100.0f, gain = 0.8f * v * v;  // a gentle curve: low settings stay usable
+        for (size_t i = 0; i < got; i++) stereo[2 * i] = stereo[2 * i + 1] = (int16_t)(in[i] * gain);
+        out.write((uint8_t *)stereo, got * 4);
+        playSamples = playSamples + got;
+      }
+      delay(120);
+      out.end();
+    }
+    pinMode(0, INPUT_PULLUP);
+  }
+  f.close();
+  Serial.printf("PLAY: done, %u of %u samples\n", (unsigned)playSamples, (unsigned)playTotal);
+  playFinished = true;
+  playBusy = false;
+  vTaskDelete(nullptr);
+}
+
+void playMemo(int index) {
+  Serial.printf("PLAY: asked for %d (of %d), busy %d%d, card %d\n", index, memoListCount, playBusy, memoBusy, sdReady);
+  if (playBusy || memoBusy || !sdReady || index < 0 || index >= memoListCount) return;
+  playingIndex = index;
+  playStop = playPaused = playFinished = false;
+  playSamples = 0;
+  playTotal = (uint32_t)memoLengths[index] * MEMO_RATE;
+  playBusy = true;
+  memoView = MV_PLAY;
+  xTaskCreatePinnedToCore(playTask, "play", 12288, memoNames[index], 3, nullptr, 0);
 }
 
 // "SD" or "SD /folder" from the PC: say what is on the card.
@@ -557,6 +761,19 @@ void startPut(const char *args) {
 
 void parseLine(char *line) {
   if (line[0] == 'S' && line[1] == 'D' && (!line[2] || line[2] == ' ')) return sdReport(line[2] ? line + 3 : "/");
+  if (line[0] == 'M' && (line[1] == 'L' || line[1] == 'G' || line[1] == 'X') && (!line[2] || line[2] == ' ')) {
+    memoCommand(line[1], line[2] ? line + 3 : "");
+    return;
+  }
+  if (!strcmp(line, "PLAYNEW")) {  // a test from the PC: play the newest memo
+    loadMemoList();
+    char shown[24];
+    for (int i = 0; i < memoListCount; i++) memoTitle(memoNames[i], memoTitles[i], sizeof shown, false);
+    page = PAGE_MEMO;
+    dirty = true;
+    playMemo(0);
+    return;
+  }
   if (!strcmp(line, "WX")) {
     Serial.printf("WX: %d of 20 weather pictures loaded (%s), card %s\n", weatherLoaded, weatherWhy, sdReady ? "mounted" : "not mounted");
     return;
@@ -781,7 +998,14 @@ void drawPage(uint16_t *into, int p) {
   else if (p == PAGE_HOME && forecastView) ui.forecast(wall, forecast);
   else if (p == PAGE_DICE) drawDice(ui);
   else if (p == PAGE_SCROLL) ui.scroll();
-  else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, memoLevel, memoCount, memoFreeMinutes, memoNote);
+  else if (p == PAGE_MEMO && memoView != MV_RECORD && millis() - hpShownAt < 1500) ui.volume(headphoneVolume, false, "", "", true);
+  else if (p == PAGE_MEMO && memoView == MV_LIST) {
+    const char *titles[MEMO_LIST_MAX];
+    for (int i = 0; i < memoListCount; i++) memoTitle(memoNames[i], memoTitles[i], sizeof memoTitles[i], net.is24Hour()), titles[i] = memoTitles[i];
+    ui.memoList(memoScroll, titles, memoLengths, memoListCount, millis() - hpShownAt < 1500 ? headphoneVolume : 0);
+  } else if (p == PAGE_MEMO && memoView == MV_PLAY) {
+    ui.memoPlayer(memoTitles[playingIndex], playSamples / MEMO_RATE, playTotal / MEMO_RATE, !playPaused, millis() - hpShownAt < 1500 ? headphoneVolume : 0);
+  } else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, memoLevel, memoCount, memoFreeMinutes, memoNote, millis() - hpShownAt < 1500 ? headphoneVolume : 0, (const float *)memoBands);
   else if (p == PAGE_SETTINGS && flow == FLOW_SCAN) ui.message("Looking for networks");
   else if (p == PAGE_SETTINGS && flow == FLOW_LIST) {
     const char *names[FOUND_MAX];
@@ -800,13 +1024,13 @@ void drawPage(uint16_t *into, int p) {
     if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
-    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop);
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage);
   } else if (!haveData && !(p == PAGE_HOME && net.timeReady())) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
     ui.scrub(title, artist, mediaSeconds(), mediaLength, mediaCanSeek, &art, mediaLive);
   } else if (p == PAGE_MEDIA) ui.media(title, artist, mediaPlaying, mediaSeconds(), mediaLength, mediaCanSeek, mediaLive);
-  else if (p == PAGE_HOME) ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, usage.fiveHour >= 0 || usage.sevenDay >= 0 ? &usage : nullptr);
+  else if (p == PAGE_HOME) ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr);
   else ui.stats(stats);
   ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS);
 }
@@ -970,16 +1194,60 @@ void sendKey(uint16_t usage) {
   consumer.release();
 }
 
-bool readTouch(bool &down, int &x, int &y) {
+// The touch chip is read every few milliseconds by its own task, so a quick tap is not missed while the screen is being redrawn (a
+// full clock takes over 100 ms): the loop is told what the finger is doing now, and that it touched even if it has already lifted.
+struct {
+  volatile bool valid = false, down = false, sawDown = false;
+  volatile int x = 0, y = 0, sawX = 0, sawY = 0;
+} touchNow;
+
+bool readTouchChip(bool &down, int &x, int &y) {
+  xSemaphoreTake(i2cLock, portMAX_DELAY);
+  uint8_t d[5];
+  bool ok = false;
   Wire.beginTransmission(TOUCH_ADDR);
   Wire.write(0x02);
-  if (Wire.endTransmission() != 0) return false;
-  if (Wire.requestFrom(TOUCH_ADDR, (uint8_t)5) != 5) return false;
-  uint8_t d[5];
-  for (uint8_t &b : d) b = Wire.read();
+  if (Wire.endTransmission() == 0 && Wire.requestFrom(TOUCH_ADDR, (uint8_t)5) == 5) {
+    for (uint8_t &b : d) b = Wire.read();
+    ok = true;
+  }
+  xSemaphoreGive(i2cLock);
+  if (!ok) return false;
   down = (d[0] & 0x0F) != 0;
   x = ((d[1] & 0x0F) << 8) | d[2];
   y = ((d[3] & 0x0F) << 8) | d[4];
+  return true;
+}
+
+void touchTask(void *) {
+  for (;;) {
+    bool down;
+    int x, y;
+    if (readTouchChip(down, x, y)) {
+      if (down) {
+        if (!touchNow.down) touchNow.sawX = x, touchNow.sawY = y, touchNow.sawDown = true;  // where it first landed
+        touchNow.x = x, touchNow.y = y;
+      }
+      touchNow.down = down;
+      touchNow.valid = true;
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+
+bool readTouch(bool &down, int &x, int &y) {
+  if (!touchNow.valid) return false;
+  down = touchNow.down;
+  x = touchNow.x, y = touchNow.y;
+  static bool endPending = false;  // after such a short press, where the finger lifted, so a quick flick is still a flick
+  if (!down && touchNow.sawDown) {
+    down = true, x = touchNow.sawX, y = touchNow.sawY;  // it came and went between two looks: a short press
+    endPending = abs(touchNow.x - x) + abs(touchNow.y - y) > 4;
+  } else if (!down && endPending) {
+    down = true;
+    endPending = false;
+  }
+  if (down) touchNow.sawDown = false;
   if (usbOnTop) {
     x = SCREEN - 1 - x;
     y = SCREEN - 1 - y;
@@ -1020,7 +1288,8 @@ void pollTouch() {
   static bool wasDown = false, moved = false;
   static int startX, startY, lastX, lastY;
   static uint32_t startMs, lastMs;
-  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO } drag;
+  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO, DRAG_LIST } drag;
+  static int listBase = 0;  // where the selection was when a finger started dragging a list
   static int dragY, dragX;  // where the drag began
   static float vx;
   static int padX, padY;  // the last place on the touchpad
@@ -1053,7 +1322,7 @@ void pollTouch() {
     padX = x;
     padY = y;
   }
-  if (down && !wasDown && drag == NO_DRAG && page == PAGE_MEMO && !panel && !ringing && !memoBusy && Ui::memoHit(x, y)) {
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_MEMO && memoView == MV_RECORD && !panel && !ringing && !memoBusy && Ui::memoHit(x, y)) {
     drag = DRAG_MEMO;  // a finger on the button: it records until it lifts
     memoStart();
     haptic(EFFECT_CLICK);
@@ -1093,7 +1362,22 @@ void pollTouch() {
       dirty = true;
     }
   } else if (down && !wasDown) {
+  } else if (down && drag == DRAG_LIST) {
+    // a finger dragging a list: the entry under it follows
+    int *sel = page == PAGE_MEMO ? &memoSelected : flow == FLOW_LIST ? &listSelected : &settingsSelected;
+    const int count = page == PAGE_MEMO ? memoListCount : flow == FLOW_LIST ? net.foundCount() : Ui::SETTING_COUNT;
+    const int to = constrain(listBase - (int)lroundf((y - startY) / (float)Ui::SETTING_STEP), 0, max(count - 1, 0));
+    if (to != *sel) *sel = to, haptic(EFFECT_TICK), dirty = true;
+    moved = true;
+    lastActivity = millis();
   } else if (down) {
+    if (drag == NO_DRAG && !ringing && !panel && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE && abs(y - startY) > abs(x - startX) &&
+        startY > 70 && startY < 300 &&
+        ((page == PAGE_SETTINGS && (flow == FLOW_NONE || flow == FLOW_LIST)) || (page == PAGE_MEMO && memoView == MV_LIST))) {
+      drag = DRAG_LIST;  // from the middle of a list, up and down moves along it; the panels come from the edges
+      listBase = page == PAGE_MEMO ? memoSelected : flow == FLOW_LIST ? listSelected : settingsSelected;
+      moved = true;
+    }
     if (drag == NO_DRAG && !ringing && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE) {
       dragY = y;
       if (abs(x - startX) > abs(y - startY)) {
@@ -1132,6 +1416,8 @@ void pollTouch() {
       haptic(EFFECT_CLICK);
       lastActivity = millis();
       dirty = true;
+    } else if (drag == DRAG_LIST) {
+      // the selection followed the finger
     } else if (drag == DRAG_MEMO) {
       memoStop = true;
       haptic(EFFECT_CLICK);
@@ -1146,7 +1432,11 @@ void pollTouch() {
       stopRinging();
     } else if (panel && !showNote && drag == NO_DRAG && !moved) {
       panelTap(startX, startY);
-    } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE))) {
+    } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE) || (page == PAGE_MEMO && memoView != MV_RECORD))) {
+      if (page == PAGE_MEMO) {
+        if (memoView == MV_PLAY) playStop = true;
+        memoView = memoView == MV_PLAY ? MV_LIST : MV_RECORD;
+      }
       if (page == PAGE_SETTINGS) flow = flow == FLOW_PASSWORD ? FLOW_LIST : FLOW_NONE;  // a swipe either way goes back a step
       forecastView = scrubView = false;  // ...or to the clock, or to now playing
       lastActivity = millis();
@@ -1168,6 +1458,9 @@ void pollTouch() {
         showNote = false;
         lastActivity = millis();
         dirty = true;
+      } else if (showVolume) {  // the volume screen, brought up by turning the knob: tap to mute (or unmute)
+        sendKey(CONSUMER_CONTROL_MUTE);
+        touchVolume();
       } else if (page == PAGE_HOME && timerView) {
         if (timerTotalS && startX < TIMER_CANCEL_MAX_X && startY > TIMER_BUTTONS_Y) {
           timerTotalS = 0;
@@ -1177,17 +1470,19 @@ void pollTouch() {
         }
         lastActivity = millis();
         dirty = true;
-      } else if (page == PAGE_HOME && !forecastView && !showVolume) {
+      } else if (page == PAGE_HOME && !forecastView) {
         if ((haveData || net.timeReady()) && Ui::timeHit(startX, startY)) {
+          showVolume = false;
           timerView = true;
           lastActivity = millis();
           dirty = true;
         } else if ((haveData || net.timeReady()) && Ui::weatherHit(wall, startX, startY)) {
+          showVolume = false;
           forecastView = true;
           lastActivity = millis();
           dirty = true;
         } else {
-          touchVolume();
+          lastActivity = millis();  // a tap elsewhere on the clock does nothing
         }
       } else if (page == PAGE_SETTINGS && flow == FLOW_LIST) {
         const int hit = Ui::listHit(startY, listSelected, net.foundCount());
@@ -1237,6 +1532,7 @@ void pollTouch() {
               settings.putBool("usbOnTop", usbOnTop = !usbOnTop);
               lcd->setRotation(usbOnTop ? 2 : 0);
               break;
+            case 5: settings.putBool("usage", showUsage = !showUsage); clockUnderReady = false; break;
           }
         }
         lastActivity = millis();
@@ -1255,12 +1551,26 @@ void pollTouch() {
       } else if (page == PAGE_DICE) {
         diceTap(startX, startY);
         lastActivity = millis();
-      } else if (page == PAGE_SCROLL || page == PAGE_MEMO) {
-        // a tap outside the pad or the record button does nothing
+      } else if (page == PAGE_MEMO) {
+        if (memoView == MV_LIST) {
+          const int hit = Ui::listHit(startY, memoSelected, memoListCount);
+          if (hit >= 0 && hit == memoSelected) playMemo(hit);  // the middle one plays
+          else if (hit >= 0) memoSelected = hit;
+        } else if (memoView == MV_PLAY) {
+          playPaused = !playPaused;
+        } else if (!memoBusy && memoState == MEMO_READY && Ui::memoFooterHit(startX, startY)) {
+          loadMemoList();  // the footer opens the list
+          memoSelected = 0, memoScroll = 0;
+          memoView = MV_LIST;
+        }
+        haptic(EFFECT_CLICK);
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SCROLL) {
+        // a tap outside the pad does nothing
         lastActivity = millis();
       } else {
-        sendKey(CONSUMER_CONTROL_MUTE);
-        touchVolume();
+        lastActivity = millis();  // a tap on a screen with nothing to tap does nothing
       }
     }
   }
@@ -1277,6 +1587,7 @@ void setup() {
   delay(10);
   digitalWrite(PIN_TOUCH_RST, HIGH);
   delay(60);
+  i2cLock = xSemaphoreCreateMutex();
   Wire.begin(PIN_SDA, PIN_SCL, 400000);
   Wire.beginTransmission(TOUCH_ADDR);  // keep the touch chip awake for polling
   Wire.write(0xFE);
@@ -1284,13 +1595,16 @@ void setup() {
   Wire.endTransmission();
 
   hapticBegin();
+  xTaskCreatePinnedToCore(touchTask, "touch", 4096, nullptr, 4, nullptr, 0);
 
   settings.begin("knob");
   srand(esp_random());
   brightness = constrain(settings.getInt("brightness", 80), 5, 100);
+  headphoneVolume = constrain(settings.getInt("hpvol", 30), 0, 100);
   vibrate = settings.getBool("vibrate", true);
   quiet = settings.getBool("quiet", false);
   usbOnTop = settings.getBool("usbOnTop", true);
+  showUsage = settings.getBool("usage", true);
 
   net.begin(settings);
   mountSd();
@@ -1308,6 +1622,7 @@ void setup() {
 }
 
 void loop() {
+  memoPump();
   static uint32_t brightnessChangedAt = 0;
   int steps = knobSteps.exchange(0);
   if (steps) {
@@ -1356,6 +1671,14 @@ void loop() {
       showVolume = showNote = false;
       lastActivity = millis();
       dirty = true;
+    } else if (page == PAGE_MEMO && memoView != MV_RECORD) {  // the list and the player: the ring is the headphone volume
+      headphoneVolume = constrain(headphoneVolume + steps * 2, 0, 100);  // the ring is the headphone volume while one plays
+      hpShownAt = millis();
+      steps = 0;
+      showVolume = showNote = false;
+      lastActivity = millis();
+      dirty = true;
+      hpSaveAt = millis() | 1;
     } else if (page == PAGE_SCROLL) {
       if (hid.ready()) mouse.move(0, 0, constrain(-steps, -127, 127));  // clockwise = down
       steps = 0;
@@ -1387,8 +1710,33 @@ void loop() {
       memoCountFiles();
       dirty = true;
     }
-  } else if (!memoBusy && memoState != MEMO_READY) {
-    memoState = MEMO_READY;
+  } else {
+    if (!memoBusy && memoState != MEMO_READY) memoState = MEMO_READY;
+    if (playBusy) playStop = true;  // leaving the page stops it
+    memoView = MV_RECORD;
+  }
+  static bool hpWasShown = false;
+  if (page == PAGE_MEMO && hpShownAt) {  // the volume screen goes after a moment
+    const bool shown = millis() - hpShownAt < 1500;
+    if (hpWasShown && !shown) dirty = true;
+    hpWasShown = shown;
+  }
+  if (hpSaveAt && millis() - hpSaveAt > 2000) settings.putInt("hpvol", headphoneVolume), hpSaveAt = 0;
+  if (page == PAGE_MEMO && memoView == MV_PLAY) {
+    static uint32_t playDrawnAt = 0;
+    if (playFinished) {
+      playFinished = false;
+      memoView = MV_LIST;
+      dirty = true;
+    } else if (!panel && millis() - playDrawnAt > 250) {
+      playDrawnAt = millis();
+      dirty = true;
+    }
+  }
+  if (page == PAGE_MEMO && memoView == MV_LIST && memoScroll != memoSelected) {
+    memoScroll += (memoSelected - memoScroll) * 0.35f;
+    if (fabsf(memoSelected - memoScroll) < 0.01f) memoScroll = memoSelected;
+    if (!panel) dirty = true;
   }
   lastPage = page;
   if (flow == FLOW_SCAN && net.scanDone()) {

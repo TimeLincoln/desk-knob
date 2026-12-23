@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Settings window for the desk knob. Changes are saved, and used, straight away."""
 import os
+import re
+import shutil
 import socket
 import threading
+import time
+import json
+import datetime
 
 import gi
 
@@ -45,6 +50,9 @@ class Window(Adw.PreferencesWindow):
         self.show_alarms()
         self.add(clocks)
 
+        self.memo_rows = []
+        self.add(self.memos_page())
+
         display = Adw.PreferencesPage(title="Display", icon_name="video-display-symbolic")
         display.add(self.wifi_group())
         display.add(self.weather_group())
@@ -57,6 +65,138 @@ class Window(Adw.PreferencesWindow):
 
     def save(self, edit):
         self.config = knob_config.change(edit)
+
+    # Voice memos, recorded on the knob: the PC program fetches one from the card when it is wanted
+    def memos_page(self):
+        page = Adw.PreferencesPage(title="Voice memos", icon_name="audio-input-microphone-symbolic")
+        self.memos = Adw.PreferencesGroup(title="Voice memos", description="Recorded on the knob by holding the screen. They stay on its card until you delete them here.")
+        refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh", css_classes=["flat"])
+        refresh.connect("clicked", lambda _: self.refresh_memos())
+        self.memos.set_header_suffix(refresh)
+        page.add(self.memos)
+        self.memo_list = []
+        self.refresh_memos()
+        return page
+
+    def ask_memos(self, command):
+        """Send a memo command to the PC program; False if it is not running."""
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                s.sendto(command.encode(), knob_config.SOCKET)
+            return True
+        except OSError:
+            self.toast("The knob program is not running")
+            return False
+
+    def wait_for(self, ready, done, seconds=10):
+        """Check every quarter second until ready() gives something, then done(it); done(None) after the time."""
+        end = time.monotonic() + seconds
+
+        def check():
+            found = ready()
+            if found or time.monotonic() > end:
+                done(found)
+                return False
+            return True
+        GLib.timeout_add(250, check)
+
+    def refresh_memos(self):
+        listing = os.path.join(knob_config.CACHE, "memos.json")
+        since = time.time()
+        if not self.ask_memos("memo-list"):
+            return self.show_memos(None)
+
+        def ready():
+            try:
+                if os.stat(listing).st_mtime >= since:
+                    with open(listing) as f:
+                        return json.load(f)["memos"] or [None]
+            except (OSError, ValueError, KeyError):
+                pass
+
+        self.wait_for(ready, lambda found: self.show_memos(None if found is None else [m for m in found if m]))
+
+    def memo_title(self, name):
+        m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-(\d\d)\.wav", name)
+        if not m:
+            return name
+        when = datetime.datetime(*map(int, m.groups()))
+        clock = when.strftime("%H:%M") if self.config.get("clock", 12) == 24 else when.strftime("%I:%M %p").lstrip("0")
+        return f"{when.strftime('%a %b')} {when.day}, {when.year} · {clock}"
+
+    def show_memos(self, memos):
+        for row in self.memo_rows:
+            self.memos.remove(row)
+        self.memo_rows = []
+        for memo in memos or []:
+            seconds = max(0, memo["size"] - 44) // 32000
+            row = Adw.ActionRow(title=self.memo_title(memo["name"]), subtitle=f"{seconds // 60}:{seconds % 60:02} · {memo['size'] // 1024} KB")
+            for icon, tip, action in (("media-playback-start-symbolic", "Play", self.play_memo),
+                                      ("document-save-symbolic", "Save as", self.save_memo),
+                                      ("user-trash-symbolic", "Delete", self.delete_memo)):
+                button = Gtk.Button(icon_name=icon, tooltip_text=tip, valign=Gtk.Align.CENTER, css_classes=["flat"])
+                button.connect("clicked", lambda _, m=memo, a=action: a(m))
+                row.add_suffix(button)
+            self.memos.add(row)
+            self.memo_rows.append(row)
+        if not self.memo_rows:
+            row = Adw.ActionRow(title="No memos" if memos is not None else "Can't reach the knob", css_classes=["dim-label"])
+            self.memos.add(row)
+            self.memo_rows.append(row)
+
+    def fetch_memo(self, memo, done):
+        """Bring the memo to the PC (if it is not here already) and call done(path)."""
+        path = os.path.join(knob_config.CACHE, "memos", memo["name"])
+        if os.path.exists(path) and os.path.getsize(path) == memo["size"]:
+            return done(path)
+        if not self.ask_memos(f"memo-get {memo['name']}"):
+            return
+        self.toast("Getting it from the knob")
+
+        def ready():
+            if os.path.exists(path + ".failed"):
+                return "failed"
+            return path if os.path.exists(path) else None
+
+        def arrived(found):
+            if found == "failed" or not found:
+                self.toast("The knob would not send it")
+            else:
+                done(found)
+        self.wait_for(ready, arrived, seconds=180)
+
+    def play_memo(self, memo):
+        self.fetch_memo(memo, lambda path: Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(path).get_uri(), None))
+
+    def save_memo(self, memo):
+        def chosen(dialog, result):
+            try:
+                target = dialog.save_finish(result).get_path()
+            except GLib.Error:
+                return
+            self.fetch_memo(memo, lambda path: (shutil.copyfile(path, target), self.toast("Saved")))
+        dialog = Gtk.FileDialog(initial_name=memo["name"])
+        dialog.save(self, None, chosen)
+
+    def delete_memo(self, memo):
+        dialog = Adw.AlertDialog(heading="Delete this memo?", body=f"{self.memo_title(memo['name'])} will be removed from the knob's card.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("delete", "Delete")
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def answered(_, response):
+            if response != "delete":
+                return
+            listing = os.path.join(knob_config.CACHE, "memos.json")
+            since = time.time()
+            if self.ask_memos(f"memo-del {memo['name']}"):  # the PC program lists them again when it has gone
+                try:
+                    os.unlink(os.path.join(knob_config.CACHE, "memos", memo["name"]))
+                except OSError:
+                    pass
+                self.wait_for(lambda: os.path.exists(listing) and os.stat(listing).st_mtime >= since, lambda _: self.refresh_memos(), seconds=5)
+        dialog.connect("response", answered)
+        dialog.present(self)
 
     def toast(self, text):
         self.add_toast(Adw.Toast(title=text, timeout=3))

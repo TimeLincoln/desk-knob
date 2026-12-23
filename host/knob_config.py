@@ -22,9 +22,11 @@ APP_NAME = "Desk Knob"
 if os.name == "nt":  # Windows: the settings are in %APPDATA%, and the settings window reaches the program on a local port
     CONFIG = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "desk-knob.json")
     SOCKET = None
+    CACHE = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "desk-knob", "cache")
 else:
     CONFIG = os.path.expanduser("~/.config/desk-knob.json")
     SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "desk-knob.sock")
+    CACHE = os.path.expanduser("~/.cache/desk-knob")
 CONTROL_PORT = 47731  # Windows only, on 127.0.0.1
 PAGES = ["volume", "stats", "claude", "scroll", "media", "dice"]  # numbered as Page in src/ui.h
 # ("volume" is the home page: the name is kept so saved settings stay valid)

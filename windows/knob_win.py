@@ -31,7 +31,7 @@ for path in (HERE, os.path.join(HERE, "..", "host")):  # installed next to the s
 
 import knob_config  # noqa: E402
 import knob_stats  # noqa: E402
-from knob_stats import Alarms, Cover, Weather, clean, clock_line, usage_line  # noqa: E402
+from knob_stats import Alarms, Cover, Memos, Weather, clean, clock_line, usage_line  # noqa: E402
 
 try:
     import psutil
@@ -366,7 +366,7 @@ class Link:
             self.close()
             raise
         *lines, self.inbox = (self.inbox + data).split(b"\n")
-        self.inbox = self.inbox[-100:]
+        self.inbox = self.inbox[-1000:]
         return [line.strip() for line in lines]
 
 
@@ -380,6 +380,7 @@ class Program:
         self.stats, self.network, self.volume, self.media = Stats(), Network(), Volume(), Media()
         self.alarms, self.ringer = Alarms(), Ringer()
         self.cover_sent = None
+        self.memos = Memos(self.send)
         self.control = None
         if not printing:
             self.control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -413,6 +414,7 @@ class Program:
                 time.sleep(0.02)
 
     def disconnected(self):
+        self.memos.abandon()
         self.link.close()
         self.connected = False
         self.cover_sent = None
@@ -435,7 +437,9 @@ class Program:
         except (serial.SerialException, OSError):
             return self.disconnected()
         for line in lines:
-            if line == b"RING":
+            if self.memos.line(line):
+                pass
+            elif line == b"RING":
                 self.ringer.start()
             elif line == b"STOP":
                 self.ringer.stop()
@@ -448,6 +452,8 @@ class Program:
         try:
             command = self.control.recv(300).decode(errors="ignore")
         except (BlockingIOError, OSError):
+            return
+        if self.memos.command(command):
             return
         if m := re.fullmatch(r"timer (\d{1,5})", command):
             self.send(f"T {int(m[1])}\n")
