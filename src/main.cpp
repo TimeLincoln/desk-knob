@@ -630,6 +630,10 @@ constexpr int MEMO_LIST_MAX = 40;
 char memoNames[MEMO_LIST_MAX][44], memoTitles[MEMO_LIST_MAX][24];
 int memoLengths[MEMO_LIST_MAX], memoListCount = 0, memoSelected = 0, playingIndex = 0;
 float memoScroll = 0;
+bool memoArrivalDone = false;  // the card was looked at when the page was chosen, before the slide
+bool revealDragging = false;  // a finger is sliding the memo
+bool memoRevealed = false;  // the middle memo has been swiped to show its delete button
+float memoRevealNow = 0;    // 0 to 1, glides towards that
 uint32_t hpShownAt = 0, hpSaveAt = 0;  // the volume is kept two seconds after the last change
 int headphoneVolume = 30;  // 0 to 100, kept
 volatile bool playStop = false, playPaused = false, playBusy = false, playFinished = false;
@@ -1008,7 +1012,7 @@ void drawPage(uint16_t *into, int p) {
   else if (p == PAGE_MEMO && memoView == MV_LIST) {
     const char *titles[MEMO_LIST_MAX];
     for (int i = 0; i < memoListCount; i++) memoTitle(memoNames[i], memoTitles[i], sizeof memoTitles[i], net.is24Hour()), titles[i] = memoTitles[i];
-    ui.memoList(memoScroll, titles, memoLengths, memoListCount, millis() - hpShownAt < 1500 ? headphoneVolume : 0);
+    ui.memoList(memoScroll, titles, memoLengths, memoListCount, millis() - hpShownAt < 1500 ? headphoneVolume : 0, memoRevealNow);
   } else if (p == PAGE_MEMO && memoView == MV_PLAY) {
     ui.memoPlayer(memoTitles[playingIndex], playSamples / MEMO_RATE, playTotal / MEMO_RATE, !playPaused, millis() - hpShownAt < 1500 ? headphoneVolume : 0);
   } else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, memoLevel, memoCount, memoFreeMinutes, memoNote, millis() - hpShownAt < 1500 ? headphoneVolume : 0, (const float *)memoBands);
@@ -1298,8 +1302,12 @@ void panelTap(int x, int y) {
     int i = Ui::radialHit(x, y);
     if (i < 0) return;
     if (i == PAGE_COUNT) i = launcherSelected;  // the middle: the one the knob is on
-    page = i;
     haptic(EFFECT_CLICK);
+    // Get the page ready first, so the slide back shows it finished: what it needs when it is arrived at, then its picture.
+    if (i == PAGE_MEMO && page != PAGE_MEMO && !memoBusy) memoCountFiles(), memoArrivalDone = true;
+    page = i;
+    drawPage(sideFrame[0], page);  // the side the menu slides back to
+    sideKey[0] = sideWant(0);
     slideTo(-1);
     return;
   }
@@ -1325,7 +1333,7 @@ void pollTouch() {
   static bool wasDown = false, moved = false;
   static int startX, startY, lastX, lastY;
   static uint32_t startMs, lastMs;
-  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO, DRAG_LIST } drag;
+  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO, DRAG_LIST, DRAG_REVEAL } drag;
   static int listBase = 0;  // where the selection was when a finger started dragging a list
   static int dragY, dragX;  // where the drag began
   static float vx;
@@ -1428,6 +1436,7 @@ void pollTouch() {
         ((page == PAGE_SETTINGS && (flow == FLOW_NONE || flow == FLOW_LIST)) || (page == PAGE_MEMO && memoView == MV_LIST))) {
       drag = DRAG_LIST;  // from the middle of a list, up and down moves along it; the panels come from the edges
       listBase = page == PAGE_MEMO ? memoSelected : flow == FLOW_LIST ? listSelected : settingsSelected;
+      memoRevealed = false;  // scrolling puts a revealed delete button away
       moved = true;
     }
     if (drag == NO_DRAG && !ringing && (edgeTouch ? (abs(y - startY) >= 8 || abs(x - startX) >= 36)  // along the edge a finger first slides sideways a little: wait for a real direction
@@ -1438,7 +1447,11 @@ void pollTouch() {
       const bool toPanel = (startY >= EDGE_BOTTOM && y < startY) || (startY <= EDGE_TOP && y > startY);
       const bool crooked = edgeTouch && toPanel && abs(y - startY) * 2 >= abs(x - startX);
       if (abs(x - startX) > abs(y - startY) && !crooked) {
-        if (page == PAGE_HOME && (forecastView || timerView) && !panel) {
+        if (page == PAGE_MEMO && memoView == MV_LIST && !panel && memoListCount && !edgeTouch &&
+            Ui::listHit(startY, memoSelected, memoListCount) == memoSelected && (memoRevealed || x < startX)) {
+          drag = DRAG_REVEAL;  // the memo slides with the finger, off the red delete layer under it
+          revealDragging = true;
+        } else if (page == PAGE_HOME && (forecastView || timerView) && !panel) {
           drag = DRAG_AWAY;  // swipe it off, either way, to the clock
           dragX = x;
           slideBeginSideways();
@@ -1456,6 +1469,10 @@ void pollTouch() {
       moved = true;
       lastActivity = millis();
     }
+    if (drag == DRAG_REVEAL) {
+      memoRevealNow = constrain((memoRevealed ? 1.0f : 0.0f) + (startX - x) / (float)MEMO_DELETE_ROOM, 0.0f, 1.0f);
+      dirty = true;
+    }
     if (drag == DRAG_AWAY && sliding) slideX = x - dragX;
     if (drag == DRAG_PANEL && sliding) {
       slideX = y - dragY;
@@ -1463,7 +1480,14 @@ void pollTouch() {
     }
   } else if (wasDown) {
     if (fallbackStep) fallbackUntil = millis() + 250;  // the chip may report its swipe a moment after the lift
-    if (drag == DRAG_RING) {
+    if (drag == DRAG_REVEAL) {  // let go: it settles open or shut, by where it is or where a flick was heading
+      const bool open = vx < -300 ? true : vx > 300 ? false : memoRevealNow > 0.5f;
+      if (open != memoRevealed) haptic(EFFECT_TICK);
+      memoRevealed = open;
+      revealDragging = false;
+      lastActivity = millis();
+      dirty = true;
+    } else if (drag == DRAG_RING) {
       // the position was sent as it moved
     } else if (drag == DRAG_KEYS) {
       const int length = strlen(typed), key = keyGroup >= 0 && keyHot >= 0 ? Ui::keyAtSlot(keyGroup, keyHot) : -1;
@@ -1496,6 +1520,7 @@ void pollTouch() {
       if (page == PAGE_MEMO) {
         if (memoView == MV_PLAY) playStop = true;
         memoView = memoView == MV_PLAY ? MV_LIST : MV_RECORD;
+        memoRevealed = false;
       }
       if (page == PAGE_SETTINGS) flow = flow == FLOW_PASSWORD ? FLOW_LIST : FLOW_NONE;  // a swipe either way goes back a step
       forecastView = scrubView = false;  // ...or to the clock, or to now playing
@@ -1612,7 +1637,19 @@ void pollTouch() {
         diceTap(startX, startY);
         lastActivity = millis();
       } else if (page == PAGE_MEMO) {
-        if (memoView == MV_LIST) {
+        if (memoView == MV_LIST && memoRevealed) {
+          if (Ui::memoDeleteHit(startX, startY) && !memoBusy && memoSelected < memoListCount) {  // the red button: swiping it into view was the asking
+            char path[64];
+            snprintf(path, sizeof path, "/memos/%s", memoNames[memoSelected]);
+            SD_MMC.remove(path);
+            loadMemoList();
+            memoCountFiles();
+            memoSelected = constrain(memoSelected, 0, max(memoListCount - 1, 0));
+            memoScroll = memoSelected;
+            if (!memoListCount) memoView = MV_RECORD;
+          }
+          memoRevealed = false;  // any other tap puts the button away
+        } else if (memoView == MV_LIST) {
           const int hit = Ui::listHit(startY, memoSelected, memoListCount);
           if (hit >= 0 && hit == memoSelected) playMemo(hit);  // the middle one plays
           else if (hit >= 0) memoSelected = hit;
@@ -1772,7 +1809,8 @@ void loop() {
   static int lastPage = -1;
   if (page == PAGE_MEMO) {
     static uint32_t drawnAt = 0;
-    if (lastPage != PAGE_MEMO && !memoBusy) memoCountFiles(), dirty = true;  // arriving: look at the card
+    if (lastPage != PAGE_MEMO && !memoBusy && !memoArrivalDone) memoCountFiles(), dirty = true;  // arriving: look at the card
+    if (lastPage != PAGE_MEMO) memoArrivalDone = false;
     if (memoState == MEMO_RECORDING && !panel && millis() - drawnAt > 60) drawnAt = millis(), dirty = true;
     if ((memoState == MEMO_SAVED || memoState == MEMO_PROBLEM) && !memoBusy && millis() - memoDoneAt > 2000) {
       memoState = MEMO_READY;
@@ -1783,6 +1821,9 @@ void loop() {
     if (!memoBusy && memoState != MEMO_READY) memoState = MEMO_READY;
     if (playBusy) playStop = true;  // leaving the page stops it
     memoView = MV_RECORD;
+    memoRevealed = false;
+    revealDragging = false;
+    memoRevealNow = 0;
   }
   static bool hpWasShown = false;
   if (page == PAGE_MEMO && hpShownAt) {  // the volume screen goes after a moment
@@ -1801,6 +1842,12 @@ void loop() {
       playDrawnAt = millis();
       dirty = true;
     }
+  }
+  if (page == PAGE_MEMO && memoView == MV_LIST && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
+    const float goal = memoRevealed ? 1.0f : 0.0f;
+    memoRevealNow += (goal - memoRevealNow) * 0.4f;
+    if (fabsf(goal - memoRevealNow) < 0.02f) memoRevealNow = goal;
+    if (!panel) dirty = true;
   }
   if (page == PAGE_MEMO && memoView == MV_LIST && memoScroll != memoSelected) {
     memoScroll += (memoSelected - memoScroll) * 0.35f;

@@ -14,7 +14,7 @@ FONTS = {
     "Medium": ("w550-wd110-op24", 27, TEXT),
     "Number": ("w580-wd110-op50-tnum", 76, "0123456789:-\u00b0"),
     "Clock": ("w580-wd100-op96", 98, "0123456789:"),
-    "Icon": ("fa-solid-900", 40, "\uf1eb\uf3c5\uf2c9\uf017\uf06e\uf070\uf07d\uf015\uf130\uf00c\uf071\uf04b\uf04c\uf025\uf108\uf625"),  # Font Awesome Free: wifi, location dot, thermometer, clock, eye, eye slash, up-down arrows, house, microphone, check, warning, play, pause, headphones, desktop, gauge
+    "Icon": ("fa-solid-900", 40, "\uf1eb\uf3c5\uf2c9\uf017\uf06e\uf070\uf07d\uf015\uf130\uf00c\uf071\uf04b\uf04c\uf025\uf108\uf625\uf1f8"),  # Font Awesome Free: wifi, location dot, thermometer, clock, eye, eye slash, up-down arrows, house, microphone, check, warning, play, pause, headphones, desktop, gauge, trash can
     "Temp": ("w580-wd100-op96", 76, "0123456789:-\u00b0."),  # proportional digits, for the temperature
 }
 

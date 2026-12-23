@@ -17,7 +17,7 @@ down for notifications, brightness, vibration and quiet mode. Taps and the ring 
 | **Now playing**: title, artist, cover, position | scrub (in the scrub view) | previous, play/pause, next; the title opens the scrub view |
 | **Scroll**: a touchpad and scroll wheel | scroll | tap to click |
 | **Dice**: d4, d6, d8, d10, d12, d20 | volume | roll that one; the middle rolls it again |
-| **Voice memo**: hold the button to record, let go to save | volume | the "memos" text at the bottom opens the list; tap a memo to play it |
+| **Voice memo**: hold the button to record, let go to save | volume | the "memos" text at the bottom opens the list; tap a memo to play it, drag it left to show a red delete button and tap that to delete it |
 | **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage | scroll the list (or drag it) | change the one in the middle |
 
 Turning the ring brings up a volume screen with a PC icon; tap it to mute. While a memo plays (or in the memo list) the ring is

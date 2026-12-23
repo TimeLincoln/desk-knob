@@ -20,6 +20,7 @@ inline WeatherArt kWeatherLine[10], kWeatherFlat[10];  // outlines, and coloured
 
 constexpr int SCREEN = 360;
 
+constexpr int MEMO_DELETE_X = 302, MEMO_DELETE_ROOM = 52;  // the delete layer under a memo: where its trash can is, and how far the memo slides off it
 constexpr int PAD_RADIUS = 162;  // the touchpad; a touch outside it is for the notification and menu swipes
 constexpr int QUICK_BUTTONS = 3, QUICK_NOTES = 3;  // QUICK_NOTES: what quickHit says for a tap on the notifications
 constexpr int QUICK_X[QUICK_BUTTONS] = {108, 180, 252}, QUICK_Y = 262;
@@ -772,7 +773,7 @@ class Ui {
   }
 
   // The memos as a list of pills like the networks: when it was made and how long it is. Names are made by memoTitle.
-  void memoList(float selected, const char *const *titles, const int *seconds, int count, int headphones = 0) {
+  void memoList(float selected, const char *const *titles, const int *seconds, int count, int headphones = 0, float reveal = 0) {
     clear();
     if (!count) return message("No memos yet");
     centered(kTiny, 40, "Voice memos", GREY);
@@ -781,20 +782,29 @@ class Ui {
       const float away = fabsf(i - selected);
       if (away > 2.4f) continue;
       auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
-      const int w = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf((i - selected) * SETTING_STEP);
+      const int full = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf((i - selected) * SETTING_STEP);
       const bool middle = away < 0.5f;
+      const float slide = middle ? reveal : 0;  // swiped sideways: the pill gives way to a delete button
+      const int w = full, under = (SCREEN - full) / 2, x0 = under - lroundf(slide * MEMO_DELETE_ROOM);
       const uint16_t fill = away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
       const uint16_t ink = away < 0.3f ? INK : away < 1.5f ? WHITE : GREY;
-      box((SCREEN - w) / 2, cy - h / 2, w, h, h / 2, fill);
+      if (slide > 0.01f) {  // the layer underneath, red with a trash can; the memo is the layer on top, sliding off it
+        box(under, cy - h / 2, full, h, h / 2, rgb(255, 107, 107));
+        iconCentred(0xf1f8, MEMO_DELETE_X, cy, WHITE, 0.62f);
+      }
+      box(x0, cy - h / 2, w, h, h / 2, fill);
       char length[12];
       snprintf(length, sizeof length, "%d:%02d", seconds[i] / 60, seconds[i] % 60);
-      const int lw = width(kTiny, length), left = (SCREEN - w) / 2 + h / 2;
-      text(kTiny, (SCREEN + w) / 2 - h / 2 - lw + 4, cy + 6, length, away < 0.3f ? INK : GREY);
+      const int lw = width(kTiny, length), left = x0 + h / 2;
+      text(kTiny, x0 + w - h / 2 - lw + 4, cy + 6, length, away < 0.3f ? INK : GREY);
       char line[136];
       cut(line, middle ? kSmall : kTiny, titles[i], w - h - lw - 18);
       text(middle ? kSmall : kTiny, left, cy + (middle ? 8 : 6), line, ink);
     }
   }
+
+  // The delete button that a swipe reveals on the middle memo.
+  static bool memoDeleteHit(int x, int y) { return x >= MEMO_DELETE_X - 28 && abs(y - 180) < 30; }
 
   // A memo playing: a ring that fills as it plays, its time, and the volume for a moment after it changes (volume: 0 for not shown).
   void memoPlayer(const char *title, int position, int length, bool playing, int volume) {
@@ -1386,7 +1396,7 @@ class Ui {
   }
 
   void blend(int x, int y, uint16_t color, float coverage) {
-    if (coverage <= 0) return;
+    if (coverage <= 0 || x < 0 || y < 0 || x >= SCREEN || y >= SCREEN) return;
     uint16_t &px = fb[y * SCREEN + x];
     px = coverage >= 1 ? color : mix(px, color, (int)(coverage * 255));
   }
@@ -1397,10 +1407,12 @@ class Ui {
   void box(int x, int y, int w, int h, float radius, uint16_t color) {
     const int corner = (int)ceilf(radius);
     for (int j = 0; j < h; j++) {
+      if (y + j < 0 || y + j >= SCREEN) continue;  // a box may slide partly off the screen
       uint16_t *row = fb + (y + j) * SCREEN + x;
       const float dy = fmaxf(radius - j - 0.5f, j + 0.5f - (h - radius));
       const int inset = dy > 0 ? corner : 0;
-      for (int i = inset; i < w - inset; i++) row[i] = color;
+      const int from = inset > -x ? inset : -x, to = w - inset < SCREEN - x ? w - inset : SCREEN - x;
+      for (int i = from; i < to; i++) row[i] = color;
       for (int i = 0; i < inset; i++) {  // both corners of this row
         const float dx = radius - i - 0.5f;
         const float coverage = dx > 0 ? radius + 0.5f - sqrtf(dx * dx + dy * dy) : 1;
