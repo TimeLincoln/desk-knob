@@ -14,8 +14,8 @@ foreach ($f in "..\host\knob_config.py", "..\host\knob_stats.py", "knob_win.py",
     Copy-Item (Join-Path $here $f) $dest -Force
 }
 if (-not (Test-Path "$dest\venv\Scripts\python.exe")) { python -m venv "$dest\venv" }
-& "$dest\venv\Scripts\python.exe" -m pip install --quiet --upgrade pip
-& "$dest\venv\Scripts\python.exe" -m pip install --quiet -r (Join-Path $here "requirements.txt")
+& "$dest\venv\Scripts\python.exe" -m pip install --quiet --upgrade --disable-pip-version-check pip
+& "$dest\venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check -r (Join-Path $here "requirements.txt")
 
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut($startup)

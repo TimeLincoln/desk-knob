@@ -54,6 +54,15 @@ jobs:
           Copy-Item windows\install-packaged.ps1 pack\install.ps1
           Copy-Item windows\README.md pack\README.md
           Compress-Archive -Path pack\* -DestinationPath desk-knob-windows-x64.zip
+      - name: Try the installer
+        shell: pwsh
+        run: |
+          Expand-Archive desk-knob-windows-x64.zip -DestinationPath unzipped
+          powershell -ExecutionPolicy Bypass -File unzipped\install.ps1
+          Start-Sleep -Seconds 5
+          if (-not (Get-Process desk-knob -ErrorAction SilentlyContinue)) { throw "desk-knob is not running after the install" }
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath("Startup")) "Desk Knob.lnk"))) { throw "no startup shortcut" }
+          Get-Process desk-knob | Stop-Process -Force
       - uses: actions/upload-artifact@v4
         with:
           name: desk-knob-windows-x64

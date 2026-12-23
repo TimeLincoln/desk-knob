@@ -2,10 +2,15 @@
 #   powershell -ExecutionPolicy Bypass -File flash-release.ps1 [desk-knob-X.Y.Z.bin]
 # Needs Python 3.8 or newer (python.org or the Microsoft Store). With no file it uses a desk-knob-*.bin next to this script,
 # or downloads the latest release. Quit the Desk Knob program first (tray icon, Quit).
-$ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $venv = Join-Path $env:LOCALAPPDATA "desk-knob-flash"
-if (-not (Test-Path "$venv\Scripts\python.exe")) { python -m venv $venv }
-& "$venv\Scripts\python.exe" -c "import esptool, serial" 2>$null
-if ($LASTEXITCODE -ne 0) { & "$venv\Scripts\python.exe" -m pip install -q "esptool>=5,<6" pyserial }
-& "$venv\Scripts\python.exe" flash_release.py @args
+$py = "$venv\Scripts\python.exe"
+if (-not (Test-Path $py)) { python -m venv $venv; if ($LASTEXITCODE -ne 0) { Write-Host "Python 3.8 or newer is needed (python.org)."; exit 1 } }
+$ErrorActionPreference = "Continue"
+& $py -c "import esptool, serial" *> $null
+if ($LASTEXITCODE -ne 0) {
+    & $py -m pip install --quiet --disable-pip-version-check "esptool>=5,<6" pyserial
+    if ($LASTEXITCODE -ne 0) { Write-Host "Could not install esptool (is there an internet connection?)."; exit 1 }
+}
+& $py flash_release.py @args
+exit $LASTEXITCODE
