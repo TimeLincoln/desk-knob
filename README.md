@@ -1,24 +1,48 @@
 # Desk Knob
 
 Turns a [Waveshare ESP32-S3-Knob-Touch-LCD-1.8](https://www.waveshare.com/esp32-s3-knob-touch-lcd-1.8.htm) into a USB
-volume knob, desk display and small media and info display for a Linux PC.
+volume knob, desk display, voice recorder and small media and info display for a PC.
 
-![Pages: clock, now playing, forecast, timer, app list, quick settings, dice and forecast](docs/pages.png)
+![The clock, forecast, timer, now playing, PC stats, page menu, Settings, keyboard and voice memo screens](docs/pages.png)
 
-## Pages
+## Using it
 
-| Page | Turn | Tap |
+The ring is the volume. Swipe up for the page menu (Home, PC stats, Scroll, Now playing, Dice, Voice memo, Settings), swipe
+down for notifications, brightness, vibration and quiet mode. Taps and the ring on each page:
+
+| Page | Ring | Tap |
 | --- | --- | --- |
-| Clock, weather and volume; tap the time for the timer and the weather for the 3 day forecast (swipe sideways to go back) | volume (minutes in the timer) | show the volume, then mute (start, pause, cancel in the timer) |
-| PC stats: processor, memory, graphics | volume | mute |
-| Now playing | scrub | previous, play/pause, next |
-| Scroll wheel | scroll | change the speed |
-| Dice: d4, d6, d8, d10, d12, d20 | volume | roll that one; the middle rolls it again |
-| Claude usage | volume | mute |
+| **Home**: clock, weather, and your Claude usage as bars round the edge | volume (minutes in the timer) | the time opens the timer, the weather the 3 day forecast; swipe sideways to go back |
+| **PC stats**: processor, memory, graphics, network | volume | |
+| **Now playing**: title, artist, cover, position | scrub (in the scrub view) | previous, play/pause, next; the title opens the scrub view |
+| **Scroll**: a touchpad and scroll wheel | scroll | tap to click |
+| **Dice**: d4, d6, d8, d10, d12, d20 | volume | roll that one; the middle rolls it again |
+| **Voice memo**: hold the button to record, let go to save | volume | the "memos" text at the bottom opens the list; tap a memo to play it |
+| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage | scroll the list (or drag it) | change the one in the middle |
 
-Drag sideways to change page, up for the app list, down for notifications, brightness, vibration and quiet mode. To change the brightness, tap it in the swipe-down screen, turn the knob, then tap OK.
+Turning the ring brings up a volume screen with a PC icon; tap it to mute. While a memo plays (or in the memo list) the ring is
+the headphone volume instead, with a headphones icon. Brightness, vibration and the rest are in the swipe-down screen.
+
+The knob shows the time and weather by itself once it has Wi-Fi (Settings, then Wi-Fi: the keyboard picks a network and types its
+password). The PC program adds the stats, media, volume, Claude usage and alarms.
+
+### Voice memos and the SD card
+
+Memos are recorded with the knob's own microphone to a 16 kHz mono WAV in `/memos` on the SD card, named by the date and time. The card
+also holds the weather pictures. Use a FAT32 card and copy them once:
+
+```sh
+python3 tools/make_weather.py        # only if you want to rebuild art/sd/weather
+.venv/bin/python tools/sd_put.py art/sd/weather /weather
+```
+
+Without them the weather shows no pictures. The knob has a headphone output (a PCM5100A DAC), which is how memos are played back; it
+has no way to tell when headphones are plugged in, so the ring changes headphone volume only while a memo is playing. Listing,
+playing, saving and deleting memos is in the PC settings app too (**Voice memos**): it fetches one from the card when you play it.
 
 ## Set up a PC
+
+### Linux
 
 You need Linux with systemd and PipeWire. It was made on Manjaro with GNOME; other systems are not tested.
 
@@ -28,35 +52,46 @@ cd desk-knob
 ./install.sh
 ```
 
-Then open **Desk Knob** from your apps to set your city, alarms, page order, buttons and which way up the screen is.
+Then open **Desk Knob** from your apps to set your city, alarms, voice memos and which way up the screen is.
 Run `./install.sh` again after a `git pull` to update, or `./install.sh --uninstall` to remove it.
 
+### Windows
+
+`windows/` has the same program for Windows 10 and 11, with a tray icon and a settings window. It has not been run on Windows yet, so
+expect to fix things on first use. Desktop notifications are not supported on Windows. See [windows/README.md](windows/README.md).
+
 Volume, mute, media keys and the scroll wheel are plain USB, so they work on a computer without the program too.
-Settings from the app are saved on each PC. Brightness, scroll speed and best scores are saved in the knob.
+Settings from the app are saved on each PC. Brightness, headphone volume, the knob's own settings, Wi-Fi and best scores are saved in the knob.
 
 - **PC stats** read Intel and AMD processors, and AMD graphics. Other graphics cards show 0.
-- **Claude usage** needs claude-manager, whose saved usage file it reads. Hide the page if you don't use it.
-- **Weather** comes from [open-meteo.com](https://open-meteo.com), which is sent the city you pick. Nothing is sent until
-  you pick one.
+- **Claude usage** needs claude-manager, whose saved usage file it reads. Turn it off in Settings if you don't use it: the clock then
+  grows to fill the room.
+- **Weather** comes from [open-meteo.com](https://open-meteo.com), which is sent the city you pick (or the location the knob finds
+  from its Wi-Fi address). The knob's clock is set from the internet.
 
 ## Flash a new knob
 
-A knob that already runs this firmware only needs the step above.
+A knob that already runs this firmware only needs the PC step above.
 
 1. **Save the original firmware first.** It is the only way back. After step 2 has made `.venv`, or with your own
    [esptool](https://github.com/espressif/esptool): `esptool --chip esp32s3 read-flash 0 0x1000000 factory.bin`
 2. Run `./install.sh`, then flash one of these:
    - `tools/flash.sh desk-knob-<version>.bin`, with the file from the releases page. This resets what is saved in the knob.
    - `tools/flash.sh` to build it from source. The first build downloads the compiler.
+3. Put a FAT32 SD card in the knob and copy the weather pictures to it (see Voice memos and the SD card above). The firmware
+   itself is 27% of the flash; the pictures are what the card is for.
 
 If the knob isn't found, turn the USB-C plug over. The board has two chips and the plug's direction picks one.
 
 ## Files
 
-- `src/`: the firmware. `ui.h` has all the drawing.
-- `host/`: the PC program, its settings app, and the USB permission rule. The messages between PC and knob are listed at
+- `src/`: the firmware. `ui.h` has all the drawing, `net.h` the Wi-Fi, weather and time.
+- `host/`: the Linux PC program, its settings app, and the USB permission rule. The messages between PC and knob are listed at
   the top of `knob_stats.py`.
-- `tools/`: flashing, tests, and `preview.cpp`, which draws every screen on the PC. Stop the PC program before using the
+- `windows/`: the Windows version of the PC program.
+- `art/`: the Meteocons weather art (`meteocons/`) and the pictures made from it for the SD card (`sd/`).
+- `tools/`: flashing, copying files to the card, making the fonts and weather pictures, tests, and `preview.cpp`, which draws every
+  screen on the PC (`python3 tools/make_docs.py` makes the picture above from it). Stop the PC program before using the
   tests that talk to the knob: `systemctl --user stop knob-stats`.
 
 ## Credits and licences
@@ -66,6 +101,11 @@ The code is under the [MIT licence](LICENSE).
 - The look follows [figOS](https://github.com/lcoutodemos/figOS). No figOS code is used.
 - The font is Google Sans Flex, under the [SIL Open Font License](fonts/OFL.txt). See also
   [fonts/TRADEMARKS.md](fonts/TRADEMARKS.md). A few letters it lacks come from DejaVu Sans.
+- The icons (Wi-Fi, location, microphone, headphones and others) are from [Font Awesome Free](https://fontawesome.com): the icons
+  under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), the font under the OFL. See
+  [fonts/FontAwesome-LICENSE.txt](fonts/FontAwesome-LICENSE.txt).
+- The animated weather pictures are [Meteocons](https://github.com/basmilius/weather-icons) by Bas Milius, under the MIT licence
+  ([art/meteocons/LICENSE](art/meteocons/LICENSE)).
 - The firmware is built with [Arduino core for ESP32](https://github.com/espressif/arduino-esp32) (LGPL 2.1) and
   [Arduino_GFX](https://github.com/moononournation/Arduino_GFX) (BSD).
 

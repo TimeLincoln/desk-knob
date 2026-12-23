@@ -1,61 +1,146 @@
-// Writes every screen side by side as a PPM on stdout. With an argument: the clock and timer
-// in place of the app list and now playing (see make_docs.py).
 #include <vector>
+#include <string>
+// Draws every screen the way the knob does, on the PC, with made-up data: a strip of 360 x 360 pictures as a PPM on stdout.
+// Run from the top folder (it reads art/sd/weather). tools/make_docs.py builds it and picks the screens for docs/pages.png.
 #include "../src/ui.h"
-int main(int argc, char **) {
-  const bool plain = argc > 1;
-  constexpr int N = 14;
+static std::vector<std::string> names;
+static std::vector<uint16_t> artA, artB;
+static void makeArt(std::vector<uint16_t> &v, int w, int h, int seed) {
+  v.resize(w * h);
+  for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+    float fx = (float)x / w, fy = (float)y / h, dx = fx - 0.5f, dy = fy - 0.5f, r = sqrtf(dx * dx + dy * dy);
+    int R = 40 + 180 * fx, G = 60 + 120 * fy, B = 200 - 120 * fx;
+    if (r < 0.28f) { R = 250; G = 220 - seed * 40; B = 120 + seed * 60; }
+    if (r > 0.27f && r < 0.31f) { R = 20; G = 20; B = 40; }
+    v[y * w + x] = rgb(R, G, B);
+  }
+}
+static void loadWeatherArt() {
+  const char *names[10] = {"clear-day", "clear-night", "partly-cloudy-day", "partly-cloudy-night", "cloudy", "fog", "rain", "sleet", "snow", "thunderstorms"};
+  for (int style = 0; style < 2; style++) for (int i = 0; i < 10; i++) {
+    char path[200]; snprintf(path, sizeof path, "art/sd/weather/%s-%s.wxi", style ? "fill" : "line", names[i]);
+    FILE *f = fopen(path, "rb"); if (!f) continue;
+    unsigned char h[16]; if (fread(h, 1, 16, f) != 16) { fclose(f); continue; }
+    int size = h[4] | h[5] << 8, frames = h[6] | h[7] << 8, loop = h[8] | h[9] << 8;
+    size_t px = (size_t)size * size * frames;
+    uint16_t *c = (uint16_t *)malloc(px * 2); uint8_t *a = (uint8_t *)malloc(px);
+    if (fread(c, 2, px, f) == px && fread(a, 1, px, f) == px) {
+      WeatherArt &art = (style ? kWeatherFlat : kWeatherLine)[i];
+      art.color = c; art.alpha = a; art.frames = frames; art.loopMs = loop; art.shiftX = (signed char)h[10]; art.shiftY = (signed char)h[11];
+    }
+    fclose(f);
+  }
+}
+int main() {
+  loadWeatherArt();
   std::vector<uint16_t> f(SCREEN * SCREEN);
-  std::vector<uint8_t> out(SCREEN * N * SCREEN * 3);
   Ui ui(f.data());
   Clock c;
   strcpy(c.time, "10:48"); strcpy(c.ampm, "PM"); strcpy(c.date, "WED, DEC"); strcpy(c.day, "23");
-  strcpy(c.temp, "-12°"); strcpy(c.sky, "Partly cloudy"); strcpy(c.range, "H 101°  L -12°"); c.icon = ICON_PARTLY_DAY; strcpy(c.city, "San Francisco");
-  Stats s; s.cpu = 100; s.cpuTemp = 101; s.ram = 62; s.ramTenthsGb = 194; s.gpu = 7; s.gpuTemp = 42;
-  Day d[2][3];
-  const int icons[2][3] = {{ICON_SUN, ICON_RAIN, ICON_CLOUD}, {ICON_SNOW, ICON_STORM, ICON_FOG}};
-  for (int k = 0; k < 2; k++) for (int i = 0; i < 3; i++) {
-    strcpy(d[k][i].name, "Wed"); strcpy(d[k][i].high, "101°"); strcpy(d[k][i].low, "-12°"); strcpy(d[k][i].chance, "100%"); d[k][i].icon = icons[k][i];
-  }
-  Usage u; u.fiveHour = 2; u.sevenDay = 78; strcpy(u.fiveReset, "resets in 3h 34m"); strcpy(u.sevenReset, "resets in 6d 23h"); strcpy(u.note, "as of 10:05 PM");
+  strcpy(c.temp, "-12°"); strcpy(c.sky, "Partly cloudy"); strcpy(c.range, "H 101°  L -12°"); c.icon = ICON_PARTLY_DAY; strcpy(c.city, "San Francisco"); strcpy(c.wind, "12 mph SW");
+  Stats s; s.cpu = 62; s.cpuTemp = 71; s.ram = 62; s.ramTenthsGb = 194; s.gpu = 27; s.gpuTemp = 42; s.netDown = 12400000; s.netUp = 840000;
+  Day d[3]; const int icons[3] = {ICON_SUN, ICON_RAIN, ICON_CLOUD};
+  for (int i = 0; i < 3; i++) { strcpy(d[i].name, "Wed"); strcpy(d[i].high, "101°"); strcpy(d[i].low, "-12°"); strcpy(d[i].chance, "100%"); d[i].icon = icons[i]; }
+  makeArt(artA, 128, 128, 0); makeArt(artB, 128, 85, 1);
+  Art square{artA.data(), 128, 128}, wide{artB.data(), 128, 85};
+  Usage u; u.fiveHour = 34; u.sevenDay = 78; strcpy(u.fiveReset, "resets in 3h 34m"); strcpy(u.sevenReset, "resets in 6d 23h");
+  Usage hot = u; hot.fiveHour = 93;
   Note notes[3];
   for (Note &x : notes) { strcpy(x.app, "Discord"); strcpy(x.title, "New message from someone long"); strcpy(x.body, "Are you around later tonight for a couple of games?"); }
+  const int v[] = {3, 6, 8, 10, 12, 20}; const float still[] = {1,1,1,1,1,1}, full[] = {1,1,1,1,1,1}, spin[] = {1,1,1,0.45f,1,1}, land[] = {1,1,1,1,1,1};
+  const int lit[DICE] = {0, 0, 0, 0, 0, 90}, litSpin[DICE] = {0, 0, 0, 90, 0, 0}, none[DICE] = {}; const int blank[DICE] = {};
+  struct Shot { const char *name; int kind; };
+  const Shot shots[] = {
+    {"Clock", 0}, {"Memo ready", 90}, {"Clock, no usage", 103}, {"n1", 104}, {"n2", 105}, {"n3", 106}, {"v0", 100}, {"v1", 101}, {"v2", 102}, {"s0", 98}, {"s1", 99}, {"l0", 95}, {"p0", 96}, {"p1", 97}, {"m1", 91}, {"m2", 92}, {"m3", 93}, {"m4", 94}, {"Live", 84}, {"LiveScrub", 85}, {"Long", 82}, {"LongScrub", 83}, {"Cold", 80}, {"Hot", 81}, {"Clock, timer running", 1}, {"Clock, limit nearly used", 2}, {"Menu (swipe up)", 3}, {"Menu, other slice", 4},
+    {"Swipe down", 5}, {"Brightness", 6}, {"Forecast", 7}, {"Timer", 8}, {"Now playing", 9}, {"Nothing playing", 10},
+    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26},
+  };
+  const int N = sizeof shots / sizeof *shots;
+  std::vector<uint8_t> out((size_t)SCREEN * N * SCREEN * 3);
   for (int n = 0; n < N; n++) {
-    int page = 0;
-    switch (n) {
-      case 0: ui.clock(c, plain ? 272 : -1, 300, true, &u); break;
-      case 1: ui.volume(45, false, "Déjà Vu (Extended Club Mix) 2026", "Some Artist"); break;
-      case 2: ui.volume(100, true, "", ""); break;
-      case 3: ui.stats(s); page = 1; break;
-      case 4: ui.forecast(c, d[0]); break;
-      case 5: ui.forecast(c, d[1]); break;
-      case 7: ui.timer(25 * 60, 40 * 60, true, true); break;
-      case 9: ui.notePopup(notes[0]); break;
-      case 10: ui.scroll(); page = PAGE_SCROLL; break;
-      case 11: ui.ringing("Take the pizza out of the oven"); break;
-      case 12: ui.adjust("Brightness", 80, true, CREAM); break;
-      case 13: ui.media("", "", false, -1, 0, false); break;
+    switch (shots[n].kind) {
+      case 0: ui.clock(c, -1, 0, false, &u); break;
+      case 1: ui.clock(c, 272, 300, true, &u); break;
+      case 18: ui.clock(c, 70, 300, true, &u); break;
+      case 20: { Clock k = c; k.icon = ICON_SUN; strcpy(k.sky, "Sunny"); ui.clock(k, -1, 0, false, &u); break; }
+      case 21: { Clock k = c; k.icon = ICON_RAIN; strcpy(k.sky, "Rain showers"); ui.clock(k, -1, 0, false, &u); break; }
+      case 22: { Clock k = c; k.icon = ICON_MOON; strcpy(k.sky, "Clear"); ui.clock(k, 140, 300, true, &u); break; }
+      case 23: { Clock k = c; k.icon = ICON_SNOW; strcpy(k.sky, "Snow"); ui.clock(k, -1, 0, false, &u); break; }
+      case 24: { Clock k = c; strcpy(k.time, "22:48"); k.ampm[0] = 0; ui.clock(k, -1, 0, false, &u); break; }
+      case 25: { Clock k = c; strcpy(k.time, "22:48"); k.ampm[0] = 0; ui.clock(k, 272, 300, true, &u); break; }
+      case 26: { Clock k = c; strcpy(k.time, "08:05"); k.ampm[0] = 0; k.icon = ICON_RAIN; strcpy(k.sky, "Rain showers"); ui.clock(k, 150, 300, true, &u); break; }
+      case 27: ui.media("Déjà Vu (Extended Club Mix) 2026", "Some Artist", true, 83, 245, true); break;
+      case 28: ui.media("Bohemian Rhapsody", "Queen", true, 150, 354, true); break;
+      case 29: ui.media("A Very Long Song Title That Keeps Going On And On Forever", "Some Artist", false, 40, 300, true); break;
+      case 30: ui.media("Strawberry Fields Forever", "The Beatles", true, 300, 330, true); break;
+      case 31: { Stats k = s; k.cpu = 94; k.ram = 93; k.gpu = 99; k.ramTenthsGb = 122; k.cpuTemp = 88; k.netDown = 0; k.netUp = 300; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 32: { Stats k = s; k.cpu = 8; k.ram = 71; k.netDown = 118000000; k.netUp = 2500000; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 33: { Stats k = s; k.cpu = 96; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 34: { Stats k = s; k.ram = 95; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 35: { Stats k = s; k.gpu = 98; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 36: { Stats k = s; k.cpu = 100; k.ram = 100; k.gpu = 100; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 37: { Stats k = s; k.cpu = 3; k.ram = 5; k.gpu = 0; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 40: ui.scrub("Bohemian Rhapsody", "Queen", 150, 354, true, &square); break;
+      case 41: ui.scrub("A Long Song Title That Needs Fitting In", "Some Artist With A Long Name", 40, 300, true, &wide); break;
+      case 42: ui.scrub("Déjà Vu (Extended Club Mix) 2026", "Some Artist", 83, 245, true, nullptr); break;
+      case 43: ui.scrub("Radio Stream", "Live", 1830, 0, false, nullptr); break;
+      case 44: ui.media("Bohemian Rhapsody", "Queen", true, 150, 354, true); break;
+      case 50: { Usage v = u; v.fiveHour = 34; v.sevenDay = 78; strcpy(v.fiveReset, "resets in 59m"); strcpy(v.sevenReset, "resets in 2d 4h"); ui.clock(c, -1, 0, false, &v); break; }
+      case 51: { Usage v = u; strcpy(v.fiveReset, "resets in 4h 59m"); strcpy(v.sevenReset, "resets in 6d 23h"); ui.clock(c, -1, 0, false, &v); break; }
+      case 60: ui.settings(0.0f, "Home network", "San Francisco", true, false, true, true); break;
+      case 61: ui.settings(1.6f, "Not set up", "Automatic", false, true, true, true); break;
+      case 62: ui.radial(5); break;
+      case 63: ui.settings(1.0f, "Home network", "San Francisco", true, false, true, true); break;
+      case 64: ui.settings(4.0f, "Home network", "San Francisco", true, false, false, true); break;
+      case 71: ui.keyboard("Password for Home network", "hunter2", true, -1, 0); break;
+      case 72: ui.keyboard("Password for Home network", "hunter2", false, 5, 0, 5); break;
+      case 73: ui.keyboard("Password for Home network", "hunter2", true, 3, 1, -1); break;
+      case 80: { Clock k = c; strcpy(k.temp, "-100°"); strcpy(k.range, "H 12°  L -100°"); k.icon = ICON_SNOW; strcpy(k.sky, "Snow"); strcpy(k.wind, "7 mph N"); ui.clock(k, -1, 0, false, &u); break; }
+      case 81: { Clock k = c; strcpy(k.temp, "118°"); strcpy(k.range, "H 118°  L 96°"); k.icon = ICON_SUN; strcpy(k.sky, "Sunny"); strcpy(k.wind, "25 mph NW"); ui.clock(k, -1, 0, false, &u); break; }
+      case 82: ui.media("Long Ambient Mix", "Some Artist", true, 3723, 7800, true); break;
+      case 83: ui.scrub("Long Ambient Mix", "Some Artist", 3723, 7800, true, &square); break;
+      case 84: ui.media("Live: lofi beats to relax to", "Some Channel", true, 3290, 3600, true, true); break;
+      case 85: ui.scrub("Live: lofi beats to relax to", "Some Channel", 3598, 3600, true, &square, true); break;
+      case 95: { const char *ti[6] = {"Dec 22 \u00b7 6:46 PM", "Dec 22 \u00b7 9:02 AM", "Dec 21 \u00b7 11:15 PM", "Dec 20 \u00b7 3:30 PM", "Dec 19 \u00b7 8:05 AM", "Dec 18 \u00b7 7:41 PM"}; int se[6] = {12, 95, 7, 340, 23, 41}; ui.memoList(1.0f, ti, se, 6); break; }
+      case 96: ui.memoPlayer("Dec 22 \u00b7 6:46 PM", 47, 95, true, 0); break;
+      case 97: ui.memoPlayer("Dec 22 \u00b7 6:46 PM", 47, 95, false, 30); break;
+      case 98: { float b[24]; for (int i = 0; i < 24; i++) b[i] = fmaxf(0.05f, 0.9f * expf(-(i - 6) * (i - 6) / 30.0f) * (0.7f + 0.3f * sinf(i * 1.7f)) + 0.15f * expf(-(i - 17) * (i - 17) / 12.0f)); ui.memoLook = 0; ui.memo(1, 7, 0.6f, 12, 52, "", 0, b); break; }
+      case 99: { float b[24]; for (int i = 0; i < 24; i++) b[i] = fmaxf(0.05f, 0.9f * expf(-(i - 6) * (i - 6) / 30.0f) * (0.7f + 0.3f * sinf(i * 1.7f)) + 0.15f * expf(-(i - 17) * (i - 17) / 12.0f)); ui.memoLook = 1; ui.memo(1, 7, 0.6f, 12, 52, "", 0, b); break; }
+      case 100: ui.volume(45, false, "", ""); break;
+      case 101: ui.volume(30, false, "", "", true); break;
+      case 102: ui.volume(45, false, "Deja Vu (Extended Club Mix)", "Some Artist"); break;
+      case 103: ui.clock(c, -1, 0, false, nullptr); break;
+      case 104: { Clock k = c; strcpy(k.temp, "-100\u00b0"); strcpy(k.range, "H 12\u00b0  L -100\u00b0"); k.icon = ICON_SNOW; strcpy(k.sky, "Snow"); strcpy(k.wind, "7 mph N"); ui.clock(k, -1, 0, false, nullptr); break; }
+      case 105: ui.settings(5.0f, "Home network", "San Francisco", true, false, true, true); break;
+      case 106: ui.clock(c, 272, 300, true, nullptr); break;
+      case 90: ui.memo(0, 0, 0, 12, 52, ""); break;
+      case 91: ui.memo(1, 7, 0.6f, 12, 52, ""); break;
+      case 92: ui.memo(2, 12, 0, 13, 52, ""); break;
+      case 93: ui.memo(3, 0, 0, 0, 0, "No card in the slot"); break;
+      case 94: ui.radial(5); break;
+      case 70: { const char *n[] = {"Guest", "Home network", "Neighbors 5G", "CoffeeShop", "Linksys"}; int b[] = {2, 3, 1, 2, 1}; bool l[] = {false, true, true, false, true}; ui.wifiList(1.0f, n, b, l, 5); break; }
+      case 19: ui.clock(c, 140, 300, false, &u); break;
+      case 2: ui.clock(c, -1, 0, false, &hot); break;
+      case 3: ui.radial(0); break;
+      case 4: ui.radial(3); break;
+      case 5: ui.quickPanel(notes, 3, true, false); break;
+      case 6: ui.adjust("Brightness", 80, true, CREAM); break;
+      case 7: ui.forecast(c, d); break;
+      case 8: ui.timer(25 * 60, 40 * 60, true, true); break;
+      case 9: ui.media("Déjà Vu (Extended Club Mix) 2026", "Some Artist", true, 83, 245, true); break;
+      case 10: ui.media("", "", false, -1, 0, false); break;
+      case 11: { ui.stats(s); ui.topLine(0, "10:48", true); } break;
+      case 12: ui.scroll(); break;
+      case 13: ui.dice(v, still, full, lit, 5); break;
+      case 14: ui.dice(v, spin, land, litSpin, 3); break;
+      case 15: ui.notePopup(notes[0]); break;
+      case 16: ui.ringing("Take the pizza out of the oven"); break;
+      case 17: ui.volume(45, false, "Déjà Vu (Extended Club Mix) 2026", "Some Artist"); break;
     }
-    if (n == 0 && !plain) ui.radial(2);
-    if (n == 2 || n == 9 || n == 10) {
-      const int v[] = {3, 6, 8, 10, 12, 20}, none[DICE] = {};
-      const float still[] = {1, 1, 1, 1, 1, 1}, spinning[] = {1, 1, 1, 0.3f, 1, 0.6f};
-      const float full[] = {1, 1, 1, 1, 1, 1}, landing[] = {0.88f, 0.88f, 1, 1.16f, 1, 0.88f};
-      const int dark[DICE] = {}, lit[DICE] = {0, 0, 0, n == 10 ? 90 : 0, 0, n == 9 ? 45 : 90};
-      ui.dice(n == 2 ? none : v, n == 10 ? spinning : still, n == 10 ? landing : full, n == 2 ? dark : lit, n == 2 ? -1 : 5);
-      page = PAGE_DICE;
-    }
-    if (n == 7 && !plain) { ui.media("Déjà Vu (Extended Club Mix) 2026", "Some Artist", true, 83, 245, true); page = PAGE_MEDIA; }
-    if (n == 8) { ui.media("Short title", "Some Artist", false, 4000, 7300, true); page = PAGE_MEDIA; }
-    if (n == 1) ui.quickPanel(notes, 3, true, false);
-    if (n == 6) ui.radial(1);
-    if (n > 1 && n != 6 && n != 9 && n != 11 && n != 12 && n != 13) { ui.topLine(n == 8 ? 12 : n == 0 ? 3 : 0, n > 2 && n < 9 ? "10:48" : ""); }
     for (int y = 0; y < SCREEN; y++) for (int x = 0; x < SCREEN; x++) {
-      uint16_t p = f[y * SCREEN + x];
-      uint8_t *o = &out[(y * SCREEN * N + n * SCREEN + x) * 3];
+      uint16_t p = f[y * SCREEN + x]; uint8_t *o = &out[(y * SCREEN * N + n * SCREEN + x) * 3];
       o[0] = (p >> 11) << 3; o[1] = ((p >> 5) & 63) << 2; o[2] = (p & 31) << 3;
     }
   }
-  printf("P6 %d %d 255\n", SCREEN * N, SCREEN);
-  fwrite(out.data(), 1, out.size(), stdout);
+  printf("P6 %d %d 255\n", SCREEN * N, SCREEN); fwrite(out.data(), 1, out.size(), stdout);
 }
