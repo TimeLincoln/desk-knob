@@ -30,6 +30,8 @@
 #include "display.h"
 #include "motion.h"
 #include "power.h"
+#include "claude.h"
+#include "remote.h"
 #include "usage.h"
 #include <JPEGDEC.h>
 
@@ -178,7 +180,7 @@ constexpr size_t PHOTO_MAX = 61440;
 uint8_t *photoBuf = nullptr;
 uint16_t *photoPixels = nullptr;  // SCREEN x SCREEN, RGB565
 size_t photoLeft = 0, photoGot = 0;
-JPEGDEC jpeg;
+JPEGDEC &jpeg = *new (ps_malloc(sizeof(JPEGDEC))) JPEGDEC;  // 18 KB, in the slower memory
 bool useBle() { return ble.connected() && !ble.phoneMode() && (!usbUp || bluetoothFirst); }
 bool canSend() { return useBle() ? true : hid.ready(); }
 const char *linkName() {
@@ -235,6 +237,7 @@ struct {
   TaskHandle_t helper = nullptr;
   SemaphoreHandle_t done = nullptr;
 } work;
+uint32_t slowUs = 0, slowAt = 0;  // the slowest, and when
 uint32_t recordUs = 0, drawUs = 0, sendUs = 0, changedPixels = 0;  // the last picture
 
 Tiles &tilesOf(uint16_t *pixels) {
@@ -290,6 +293,7 @@ struct Drawing {
     if (recorder.full) held.forget(), Serial.println("DRAW: the page has more shapes than there is room for");
     if (work.live) state->onScreen = held;
     recordUs = t0 - startUs;
+    if (recordUs > slowUs) slowUs = recordUs, slowAt = millis();
     drawUs = micros() - t0;
   }
 };
@@ -310,7 +314,8 @@ void present() {
   sendUs = micros() - t0;
 }
 
-bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS || p == PAGE_SCROLL ? linkUp : true; }
+bool claudeThere();
+bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS || p == PAGE_SCROLL ? linkUp : p == PAGE_CLAUDE ? claudeThere() : true; }
 int shownPages(int *list) {
   int n = 0;
   for (int p = 0; p < PAGE_COUNT; p++)
@@ -518,6 +523,7 @@ void timerTurn(int steps) {
 }
 
 // The PC plays the sound between RING and STOP.
+bool covered();
 void startRinging(const char *label) {
   strlcpy(ringLabel, label, sizeof ringLabel);
   ringing = dirty = true;
@@ -691,6 +697,29 @@ void memoSpectrum(const int16_t *samples) {
 }
 
 // Runs while the finger is down: the microphone to the file. Its own task so the screen never makes it miss sound.
+// Reads the microphone, louder, and measures it for the screen. Returns the bytes read.
+size_t micRead(int16_t *buf, size_t size) {
+  const size_t got = pdm.readBytes((char *)buf, size) & ~1u;
+  if (!got) return 0;
+  // The microphone's signal sits well off zero: follow that slowly and take it away, or it would use up the room for loud sounds.
+  static float rest = 0;
+  if (!memoSamples) {
+    long sum = 0;
+    for (size_t i = 0; i < got / 2; i++) sum += buf[i];
+    rest = (float)sum / (got / 2);
+  }
+  int peak = 0;
+  for (size_t i = 0; i < got / 2; i++) {
+    rest += (buf[i] - rest) * 0.004f;  // about 10 Hz
+    const int v = constrain((int)((buf[i] - rest) * MEMO_GAIN), -32768, 32767);
+    buf[i] = v;
+    peak = max(peak, abs(v));
+  }
+  memoLevel = memoLevel * 0.6f + 0.4f * min(1.0f, peak / 12000.0f);
+  if (got / 2 >= 256) memoSpectrum(buf + got / 2 - 256);
+  return got;
+}
+
 void memoTask(void *) {
   char path[64];
   time_t now = time(nullptr);
@@ -718,16 +747,8 @@ void memoTask(void *) {
     uint32_t bytes = 0;
     bool full = false;
     while (!memoStop && !full) {
-      const size_t got = pdm.readBytes((char *)buf, sizeof buf) & ~1u;
+      const size_t got = micRead(buf, sizeof buf);
       if (!got) continue;
-      int peak = 0;
-      for (size_t i = 0; i < got / 2; i++) {
-        const int v = constrain((int)buf[i] * MEMO_GAIN, -32768, 32767);
-        buf[i] = v;
-        peak = max(peak, abs(v));
-      }
-      memoLevel = memoLevel * 0.6f + 0.4f * min(1.0f, peak / 12000.0f);
-      if (got / 2 >= 256) memoSpectrum(buf + got / 2 - 256);
       if (f.write((uint8_t *)buf, got) != got) full = true;
       bytes += got;
       memoSamples = bytes / 2;
@@ -751,6 +772,186 @@ void memoTask(void *) {
   for (int i = 0; i < Ui::MEMO_BANDS; i++) memoBands[i] = 0;
   memoBusy = false;
   vTaskDelete(nullptr);
+}
+
+// Claude: what the finger's button hears goes to the computer as it is spoken, through a store that the loop empties.
+Claude *claude = nullptr;
+Remote remote;
+bool awayTest = false;
+enum ClaudeVia { VIA_NONE, VIA_USB, VIA_TAILSCALE } claudeVia = VIA_NONE;  // USB when it is there
+uint8_t *talkStore = nullptr;
+constexpr size_t TALK_ROOM = 256 * 1024;  // 8 seconds the computer may lag behind
+std::atomic<size_t> talkIn{0}, talkOut{0};
+volatile bool talking = false, talkEnded = false, talkFailed = false;
+bool talkOpen = false;  // KA was sent
+uint32_t talkSince = 0;
+int readTop = 0, askTop = 0;      // the line at the top of the answer, and of a request
+float readScroll = 0, askScroll = 0;
+Glide readGlide, askGlide;
+bool askShown = false, askEnd = false;  // a request is over everything; all of it has been on the screen
+uint32_t askSince = 0;
+
+void talkTask(void *) {
+  pdm.setPinsPdmRx(45, 46);
+  if (!pdm.begin(I2S_MODE_PDM_RX, MEMO_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO)) {
+    talkFailed = true;
+  } else {
+    static int16_t buf[512];
+    while (!memoStop && memoSamples < (uint32_t)MEMO_RATE * 115) {
+      const size_t got = micRead(buf, sizeof buf);
+      if (talkIn - talkOut + got > TALK_ROOM) break;  // the computer stopped listening
+      for (size_t i = 0; i < got; i++) talkStore[(talkIn + i) % TALK_ROOM] = ((uint8_t *)buf)[i];
+      talkIn += got;
+      memoSamples = memoSamples + got / 2;
+    }
+    pdm.end();
+  }
+  memoLevel = 0;
+  for (int i = 0; i < Ui::MEMO_BANDS; i++) memoBands[i] = 0;
+  talkEnded = true;
+  memoBusy = false;
+  vTaskDeleteWithCaps(nullptr);
+}
+
+void talkStart() {
+  if (memoBusy || talking || !claude->online) return;
+  memoStop = talkEnded = talkFailed = false;
+  memoLevel = 0;
+  memoSamples = 0;
+  talkIn = talkOut = 0;
+  talkSince = millis();
+  memoBusy = talking = true;
+  if (xTaskCreatePinnedToCoreWithCaps(talkTask, "talk", 6144, nullptr, 3, nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) talkFailed = talkEnded = true, memoBusy = false;
+}
+
+void claudeSend(const char *line) {
+  if (claudeVia == VIA_TAILSCALE) remote.send(line);
+  else Serial.println(line);
+}
+// Whether another long line may go out over USB in this turn of the loop. The buffer is only 64 bytes, so a line never fits in it: a write
+// waits while the computer reads, about a millisecond for 500 bytes. A full buffer means that nobody is reading.
+bool usbTakes(uint32_t since);
+bool claudeTakes(uint32_t since) { return claudeVia == VIA_TAILSCALE ? remote.room() > 600 : usbTakes(since); }
+bool usbTakes(uint32_t since) { return Serial.availableForWrite() > 0 && millis() - since < 8; }
+
+int encode64(const uint8_t *raw, size_t got, char *to) {
+  static const char *const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  int n = 0;
+  for (size_t i = 0; i < got; i += 3) {
+    const uint32_t v = raw[i] << 16 | (i + 1 < got ? raw[i + 1] << 8 : 0) | (i + 2 < got ? raw[i + 2] : 0);
+    to[n++] = digits[v >> 18 & 63], to[n++] = digits[v >> 12 & 63];
+    to[n++] = i + 1 < got ? digits[v >> 6 & 63] : '=', to[n++] = i + 2 < got ? digits[v & 63] : '=';
+  }
+  to[n] = 0;
+  return n;
+}
+
+void talkPump() {
+  if (!talking) return;
+  if (!talkOpen) claudeSend("KA"), talkOpen = true;
+  char line[3 + 512 + 1] = "KD ";
+  uint8_t raw[384];
+  const uint32_t since = millis();
+  while (claudeTakes(since)) {
+    const size_t waiting = talkIn - talkOut;
+    if (!waiting || (waiting < sizeof raw && !talkEnded)) break;
+    const size_t got = min(waiting, sizeof raw);
+    for (size_t i = 0; i < got; i++) raw[i] = talkStore[(talkOut + i) % TALK_ROOM];
+    talkOut += got;
+    encode64(raw, got, line + 3);
+    claudeSend(line);
+  }
+  if (talkEnded && talkIn == talkOut) {
+    claudeSend(memoSamples < MEMO_RATE / 2 || talkFailed ? "KX" : "KE");  // under half a second: a stray touch
+    talking = talkOpen = false;
+    dirty = true;
+  }
+}
+
+// A line from the computer's Claude.
+void claudeLine(char *line) {
+  const Claude::News news = claude->line(line);
+  if (news == Claude::TEXT_NEW) readTop = 0, readScroll = 0, readGlide = Glide();
+  if (news == Claude::TEXT_MORE) {
+    lastActivity = millis();
+    if (page != PAGE_CLAUDE) haptic(EFFECT_NOTE);  // an answer while the knob is elsewhere
+  }
+  if (news != Claude::NOTHING) dirty = true;
+}
+
+// Whether a request for permission is over the page. It comes up when no finger is down, so a tap meant for something else can't answer it.
+void askTick() {
+  static char showing[9] = "";
+  Asking *a = claude->first();
+  if (askShown && (!a || strcmp(a->id, showing))) askShown = false, showing[0] = 0, dirty = true;
+  if (a && !askShown && !fingerDown && !memoBusy && !ringing) {
+    strlcpy(showing, a->id, sizeof showing);
+    askShown = dirty = true;
+    askTop = 0, askScroll = 0, askGlide = Glide();
+    askEnd = false;
+    askSince = lastActivity = millis();
+    haptic(EFFECT_ALARM);
+  }
+  if (askShown && !askEnd && askScroll > Ui::scrollRange(a->lineCount, Ui::ASK_LINES) - 0.2f) askEnd = dirty = true;
+}
+
+bool claudeThere() { return claude && (claude->online || remote.state == Remote::LOGIN); }
+
+void claudeGone() {
+  if (talking) memoStop = true, talkOut = talkIn.load(), talking = talkOpen = false;
+  claude->offline();
+  claudeVia = VIA_NONE;
+  dirty = true;
+}
+
+// Reaches the computer over Tailscale while USB does not.
+void remoteTick() {
+  static uint32_t usbAt = 0;
+  if (claudeVia == VIA_USB && !usbUp) claudeGone();
+  if (claudeVia == VIA_USB || (usbUp && !awayTest)) usbAt = millis();
+  remote.want(claudeVia != VIA_USB && millis() - usbAt > 8000 && net.state() == NET_ONLINE);
+  if (claudeVia == VIA_TAILSCALE && remote.state != Remote::LINKED) claudeGone();
+  static bool loginShown = false;
+  if (remote.state == Remote::LOGIN && !loginShown) {
+    char a[] = "KU To reach your computer from here, let the knob into your Tailscale network. Open this address:", c[] = "KE 1";
+    char b[MICROLINK_AUTH_URL_MAX + 8];
+    snprintf(b, sizeof b, "KT 0\t%s", remote.login);
+    claude->line(a), claude->line(b), claude->line(c);
+    loginShown = dirty = true;
+  } else if (remote.state != Remote::LOGIN && loginShown) {
+    loginShown = false;
+    claude->clearText();
+  }
+  static char *line = (char *)ps_malloc(1500);
+  static size_t len = 0;
+  char got[256];
+  for (size_t n; (n = remote.read(got, sizeof got)) > 0;)
+    for (size_t i = 0; i < n; i++) {
+      if (got[i] != '\n') {
+        if (len < 1499) line[len++] = got[i];
+        continue;
+      }
+      line[len] = 0;
+      len = 0;
+      if (line[0] != 'K' || claudeVia == VIA_USB) continue;
+      claudeVia = VIA_TAILSCALE;
+      claudeLine(line);
+    }
+}
+
+bool covered() { return ringing || askShown; }
+
+void askAnswer(bool allow) {
+  Asking *a = claude->first();
+  if (!askShown || !a || (allow && (!a->whole || !askEnd))) return;
+  char line[16];
+  snprintf(line, sizeof line, "KY %s %d", a->id, allow);
+  claudeSend(line);
+  char id[9];
+  strlcpy(id, a->id, sizeof id);
+  claude->forget(id);
+  askShown = false;
+  dirty = true;
 }
 
 void memoStart() {
@@ -806,7 +1007,8 @@ void memoPump() {
   static const char *const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   uint8_t raw[384];
   char line[3 + 512 + 2];
-  while (Serial.availableForWrite() > (int)sizeof line) {
+  const uint32_t since = millis();
+  while (usbTakes(since)) {
     const size_t got = memoSending.read(raw, sizeof raw);
     if (!got) {
       memoSending.close();
@@ -1223,8 +1425,8 @@ void parseLine(char *line) {
     tilesOf(frame).forget(), state->onScreen.forget();
     dirty = true;
   } else if (line[0] == '?') {
-    Serial.printf("DRAW record %lu us, draw %lu us, send %lu us, %lu%% changed, %d shapes, touch signals %lu, free %u (least %u) + %u, helper stack %u, network %d, bluetooth %s\n", (unsigned long)recordUs, (unsigned long)drawUs, (unsigned long)sendUs,
-                  (unsigned long)(changedPixels * 100 / (SCREEN * SCREEN)), recorder.count, (unsigned long)touchSignals, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(), work.helper ? (unsigned)uxTaskGetStackHighWaterMark(work.helper) : 0, (int)net.state(), ble.enabled() ? "on" : "off");
+    Serial.printf("DRAW record %lu us, draw %lu us, send %lu us, %lu%% changed, %d shapes, touch signals %lu, free %u (least %u) + %u, helper stack %u, network %d, bluetooth %s, slowest record %lu us at %lu ms\n", (unsigned long)recordUs, (unsigned long)drawUs, (unsigned long)sendUs,
+                  (unsigned long)(changedPixels * 100 / (SCREEN * SCREEN)), recorder.count, (unsigned long)touchSignals, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(), work.helper ? (unsigned)uxTaskGetStackHighWaterMark(work.helper) : 0, (int)net.state(), ble.enabled() ? "on" : "off", (unsigned long)slowUs, (unsigned long)slowAt);
     Serial.printf("FRAME %lu ms, usb %s, sliding %lu us, page %d panel %d\n", (unsigned long)frameMs, usbOnTop ? "top" : "bottom",
                   (unsigned long)slideUs, page, (int)panel);
     Serial.printf("USAGE 5h %d%% %s, 7d %d%% %s, %s\n", usage.fiveHour, usage.fiveReset, usage.sevenDay, usage.sevenReset, usage.live > 0.5f ? "live" : "grey");
@@ -1232,6 +1434,15 @@ void parseLine(char *line) {
     Serial.printf("CLOCK %s, web %d, largest block %u, weather %s from %s, time from %s\n", wall.time, net.lastAnswer(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), wall.temp, net.ownWeather() ? "wifi" : haveData && hostWeather ? "the computer" : "the knob itself", net.ownTime() ? "wifi" : haveData ? "the computer" : "the knob itself");
     Serial.printf("POWER %s, pin %d mV, battery %d%% (%d mV, %lu s ago), usb %d, bluetooth %d, up %lu s\n", power.external ? "cable" : "battery", power.pinMv,
                   power.percent, power.batteryMv, power.batteryMv ? (unsigned long)(millis() - power.batteryAt) / 1000 : 0, usbUp, ble.connected(), (unsigned long)millis() / 1000);
+  } else if (!strncmp(line, "TALK ", 5)) {  // for testing: as if the button of the Claude page was held (1) or let go (0)
+    if (line[5] == '1') page = PAGE_CLAUDE, talkStart(), dirty = true;
+    else memoStop = true;
+    Asking *a = claude->first();
+    Serial.printf("CLAUDE %s, state %d, heard '%s', answer %d bytes in %d lines, asked: %s, over the page: %d, read to the end: %d, note '%s'\n", claude->online ? "there" : "not there", claude->state, claude->heard, (int)strlen(claude->answer), claude->lineCount, a ? a->text : "nothing", askShown, askEnd, claude->note);
+    Serial.printf("REMOTE via %d, state %d, key %s, refused %lu\n", claudeVia, remote.state, remote.known() ? "known" : "none", (unsigned long)remote.refused);
+  } else if (!strcmp(line, "AWAY")) {  // for testing: Claude over Tailscale although USB is plugged in, until a line about it comes over USB
+    awayTest = true;
+    claudeGone();
   } else if (!strcmp(line, "RESTART")) {  // for testing
     ESP.restart();
   } else if (!strncmp(line, "FIND ", 5)) {  // for testing: search for a place as the Location menu does
@@ -1420,7 +1631,9 @@ void readSerial() {
     char c = Serial.read();
     if (c == '\n') {
       line[len] = 0;
-      parseLine(line);
+      if (!strncmp(line, "KK ", 3)) remote.learn(line);  // the key: over the cable only
+      else if (line[0] == 'K') claudeVia = VIA_USB, awayTest = false, claudeLine(line);
+      else parseLine(line);
       len = 0;
     } else if (len < sizeof line - 1) {
       line[len++] = c;
@@ -1437,7 +1650,12 @@ void drawPage(uint16_t *into, int p) {
   if (p == PAGE_HOME && timerView)
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
   else if (p == PAGE_HOME && forecastView) ui.forecast(wall, forecast);
-  else if (p == PAGE_DICE) drawDice(ui);
+  else if (p == PAGE_CLAUDE) {
+    const Claude &c = *claude;
+    if (talking || !c.hasText() || c.state == Claude::PROBLEM)
+      ui.claudeTalk(talking, memoSamples / MEMO_RATE, memoLevel, (const float *)memoBands, talkFailed ? "Microphone did not start" : c.state == Claude::PROBLEM ? c.note : c.state == Claude::THINKING ? "One moment" : "");
+    else ui.claudeText(c.lines, c.lineCount, readScroll, c.state == Claude::THINKING || c.state == Claude::WORKING, c.note, millis());
+  } else if (p == PAGE_DICE) drawDice(ui);
   else if (p == PAGE_CAMERA && cameraReview && photoHave) ui.photo(photoPixels, true);
   else if (p == PAGE_CAMERA) {
     Ui::CameraView v = cam;
@@ -1570,9 +1788,14 @@ void drawPanel(uint16_t *into, Panel which) {
 
 void draw() {
   if (!frame) return;
-  if (ringing || showNote) {
+  if (ringing || showNote || askShown) {
     Drawing drawing(frame);
     if (ringing) drawing.ui.ringing(ringLabel);
+    else if (Asking *a = askShown ? claude->first() : nullptr) {
+      int waiting = 0;
+      for (const Asking &b : claude->asked) waiting += b.ready();
+      drawing.ui.ask(a->session, a->why, a->lines, a->lineCount, askScroll, a->whole, askEnd, waiting);
+    }
     else drawing.ui.notePopup(notes[0]);
   } else if (panel) {
     drawPanel(frame, panel);
@@ -1657,7 +1880,7 @@ void slideRelease(int step) {
 }
 
 void slideTo(int step) {
-  if (ringing || sliding) return;
+  if (covered() || sliding) return;
   if (!panelStepAllowed(step)) return;
   slideBegin();
   slideRelease(step);
@@ -1851,7 +2074,7 @@ bool readTouch(bool &down, int &x, int &y, float &vx, float &vy) {  // vx, vy: p
 
 // The ring on a top level screen with no computer connected turns the pages: the next one (or the one before) slides in from the side.
 bool ringTurnsPages() {
-  if (linkUp || panel || sliding || ringing) return false;
+  if (linkUp || panel || sliding || covered()) return false;
   if (page == PAGE_HOME) return !timerView && !forecastView;
   if (page == PAGE_DICE) return true;
   if (page == PAGE_MEMO) return memoView == MV_RECORD && !memoBusy;
@@ -1932,10 +2155,12 @@ void panelTap(int x, int y) {
 }
 
 // The list on the screen, if there is one: what a finger moves.
-struct ShownList { int *selected = nullptr; float *scroll = nullptr; Glide *glide = nullptr; int first = 0, last = 0; };
+struct ShownList { int *selected = nullptr; float *scroll = nullptr; Glide *glide = nullptr; int first = 0, last = 0, step = Ui::SETTING_STEP; bool ticks = true; };
 ShownList shownList() {
   ShownList l;
-  if (page == PAGE_MEMO && memoView == MV_LIST) l = {&memoSelected, &memoScroll, &memoGlide, 0, memoListCount - 1};
+  if (askShown) l = {&askTop, &askScroll, &askGlide, 0, claude->first() ? Ui::scrollRange(claude->first()->lineCount, Ui::ASK_LINES) : 0, Ui::ASK_STEP, false};
+  else if (page == PAGE_CLAUDE) l = {&readTop, &readScroll, &readGlide, 0, Ui::scrollRange(claude->lineCount, Ui::READ_LINES), Ui::READ_STEP, false};
+  else if (page == PAGE_MEMO && memoView == MV_LIST) l = {&memoSelected, &memoScroll, &memoGlide, 0, memoListCount - 1};
   else if (page == PAGE_SETTINGS && listFlow()) l = {&listSelected, &listScroll, &listGlide, Ui::LIST_BACK, flowCount() - 1};
   else if (page == PAGE_SETTINGS && flow == FLOW_NONE) l = {&settingsSelected, &settingsScroll, &settingsGlide, 0, Ui::SETTING_COUNT - 1};
   l.last = max(l.last, l.first);
@@ -1975,14 +2200,14 @@ void pollTouch() {
     moved = false;
     drag = NO_DRAG;
     if (sliding) slideFinish();
-    if (const ShownList l = shownList(); l.glide && l.glide->flying && !panel && !ringing) {  // a touch stops a list that is flying, and does no more
+    if (const ShownList l = shownList(); l.glide && l.glide->flying && (!panel || askShown) && !ringing) {  // a touch stops a list that is flying, and does no more
       *l.selected = constrain((int)lroundf(*l.scroll), l.first, l.last);
       l.glide->flying = false, l.glide->speed = 0, l.glide->end = 0;
       moved = true;
       dirty = true;
     }
     fallbackStep = 0;
-    if (!panel && !ringing) {
+    if (!panel && !covered()) {
       if (y <= EDGE_TOP) fallbackStep = -1;
       else if (y >= EDGE_BOTTOM) fallbackStep = 1;
     }
@@ -1991,22 +2216,31 @@ void pollTouch() {
     if (page == PAGE_MEDIA && scrubView && !panel && mediaCanSeek && title[0] && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::scrubTouch(x, y, mediaLength) >= 0) drag = DRAG_RING;  // a finger on the ring moves the position
   }
   if (down && wasDown && drag == NO_DRAG && millis() < settleUntil) startX = x, startY = y;
-  if (down && !wasDown && page == PAGE_CAMERA && !cameraReview && !panel && !ringing && !edgeTouch) {  // a wedge lights as the finger lands
+  if (down && !wasDown && page == PAGE_CAMERA && !cameraReview && !panel && !covered() && !edgeTouch) {  // a wedge lights as the finger lands
     const int w = Ui::cameraShutterHit(x, y) ? 4 : Ui::cameraTimerHit(x, y) ? 0 : -1;
     if (w >= 0) cameraPressed = w, dirty = true;
   }
-  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SCROLL && !pcKeys && !panel && !ringing && y > EDGE_TOP && y < EDGE_BOTTOM && hypotf(x - 180, y - 180) < PAD_RADIUS) {
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SCROLL && !pcKeys && !panel && !covered() && y > EDGE_TOP && y < EDGE_BOTTOM && hypotf(x - 180, y - 180) < PAD_RADIUS) {
     drag = DRAG_PAD;  // a finger on the touchpad: the swipes for the panel and menu start outside it
     padX = x;
     padY = y;
   }
-  if (down && !wasDown && drag == NO_DRAG && page == PAGE_MEMO && memoView == MV_RECORD && !panel && !ringing && !memoBusy && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::memoHit(x, y)) {
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_CLAUDE && !panel && !covered() && !memoBusy && !talking && !moved && claude->online &&
+      claude->state != Claude::THINKING && claude->state != Claude::WORKING && Ui::talkHit(x, y, claude->hasText() && claude->state != Claude::PROBLEM)) {
+    drag = DRAG_MEMO;  // the same for a question: it listens until the finger lifts
+    edgeTouch = false;
+    fallbackStep = 0;
+    talkStart();
+    haptic(EFFECT_CLICK);
+    dirty = true;
+  }
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_MEMO && memoView == MV_RECORD && !panel && !covered() && !memoBusy && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::memoHit(x, y)) {
     drag = DRAG_MEMO;  // a finger on the button: it records until it lifts
     memoStart();
     haptic(EFFECT_CLICK);
     dirty = true;
   }
-  if (down && !wasDown && drag == NO_DRAG && ((page == PAGE_SETTINGS && typingFlow()) || (page == PAGE_SCROLL && pcKeys)) && !panel && !ringing &&
+  if (down && !wasDown && drag == NO_DRAG && ((page == PAGE_SETTINGS && typingFlow()) || (page == PAGE_SCROLL && pcKeys)) && !panel && !covered() &&
       Ui::keyHit(x, y) >= 0) {
     drag = DRAG_KEYS;  // a finger on the keys: the wedge under it is picked when it lifts
     if (keyGroup < 0) keyGroup = Ui::keyHit(x, y);  // the group under the finger opens at once
@@ -2049,17 +2283,17 @@ void pollTouch() {
     if (const ShownList l = shownList(); l.glide && l.glide->held && y != listLastY) {
       listLastY = y;
       listMovedAt = millis();
-      *l.scroll = Glide::pulled(listBase - (y - listFromY) / (float)Ui::SETTING_STEP, l.first, l.last);
+      *l.scroll = Glide::pulled(listBase - (y - listFromY) / (float)l.step, l.first, l.last);
       const int to = constrain((int)lroundf(*l.scroll), l.first, l.last);
-      if (to != *l.selected) *l.selected = to, haptic(EFFECT_TICK);
+      if (to != *l.selected) *l.selected = to, l.ticks ? haptic(EFFECT_TICK) : (void)0;
       dirty = true;
     }
     moved = true;
     lastActivity = millis();
   } else if (down) {
-    if (drag == NO_DRAG && !ringing && !panel && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE && abs(y - startY) > abs(x - startX) &&
+    if (drag == NO_DRAG && !ringing && (askShown || !panel) && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE && abs(y - startY) > abs(x - startX) &&
         startY > EDGE_TOP && startY < EDGE_BOTTOM &&
-        ((page == PAGE_SETTINGS && (flow == FLOW_NONE || listFlow())) || (page == PAGE_MEMO && memoView == MV_LIST))) {
+        shownList().glide) {
       drag = DRAG_LIST;  // from the middle of a list, up and down moves along it; the panels come from the edges
       if (const ShownList l = shownList(); l.glide) listBase = *l.scroll, l.glide->held = true;
       listFromY = listLastY = y;
@@ -2067,7 +2301,7 @@ void pollTouch() {
       memoRevealed = false;  // scrolling puts a revealed delete button away
       moved = true;
     }
-    if (drag == NO_DRAG && !ringing && (edgeTouch ? (abs(y - startY) >= 8 || abs(x - startX) >= 36)  // along the edge a finger first slides sideways a little: wait for a real direction
+    if (drag == NO_DRAG && !covered() && (edgeTouch ? (abs(y - startY) >= 8 || abs(x - startX) >= 36)  // along the edge a finger first slides sideways a little: wait for a real direction
                                                                                               : max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE)) {
       dragY = edgeTouch ? startY : y;  // the panel follows from where the finger first touched
       // From an edge, a swipe that goes the right way and is at least half as much up or down as sideways counts: a finger often
@@ -2140,8 +2374,8 @@ void pollTouch() {
       dirty = true;
     } else if (drag == DRAG_LIST) {  // let go: it flies on if that was a flick, and stops on an entry
       if (const ShownList l = shownList(); l.glide && l.glide->held)
-        *l.selected = l.glide->release(*l.scroll, millis() - listMovedAt > 80 ? 0 : -vy / Ui::SETTING_STEP, l.first, l.last, millis());
-      listGlide.held = settingsGlide.held = memoGlide.held = false;
+        *l.selected = l.glide->release(*l.scroll, millis() - listMovedAt > 80 ? 0 : -vy / l.step, l.first, l.last, millis());
+      listGlide.held = settingsGlide.held = memoGlide.held = readGlide.held = askGlide.held = false;
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_MEMO) {
@@ -2163,9 +2397,14 @@ void pollTouch() {
       dirty = true;
     } else if (ringing) {
       stopRinging();
+    } else if (askShown) {
+      const int button = !moved && drag == NO_DRAG && startMs > askSince + 600 ? Ui::askHit(startX, startY) : -1;
+      if (button >= 0) haptic(EFFECT_CLICK), askAnswer(button == 1);
+      lastActivity = millis();
     } else if (panel && !showNote && drag == NO_DRAG && !moved) {
       panelTap(startX, startY);
-    } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE) || (page == PAGE_MEMO && memoView != MV_RECORD) || (page == PAGE_SCROLL && pcKeys))) {
+    } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE) || (page == PAGE_MEMO && memoView != MV_RECORD) || (page == PAGE_CLAUDE && claude->hasText()) || (page == PAGE_SCROLL && pcKeys))) {
+      if (page == PAGE_CLAUDE) claude->clearText(), claudeSend("KN");  // away with it: the next question starts a new conversation
       if (page == PAGE_SCROLL) pcKeys = false, typed[0] = 0;
       if (page == PAGE_MEMO) {
         if (memoView == MV_PLAY) playStop = true;
@@ -2507,7 +2746,7 @@ void pollTouch() {
       }
     }
   }
-  if (fallbackStep && (drag == DRAG_PANEL || panel || ringing)) fallbackStep = 0;
+  if (fallbackStep && (drag == DRAG_PANEL || panel || covered())) fallbackStep = 0;
   else if (fallbackStep && !down && millis() > fallbackUntil) fallbackStep = 0;
   else if (fallbackStep && touchNow.swipe && (drag == NO_DRAG || drag == DRAG_NOTHING) && !sliding && panelStepAllowed(fallbackStep) &&
            (fallbackStep < 0 ? y > startY - 10 : y < startY + 10)) {  // not heading for the edge it started at
@@ -2563,6 +2802,9 @@ void setup() {
   bluetoothFirst = settings.getBool("btFirst", false);
 
   net.begin(settings);
+  remote.begin(settings);
+  claude = new (ps_malloc(sizeof(Claude))) Claude;
+  talkStore = (uint8_t *)ps_malloc(TALK_ROOM);
   photoBuf = (uint8_t *)ps_malloc(PHOTO_MAX);
   photoPixels = (uint16_t *)ps_malloc(SCREEN * SCREEN * 2);
   cam.timer = settings.getInt("camTimer", 0);
@@ -2654,6 +2896,11 @@ void loop() {
     if (ringing) {
       stopRinging();
       steps = 0;
+    } else if (askShown) {
+      askTop = askGlide.turn(askTop, steps, shownList().last + 1);
+      steps = 0;
+      lastActivity = millis();
+      dirty = true;
     } else if (panel) {
       if (panel == PANEL_QUICK) {
         if (adjusting) {
@@ -2704,6 +2951,12 @@ void loop() {
       steps = 0;
     } else if (page == PAGE_SETTINGS) {
       settingsSelected = settingsGlide.turn(settingsSelected, steps, Ui::SETTING_COUNT);  // the knob goes through the list
+      steps = 0;
+      showVolume = showNote = false;
+      lastActivity = millis();
+      dirty = true;
+    } else if (page == PAGE_CLAUDE) {  // the ring reads on
+      if (claude->hasText()) readTop = readGlide.turn(readTop, steps, shownList().last + 1);
       steps = 0;
       showVolume = showNote = false;
       lastActivity = millis();
@@ -2802,7 +3055,7 @@ void loop() {
     listScroll = 0;
     dirty = true;
   }
-  if (panel && !sliding && !ringing && millis() - lastActivity > PANEL_CLOSE_MS) slideTo(panel == PANEL_QUICK ? 1 : -1);
+  if (panel && !sliding && !covered() && millis() - lastActivity > PANEL_CLOSE_MS) slideTo(panel == PANEL_QUICK ? 1 : -1);
 
   static uint32_t lastTouch = 0;
   if (millis() - lastTouch >= (page == PAGE_SCROLL && !panel && !sliding ? 15 : 5)) {  // the touchpad's moves are not to pile up over Bluetooth
@@ -2858,6 +3111,7 @@ void loop() {
   }
   if (haveData && millis() - lastData > DATA_STALE_MS) {
     haveData = false;
+    if (claudeVia == VIA_USB) claudeGone();
     volume = -1;
     dirty = true;
   }
@@ -2882,10 +3136,19 @@ void loop() {
   diceStep();
   if (listGlide.step(listScroll, listSelected, 24, millis()) && page == PAGE_SETTINGS && listFlow() && !panel) dirty = true;
   if (settingsGlide.step(settingsScroll, settingsSelected, 24, millis()) && page == PAGE_SETTINGS && !panel) dirty = true;
+  if (readGlide.step(readScroll, readTop, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
+  if (askGlide.step(askScroll, askTop, 24, millis()) && askShown) dirty = true;
+  if (page == PAGE_CLAUDE && !panel && !covered()) {  // it moves while it listens and thinks
+    static uint32_t movedAt = 0;
+    if ((talking || claude->state == Claude::THINKING || claude->state == Claude::WORKING) && millis() - movedAt >= 40) movedAt = millis(), dirty = true, lastActivity = millis();
+  }
+  remoteTick();
+  askTick();
+  talkPump();
   static int flownPast = 0;  // a tick for every entry that flies by, as when the ring is turned
   if (const ShownList l = shownList(); l.glide) {
     const int at = constrain((int)lroundf(*l.scroll), l.first, l.last);
-    if (at != flownPast && l.glide->flying && !panel) haptic(EFFECT_TICK), lastActivity = millis();
+    if (at != flownPast && l.glide->flying && !panel && l.ticks) haptic(EFFECT_TICK), lastActivity = millis();
     flownPast = at;
   }
   static Flow flowWas = FLOW_NONE;
@@ -2896,7 +3159,7 @@ void loop() {
   if (listLift != 0 && liftGlide.step(listLift, 0, 20, millis())) dirty = true;
   if (!showVolume || volumeRing < 0 || volume < 0) volumeRing = volume, volumeGlide = Glide();
   else if (volumeGlide.step(volumeRing, volume, 30, millis())) dirty = true;
-  const bool clockShown = page == PAGE_HOME && !forecastView && !timerView && !panel && !sliding && !showVolume && !showNote && !ringing;
+  const bool clockShown = page == PAGE_HOME && !forecastView && !timerView && !panel && !sliding && !showVolume && !showNote && !covered();
   static char timeWas[8] = "";
   if (strcmp(timeWas, wall.time)) {
     if (clockShown && timeWas[0] && wall.time[0]) strlcpy(rollFrom, timeWas, sizeof rollFrom), rollAt = millis() | 1;
@@ -2944,7 +3207,7 @@ void loop() {
   static uint32_t lastStep = 0;
   uint32_t now = millis();
   const float dt = min(now - lastStep, (uint32_t)50) / 1000.0f;
-  if (sliding && ringing) {
+  if (sliding && covered()) {
     sliding = false;
     dirty = true;
   } else if (sliding) {
@@ -2975,7 +3238,7 @@ void loop() {
     clockUnderMs = millis();
     strlcpy(clockUnderTime, wall.time, sizeof clockUnderTime);
   }
-  else if (!sliding && !dirty && !fingerDown && !edgeTouch && !showVolume && !showNote && !ringing) {
+  else if (!sliding && !dirty && !fingerDown && !edgeTouch && !showVolume && !showNote && !covered()) {
     // Idle: keep the notification panel and the app menu drawn, so a swipe can follow the finger straight away.
     for (int side = 0; side < 2; side++) {
       if (sideWant(side) && !sideIsReady(side) && sideFrame[side]) {

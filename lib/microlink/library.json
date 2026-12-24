@@ -1,0 +1,1 @@
+{"name":"microlink","version":"2.3.0","build":{"srcDir":".","includeDir":"include","srcFilter":["+<src/*.c>","+<wg/*.c>","+<wg/crypto/refc/*.c>"],"flags":["-Iinclude","-Isrc","-Iwg","-Iwg/crypto/refc","-DWIREGUARD_CRYPTO_REFC=1","-Wno-stringop-overread"]}}

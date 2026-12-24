@@ -43,7 +43,7 @@ struct MenuRow {
   const char *name, *value;
   int icon, kind;
 };
-enum Page { PAGE_HOME, PAGE_STATS, PAGE_SCROLL, PAGE_MEDIA, PAGE_DICE, PAGE_MEMO, PAGE_CAMERA, PAGE_SETTINGS, PAGE_COUNT };
+enum Page { PAGE_HOME, PAGE_STATS, PAGE_SCROLL, PAGE_MEDIA, PAGE_DICE, PAGE_MEMO, PAGE_CAMERA, PAGE_CLAUDE, PAGE_SETTINGS, PAGE_COUNT };
 
 struct Stats {
   int cpu = 0, cpuTemp = 0, ram = 0, ramTenthsGb = 0, gpu = 0, gpuTemp = 0;
@@ -1130,6 +1130,112 @@ class Ui {
     iconCentred(codes[which], x, y, color, 0.8f * s);
   }
 
+  // Text to read, longer than the screen: wrapped once into lines, then scrolled by lines (scroll: the line at the top).
+  struct Line { const char *start; uint16_t bytes; uint8_t tone; bool fresh; };  // fresh: it does not go on from the line before
+  static constexpr int READ_WIDTH = 262, READ_TOP = 66, READ_STEP = 27, READ_LINES = 7;
+  static constexpr int ASK_WIDTH = 276, ASK_TOP = 105, ASK_STEP = 21, ASK_LINES = 6;
+  // At spaces where it can, inside a word that is too long; \x1e is a new line. Returns how many lines.
+  static int wrap(const Font &f, const char *s, int most, Line *out, int room, uint8_t tone) {
+    int n = 0;
+    bool fresh = true;
+    while (*s && n < room) {
+      const char *start = s, *space = nullptr, *p = s;
+      int w = 0;
+      while (*p && *p != 0x1e) {
+        const char *at = p;
+        const Glyph *g = find(f, next(p));
+        w += g ? g->advance : 0;
+        if (w > most && at > start) {
+          p = at;
+          break;
+        }
+        if (*at == ' ') space = at;
+      }
+      const char *end = p;
+      if (*p && *p != 0x1e && *p != ' ' && space && space > start) end = space;
+      out[n++] = {start, (uint16_t)(end - start), tone, fresh};
+      s = end;
+      fresh = *s == 0x1e;
+      if (*s == 0x1e || *s == ' ') s++;
+    }
+    return n;
+  }
+  static int scrollRange(int count, int shown) { return count > shown ? count - shown : 0; }
+  void readText(const Font &f, const Line *lines, int count, float scroll, int top_, int step, int shown, int x, bool dots = false) {
+    for (int i = (int)scroll - 1; i < count && i < scroll + shown + 1; i++) {
+      if (i < 0 || !lines[i].bytes) continue;
+      const float row = i - scroll, out = fmaxf(-row, row - (shown - 1));  // past the first or last place it fades away
+      if (out >= 0.8f) continue;
+      if (dots && lines[i].fresh) disc(x - 7, top_ + lroundf((row + 0.75f) * step) - 5, 2, mix(0, LAVENDER, (int)(255 * (1 - fmaxf(0, out) / 0.8f))));
+      char line[260];
+      snprintf(line, sizeof line, "%.*s", (int)lines[i].bytes, lines[i].start);
+      const uint16_t color = lines[i].tone ? LAVENDER : WHITE;
+      text(f, x, top_ + lroundf((row + 0.75f) * step), line, out > 0 ? mix(0, color, (int)(255 * (1 - out / 0.8f))) : color);
+    }
+    if (count > shown) {  // how far, along the right edge
+      const float span = 50.0f, size = fmaxf(8, span * shown / count), at = 90 - span / 2 + (span - size) * fmaxf(0, fminf(1, scroll / (count - shown)));
+      arc(180, 180, 174, 2, 90 - span / 2, span, TRACK);
+      arc(180, 180, 174, 2, at, size, GREY);
+    }
+  }
+
+  // Claude: a big button to hold and talk; then what it heard and its answer, with the button small at the bottom.
+  static constexpr int TALK_Y = 308, TALK_R = 34;
+  static bool talkHit(int x, int y, bool text) { return text ? hypotf(x - 180, y - TALK_Y) < TALK_R + 14 : memoHit(x, y); }
+  void claudeTalk(bool recording, int seconds, float level, const float *bands, const char *problem) {
+    clear();
+    centered(kSmall, 54, recording ? "Listening" : "Claude", recording ? rgb(255, 107, 107) : GREY);
+    microphone(recording ? 1 : 0, level, bands);
+    char t[16];
+    snprintf(t, sizeof t, "%d:%02d", seconds / 60, seconds % 60);
+    if (recording) centered(kMedium, 294, t, WHITE);
+    else fitted(problem && problem[0] ? kTiny : kSmall, 292, problem && problem[0] ? problem : "Hold to talk", 250, GREY);
+  }
+  // busy: it is thinking, and note says about what; at: milliseconds, for the dots.
+  void claudeText(const Line *lines, int count, float scroll, bool busy, const char *note, uint32_t at) {
+    clear();
+    centered(kTiny, 40, "Claude", GREY);
+    readText(kSmall, lines, count, scroll, READ_TOP, READ_STEP, READ_LINES, (SCREEN - READ_WIDTH) / 2);
+    if (busy) {
+      for (int i = 0; i < 3; i++) {
+        const float up = fmaxf(0, sinf((at % 1200) / 1200.0f * 6.28319f - i * 0.9f));
+        disc(162 + i * 18, 300 - 6 * up, 5, mix(TRACK, CORAL, (int)(120 + 135 * up)));
+      }
+      fitted(kTiny, 330, note, 170, GREY);
+    } else {
+      disc(180, TALK_Y, TALK_R, CORAL);
+      iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
+    }
+  }
+
+  // A session asks permission: who, for what in its own words, and exactly what it would do. end: all of it has been on the screen.
+  static int askHit(int x, int y) { return y < 246 || y > 306 || x < 40 || x > 320 ? -1 : x < 180 ? 0 : 1; }  // 0 deny, 1 allow
+  void ask(const char *session, const char *why, const Line *lines, int count, float scroll, bool whole, bool end, int waiting) {
+    clear();
+    char t[64];
+    fitted(kTiny, 34, session, 150, LAVENDER);
+    Line two[2];
+    const int n = wrap(kSmall, why, 270, two, 2, 0);
+    for (int i = 0; i < n; i++) {
+      char line[260];
+      const bool more = i == 1 && two[1].start[two[1].bytes];
+      snprintf(line, sizeof line, "%.*s%s", (int)two[i].bytes, two[i].start, more ? "\u2026" : "");
+      fitted(kSmall, n == 1 ? 74 : 62 + i * 24, line, 276, WHITE);
+    }
+    box(26, 98, 308, 142, 16, CARD);
+    readText(kTiny, lines, count, scroll, ASK_TOP, ASK_STEP, ASK_LINES, 46, true);  // a dot where a new line of it starts, unlike one that only goes on
+    const bool can = whole && end;
+    box(48, 252, 126, 48, 24, rgb(255, 107, 107));
+    box(186, 252, 126, 48, 24, can ? MINT : CARD);
+    centeredAt(kSmall, 111, 283, "Deny", INK);
+    centeredAt(kSmall, 249, 283, "Allow", can ? INK : rgb(110, 110, 120));
+    if (!whole) snprintf(t, sizeof t, "Too long: allow at the PC");
+    else if (!end) snprintf(t, sizeof t, "Turn to read it all");
+    else if (waiting > 1) snprintf(t, sizeof t, "%d more", waiting - 1);
+    else t[0] = 0;
+    centered(kTiny, 326, t, GREY);
+  }
+
   // Which entry of a scrolling list of pills (the networks) a touch is on, or -1.
   static int listHit(int y, int selected, int count) {
     const int i = selected + (int)lroundf((y - 180) / (float)SETTING_STEP);
@@ -1142,10 +1248,9 @@ class Ui {
   static constexpr int MEMO_RADIUS = 76, MEMO_CY = 168, MEMO_BANDS = 24;
   static bool memoFooterHit(int x, int y) { return y > 296; }  // the "12 memos" at the bottom: it opens the list
   static bool memoHit(int x, int y) { return hypotf(x - 180, y - MEMO_CY) < MEMO_RADIUS + 36; }
-  void memo(int state, int seconds, float level, int count, int freeMinutes, const char *note, int headphones = 0, const float *bands = nullptr) {
-    clear();
+  // The big round button of the voice pages. state: 0 ready, 1 recording, 2 done, 3 a problem.
+  void microphone(int state, float level, const float *bands) {
     const uint16_t red = rgb(255, 107, 107), color = state == 1 ? red : state == 2 ? MINT : state == 3 ? CARD : CORAL;
-    centered(kSmall, 54, state == 1 ? "Recording" : state == 2 ? "Saved" : state == 3 ? "Can't record" : "Voice memo", state == 1 ? red : state == 2 ? MINT : state == 3 ? red : GREY);
     if (state == 1 && bands && memoLook == 0) {  // what it hears: the low sounds at the bottom, the high at the top, the same on both sides
       for (int side = -1; side <= 1; side += 2) {
         for (int j = 0; j < MEMO_BANDS; j++) {
@@ -1165,6 +1270,12 @@ class Ui {
       disc(180, MEMO_CY, 16 + (MEMO_RADIUS - 18) * fminf(1.0f, loud * 1.1f), mix(red, WHITE, 70));
     }
     iconCentred(state == 2 ? 0xf00c : state == 3 ? 0xf071 : 0xf130, 180, MEMO_CY, state == 3 ? red : INK, 1.7f);
+  }
+  void memo(int state, int seconds, float level, int count, int freeMinutes, const char *note, int headphones = 0, const float *bands = nullptr) {
+    clear();
+    const uint16_t red = rgb(255, 107, 107);
+    centered(kSmall, 54, state == 1 ? "Recording" : state == 2 ? "Saved" : state == 3 ? "Can't record" : "Voice memo", state == 1 ? red : state == 2 ? MINT : state == 3 ? red : GREY);
+    microphone(state, level, bands);
     char t[16];
     if (state == 3) {
       centered(kTiny, 292, note, GREY);
@@ -1701,8 +1812,8 @@ class Ui {
   // The pages that are shown as slices like the dice, the one the knob is on lit and its name in the middle. pages lists the ones shown
   // (the rest are hidden for now, such as the PC ones with no computer connected); selected is a page, not a slice.
   void radial(int selected, const int *pages = nullptr, int n = PAGE_COUNT) {
-    static const char *const names[PAGE_COUNT] = {"Home", "PC stats", "Scroll", "Now playing", "Dice", "Voice memo", "Camera", "Settings"};
-    static const int all[PAGE_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};
+    static const char *const names[PAGE_COUNT] = {"Home", "PC stats", "Scroll", "Now playing", "Dice", "Voice memo", "Camera", "Claude", "Settings"};
+    static const int all[PAGE_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
     if (!pages) pages = all;
     clear();
     uint16_t fills[PAGE_COUNT];
@@ -1730,7 +1841,7 @@ class Ui {
   }
 
   static uint16_t pageColor(int page) {
-    static const uint16_t fills[PAGE_COUNT] = {LAVENDER, MINT, SKY_BLUE, rgb(255, 170, 200), MINT, rgb(255, 140, 140), rgb(255, 224, 130), rgb(255, 196, 140)};
+    static const uint16_t fills[PAGE_COUNT] = {LAVENDER, MINT, SKY_BLUE, rgb(255, 170, 200), MINT, rgb(255, 140, 140), rgb(255, 224, 130), CORAL, rgb(255, 196, 140)};
     return fills[page];
   }
 
@@ -1764,6 +1875,12 @@ class Ui {
         }
         disc(x, y, 12.5f, INK);
         disc(x, y, 7.5f, fill);
+        break;
+      case PAGE_CLAUDE:  // rays
+        for (int i = 0; i < 6; i++) {
+          const float a = i * 0.5236f, c = 15 * cosf(a), d = 15 * sinf(a);
+          stroke(x - c, y - d, x + c, y + d, 1.9f, INK);
+        }
         break;
       case PAGE_CAMERA:  // a camera: a body with a lens
         box(x - 16, y - 10, 32, 24, 6, INK);

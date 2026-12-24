@@ -13,9 +13,11 @@ RULE=/etc/udev/rules.d/70-desk-knob.rules
 [ "$(id -u)" != 0 ] || { echo "Run this as yourself, not with sudo. It asks for your password when needed."; exit 1; }
 
 if [ "${1:-}" = --uninstall ]; then
-  systemctl --user disable --now knob-stats 2>/dev/null || true
-  rm -f "$UNIT" "$DESKTOP"
-  rm -rf "$APP"
+  systemctl --user disable --now knob-stats knob-claude 2>/dev/null || true
+  rm -f "$UNIT" "$(dirname "$UNIT")/knob-claude.service" "$DESKTOP"
+  [ ! -f "$APP/knob_claude.py" ] || python3 "$APP/knob_claude.py" disconnect  # or Claude Code would look for a program that is gone
+  [ ! -d "$APP" ] || find "$APP" -mindepth 1 -maxdepth 1 ! -name whisper -exec rm -rf {} +
+  rmdir "$APP" 2>/dev/null || [ ! -d "$APP/whisper" ] || echo "Kept the speech recognition in $APP/whisper; delete it if you don't need it."
   systemctl --user daemon-reload
   echo "Removed. To also remove the USB permission: sudo rm $RULE"
   exit 0
@@ -46,9 +48,15 @@ if ! cmp -s host/70-desk-knob.rules "$RULE"; then
 fi
 
 mkdir -p "$APP" "$(dirname "$UNIT")" "$(dirname "$DESKTOP")"
-install -m 644 host/knob_stats.py host/knob_config.py host/knob_settings.py host/knob_update.py host/knob_version.py "$APP/"
+install -m 644 host/knob_stats.py host/knob_claude.py host/knob_config.py host/knob_settings.py host/knob_update.py host/knob_version.py "$APP/"
 rm -f "$UNIT"  # it may be a link into a checkout
 install -m 644 host/knob-stats.service "$UNIT"
+if [ -x "$APP/whisper/src/build/bin/whisper-cli" ]; then  # Claude on the knob: see docs/claude.md
+  install -m 644 host/knob-claude.service "$(dirname "$UNIT")/"
+  systemctl --user daemon-reload
+  systemctl --user enable knob-claude 2>/dev/null
+  systemctl --user restart knob-claude
+fi
 cat > "$DESKTOP" <<END
 [Desktop Entry]
 Type=Application

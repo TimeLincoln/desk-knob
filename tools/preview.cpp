@@ -3,6 +3,7 @@
 // Draws every screen the way the knob does, on the PC, with made-up data: a strip of 360 x 360 pictures as a PPM on stdout.
 // Run from the top folder (it reads art/sd/weather). tools/make_docs.py builds it and picks the screens for docs/pages.png.
 #include "../src/ui.h"
+#include "../src/claude.h"
 #include "../src/power.h"
 static std::vector<std::string> names;
 static std::vector<uint16_t> artA, artB;
@@ -59,7 +60,7 @@ int main(int argc, char **) {
   const Shot shots[] = {
     {"Clock", 0}, {"sym1", 200}, {"sym2", 201}, {"sym3", 202}, {"bat1", 203}, {"bat2", 204}, {"bat3", 205}, {"bat4", 206}, {"Memo ready", 90}, {"Clock, no usage", 103}, {"n1", 104}, {"n2", 105}, {"n3", 106}, {"v0", 100}, {"v1", 101}, {"v2", 102}, {"s0", 98}, {"s1", 99}, {"l0", 95}, {"p0", 96}, {"p1", 97}, {"m1", 91}, {"m2", 92}, {"m3", 93}, {"m4", 94}, {"Live", 84}, {"LiveScrub", 85}, {"Long", 82}, {"LongScrub", 83}, {"Cold", 80}, {"Hot", 81}, {"Clock, timer running", 1}, {"Clock, limit nearly used", 2}, {"Menu (swipe up)", 3}, {"Menu, other slice", 4},
     {"Swipe down", 5}, {"Brightness", 6}, {"Forecast", 7}, {"Timer", 8}, {"Now playing", 9}, {"Nothing playing", 10},
-    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}};
+    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}};
   // (200 up: the clock's link symbols and the battery setting)
   const int N = sizeof shots / sizeof *shots;
   std::vector<uint8_t> out((size_t)SCREEN * N * SCREEN * 3);
@@ -73,6 +74,28 @@ int main(int argc, char **) {
       case 203: ui.settings(8, "Home", "Automatic", true, false, true, true, "USB", true, false, "Off", "Last seen 72%", 72, true); break;
       case 226: ui.settings(8.25f, "Home", "Automatic", true, false, true, true, "USB", true, false, "Off", "72%", 72, false); break;
       case 223: case 224: case 225: case 227: { MenuRow rows[3] = {{"Wi-Fi", "On", MI_WIFI, MK_SWITCH_ON}, {"Connected", "Home", MI_WIFI, MK_FORGET}, {"Join a network", "", MI_PLUS, MK_PLAIN}}; ui.menu(shots[n].kind == 223 ? -1 : shots[n].kind == 225 ? -1.25f : shots[n].kind == 227 ? 2.25f : -0.4f, "Wi-Fi", rows, 3); break; }
+      case 230: ui.claudeTalk(false, 0, 0, nullptr, ""); break;
+      case 231: { float b[Ui::MEMO_BANDS]; for (float &v : b) v = 0.5f; ui.claudeTalk(true, 4, 0.5f, b, ""); break; }
+      case 232: case 233: {
+        static Claude k;
+        char u[] = "KU What is the Street Fighter session doing?", t0[] = "KT 0\tIt is adding Akuma to the EX3 port and is busy right now. It rebuilt the model twice and is comparing the arms with the original.",
+             t1[] = "KT 1\t\x1e\x1eThe Bangai-O session waits for permission to run a build.", e[] = "KE 2";
+        k.line(u);
+        if (shots[n].kind == 233) k.line(t0), k.line(t1), k.line(e);
+        ui.claudeText(k.lines, k.lineCount, shots[n].kind == 233 ? 1.4f : 0, shots[n].kind == 232, "Reading a session", 300);
+        break;
+      }
+      case 234: case 235: {
+        static Claude k;
+        const bool big = shots[n].kind == 235;
+        char p[] = "KP 0123abcd\tBangaio charge and blast\tBash\t1\t1", w[] = "KW 0123abcd\tRemove the old build folder and compile everything again",
+             w2[] = "KW 0123abcd\tRun the tests", q[] = "KQ 0123abcd\t0\trm -rf build && cmake -B build -G Ninja\x1e" "cmake --build build -j 12 2>&1 | tail -20\x1e./build/tests/run --all --verbose --output=/home/user/Projects/some/long/path/without/any/spaces/results.json\x1e" "echo finished && ls -la build/tests",
+             q2[] = "KQ 0123abcd\t0\tmake test";
+        k.line(p), k.line(big ? w : w2), k.line(big ? q : q2);
+        Asking *a = k.first();
+        ui.ask(a->session, a->why, a->lines, a->lineCount, 0, a->whole, !big, 1);
+        break;
+      }
       case 220: { MenuRow rows[2] = {{"Automatic", "From your Wi-Fi", MI_NONE, MK_PLAIN}, {"City or ZIP code", "Search", MI_NONE, MK_PLAIN}}; ui.menu(0, "Location", rows, 2); break; }
       case 221: ui.back = ui.noEye = true; ui.keyboard("City or ZIP", "San Fr", false, -1, 0, -1, "Find"); break;
       case 222: ui.message("Searching"); ui.backButton("Places"); break;

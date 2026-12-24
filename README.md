@@ -54,6 +54,12 @@ Without them the weather shows no pictures. The knob has a headphone output (a P
 has no way to tell when headphones are plugged in, so the ring changes headphone volume only while a memo is playing. Listing,
 playing, saving and deleting memos is in the PC settings app too (**Voice memos**): it fetches one from the card when you play it.
 
+### Claude
+
+Hold the button on the Claude page and ask something: a Claude on your PC answers, and looks after your other Claude Code sessions. Requests
+for permission from any session come up over whatever the knob shows. It works over USB, and over Tailscale when the knob is on Wi-Fi
+somewhere else. It needs some setting up: see [docs/claude.md](docs/claude.md).
+
 ## Set up a PC
 
 ### Linux
@@ -127,6 +133,9 @@ The code is under the [MIT licence](LICENSE).
   [fonts/FontAwesome-LICENSE.txt](fonts/FontAwesome-LICENSE.txt).
 - The animated weather pictures are [Meteocons](https://github.com/basmilius/weather-icons) by Bas Milius, under the MIT licence
   ([art/meteocons/LICENSE](art/meteocons/LICENSE)).
+- The Tailscale connection is [microlink](https://github.com/CamM2325/microlink) by Cameron Malone, MIT licence
+  ([lib/microlink/LICENSE](lib/microlink/LICENSE)), with parts of
+  [wireguard-lwip](https://github.com/smartalock/wireguard-lwip) by Daniel Hope, BSD 3-Clause.
 - The firmware is built with [Arduino core for ESP32](https://github.com/espressif/arduino-esp32) (LGPL 2.1) and
   [Arduino_GFX](https://github.com/moononournation/Arduino_GFX) (BSD).
 

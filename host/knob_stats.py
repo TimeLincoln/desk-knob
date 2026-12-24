@@ -19,7 +19,7 @@ Lines sent:
   R <1 = USB port on top, 0 = at the bottom>
   P <pages in order, one character each ("0" + its number), "-" after those only in the app list>
 The knob sends MEDIA play|next|previous
-and SEEK <s> from the now playing page, and RING and STOP when an
+and SEEK <s> from the now playing page, lines that start with K for knob_claude.py (described there),, and RING and STOP when an
 alarm or timer starts and stops.
 
 Settings: see knob_config.py. Weather: open-meteo.com.
@@ -600,6 +600,61 @@ class Memos:
         return True
 
 
+class Claude:
+    """Passes the lines about Claude between the knob and knob_claude.py, if that runs."""
+    PATH = os.environ.get("KNOB_CLAUDE_SOCKET", os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "desk-knob-claude.sock"))
+
+    def __init__(self, send):
+        self.send, self.sock, self.inbox, self.tried = send, None, b"", 0
+
+    def connect(self):
+        if self.sock or time.monotonic() - self.tried < 3 or not hasattr(socket, "AF_UNIX") or not os.path.exists(self.PATH):
+            return
+        self.tried = time.monotonic()
+        try:
+            self.sock = socket.socket(socket.AF_UNIX)
+            self.sock.settimeout(2)
+            self.sock.connect(self.PATH)
+            self.sock.sendall(b"LINK\nKH\n")
+            with socket.socket(socket.AF_UNIX) as s:  # what the knob needs to reach it over Tailscale
+                s.settimeout(6)
+                s.connect(self.PATH)
+                s.sendall(b"KEY\n")
+                line = s.makefile().readline()
+            if line.startswith("KK 1"):
+                self.send(line)
+        except OSError:
+            self.close()
+
+    def close(self):
+        if self.sock:
+            self.sock.close()
+        self.sock, self.inbox = None, b""
+
+    def line(self, line):
+        """Handle a line from the knob; False if it is not about Claude."""
+        if not re.match(rb"K[A-Z]( |$)", line):
+            return False
+        if self.sock:
+            try:
+                self.sock.sendall(line + b"\n")
+            except OSError:
+                self.close()
+        return True
+
+    def read(self):
+        try:
+            data = self.sock.recv(65536)
+        except OSError:
+            data = b""
+        if not data:
+            self.close()
+            return self.send("KZ\n")  # it is gone
+        *lines, self.inbox = (self.inbox + data).split(b"\n")
+        for line in lines:
+            self.send(line.decode(errors="ignore") + "\n")
+
+
 class Device:
     """The knob's own settings, Wi-Fi and Bluetooth, as it reports them. The settings app asks ("device", "set NAME<tab>VALUE") and reads
     the answer from knob_config.DEVICE."""
@@ -691,7 +746,7 @@ class Program:
         self.audio, self.notes = watch_audio(), Notifications()
         self.cover_sent = None  # which picture the knob has
         self.control = None if printing else open_control()
-        self.memos, self.device = Memos(self.send), Device(self.send)
+        self.memos, self.device, self.claude = Memos(self.send), Device(self.send), Claude(self.send_whole)
 
     def send(self, line):
         if line is None:
@@ -705,6 +760,17 @@ class Program:
                 pass  # the knob is not reading; the next line replaces this one
             except OSError:
                 self.disconnected()
+
+    def send_whole(self, line):
+        """Send a line that must arrive: waits for the knob to read, up to two seconds."""
+        data, until = line.encode(), time.monotonic() + 2
+        while data and self.fd is not None and time.monotonic() < until:
+            try:
+                data = data[os.write(self.fd, data):]
+            except BlockingIOError:
+                select.select([], [self.fd], [], 0.1)
+            except OSError:
+                return self.disconnected()
 
     def send_cover(self):
         """Send the cover once per track (and again after the knob reconnects), a few lines at a time so its buffer keeps up."""
@@ -728,6 +794,7 @@ class Program:
 
     def disconnected(self):
         self.memos.abandon()
+        self.claude.close()
         os.close(self.fd)
         self.fd = None
         self.cover_sent = None
@@ -759,7 +826,7 @@ class Program:
         *lines, self.inbox = (self.inbox + data).split(b"\n")
         self.inbox = self.inbox[-1000:]
         for line in map(bytes.strip, lines):
-            if self.memos.line(line) or self.device.line(line):
+            if self.claude.line(line) or self.memos.line(line) or self.device.line(line):
                 pass
             elif line == b"RING":
                 self.ringer.start()
@@ -797,6 +864,8 @@ class Program:
     def tick(self):
         if self.fd is None and not self.printing:
             self.connect()
+        if self.fd is not None:
+            self.claude.connect()
         self.reload_config()
         for label in self.alarms.due(self.config):
             self.send(f"A {clean(label, 60)}\n")
@@ -823,9 +892,13 @@ class Program:
                 sources.append(self.control)
             if self.fd is not None:
                 sources.append(self.fd)
+            if self.claude.sock:
+                sources.append(self.claude.sock)
             ready, _, _ = select.select(sources, [], [], max(0, next_tick - time.monotonic()))
             if self.fd in ready:
                 self.read_knob()
+            if self.claude.sock and self.claude.sock in ready:
+                self.claude.read()
             if self.control in ready:
                 self.read_control()
             if self.notes.proc.stdout in ready:

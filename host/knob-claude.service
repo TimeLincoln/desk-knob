@@ -1,0 +1,10 @@
+[Unit]
+Description=Claude for the desk knob
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/desk-knob/knob_claude.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
