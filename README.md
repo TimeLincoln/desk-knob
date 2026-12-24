@@ -22,6 +22,7 @@ down for notifications, brightness, vibration and quiet mode. Taps and the ring 
 
 Turning the ring brings up a volume screen with a PC icon; tap it to mute. While a memo plays (or in the memo list) the ring is
 the headphone volume instead, with a headphones icon. Brightness, vibration and the rest are in the swipe-down screen.
+A flick sends a list gliding on; a touch stops it. Every list under Settings starts with Back, and the pages without a list have it at their top; a swipe sideways does the same.
 
 Tiny symbols above the clock's date show a cable (bolt), a USB link and a Bluetooth link, or a
 crossed out Wi-Fi sign when there is neither of those nor Wi-Fi. The battery's level can only be read with the cable
@@ -32,6 +33,8 @@ battery).
 
 The Claude bars fade to grey when their numbers are over ten minutes old (the PC is off, say, or Claude hasn't been used). The knob keeps
 the last ones it was given, also through a restart; the countdown stops too until there are new ones.
+The last weather stays until there is newer. The clock runs on by itself without any connection, though not through a loss of
+power: then it shows dashes until Wi-Fi or a PC tells the time.
 
 The knob shows the time and weather by itself once it has Wi-Fi (Settings, then Wi-Fi: the keyboard picks a network and types its
 password; or the settings app). While it is connected its own time and weather go before the PC's.

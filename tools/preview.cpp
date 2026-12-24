@@ -59,7 +59,7 @@ int main(int argc, char **) {
   const Shot shots[] = {
     {"Clock", 0}, {"sym1", 200}, {"sym2", 201}, {"sym3", 202}, {"bat1", 203}, {"bat2", 204}, {"bat3", 205}, {"bat4", 206}, {"Memo ready", 90}, {"Clock, no usage", 103}, {"n1", 104}, {"n2", 105}, {"n3", 106}, {"v0", 100}, {"v1", 101}, {"v2", 102}, {"s0", 98}, {"s1", 99}, {"l0", 95}, {"p0", 96}, {"p1", 97}, {"m1", 91}, {"m2", 92}, {"m3", 93}, {"m4", 94}, {"Live", 84}, {"LiveScrub", 85}, {"Long", 82}, {"LongScrub", 83}, {"Cold", 80}, {"Hot", 81}, {"Clock, timer running", 1}, {"Clock, limit nearly used", 2}, {"Menu (swipe up)", 3}, {"Menu, other slice", 4},
     {"Swipe down", 5}, {"Brightness", 6}, {"Forecast", 7}, {"Timer", 8}, {"Now playing", 9}, {"Nothing playing", 10},
-    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}};
+    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}};
   // (200 up: the clock's link symbols and the battery setting)
   const int N = sizeof shots / sizeof *shots;
   std::vector<uint8_t> out((size_t)SCREEN * N * SCREEN * 3);
@@ -71,6 +71,12 @@ int main(int argc, char **) {
       case 201: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, true, true); ui.topLine(3, ""); break;
       case 202: ui.clock(c, -1, 0, false, nullptr); ui.linkSymbols(true, true, false, false, false); break;
       case 203: ui.settings(8, "Home", "Automatic", true, false, true, true, "USB", true, false, "Off", "Last seen 72%", 72, true); break;
+      case 226: ui.settings(8.25f, "Home", "Automatic", true, false, true, true, "USB", true, false, "Off", "72%", 72, false); break;
+      case 223: case 224: case 225: case 227: { MenuRow rows[3] = {{"Wi-Fi", "On", MI_WIFI, MK_SWITCH_ON}, {"Connected", "Home", MI_WIFI, MK_FORGET}, {"Join a network", "", MI_PLUS, MK_PLAIN}}; ui.menu(shots[n].kind == 223 ? -1 : shots[n].kind == 225 ? -1.25f : shots[n].kind == 227 ? 2.25f : -0.4f, "Wi-Fi", rows, 3); break; }
+      case 220: { MenuRow rows[2] = {{"Automatic", "From your Wi-Fi", MI_NONE, MK_PLAIN}, {"City or ZIP code", "Search", MI_NONE, MK_PLAIN}}; ui.menu(0, "Location", rows, 2); break; }
+      case 221: ui.back = ui.noEye = true; ui.keyboard("City or ZIP", "San Fr", false, -1, 0, -1, "Find"); break;
+      case 222: ui.message("Searching"); ui.backButton("Places"); break;
+      case 215: ui.clock(Clock(), -1, 0, false, nullptr); ui.linkSymbols(false, false, false, false, false, false); break;
       case 212: case 213: case 214: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(shots[n].kind != 212, false, false, shots[n].kind == 214, true, false); if (shots[n].kind == 214) ui.topLine(3, ""); break;
       case 210: case 211: { Usage v = u; v.live = shots[n].kind == 210 ? 0 : 0.5f; ui.clock(c, -1, 0, false, &v); break; }
       case 207: case 208: ui.rollFrom = "9:59"; ui.rollMs = shots[n].kind == 207 ? 130 : 260; { Clock k = c; strcpy(k.time, "10:00"); ui.clock(k, -1, 0, false, &u); } break;
@@ -116,9 +122,9 @@ int main(int argc, char **) {
       case 62: ui.radial(5); break;
       case 63: ui.settings(1.0f, "Home network", "San Francisco", true, false, true, true); break;
       case 64: ui.settings(4.0f, "Home network", "San Francisco", true, false, false, true); break;
-      case 71: ui.keyboard("Password for Home network", "hunter2", true, -1, 0); break;
-      case 72: ui.keyboard("Password for Home network", "hunter2", false, 5, 0, 5); break;
-      case 73: ui.keyboard("Password for Home network", "hunter2", true, 3, 1, -1); break;
+      case 71: ui.back = true; ui.keyboard("Password", "hunter2", true, -1, 0); break;
+      case 72: ui.back = true; ui.keyboard("Password", "hunter2", false, 5, 0, 5); break;
+      case 73: ui.back = true; ui.keyboard("Password", "hunter2", true, 3, 1, -1); break;
       case 80: { Clock k = c; strcpy(k.temp, "-100°"); strcpy(k.range, "H 12°  L -100°"); k.icon = ICON_SNOW; strcpy(k.sky, "Snow"); strcpy(k.wind, "7 mph N"); ui.clock(k, -1, 0, false, &u); break; }
       case 81: { Clock k = c; strcpy(k.temp, "118°"); strcpy(k.range, "H 118°  L 96°"); k.icon = ICON_SUN; strcpy(k.sky, "Sunny"); strcpy(k.wind, "25 mph NW"); ui.clock(k, -1, 0, false, &u); break; }
       case 82: ui.media("Long Ambient Mix", "Some Artist", true, 3723, 7800, true); break;

@@ -228,6 +228,9 @@ class Ui {
     if (timerLeft >= 0) {
       timerClock(c, timerLeft, timerTotal, timerRunning);
     } else {
+      if (!c.time[0]) {  // not known yet: a dash for the hours and one for the minutes
+        for (int side = -1; side <= 1; side += 2) stroke(180 + side * 46, 152, 180 + side * 22, 152, 4, GREY);
+      }
       const int w = lroundf(width(kClock, c.time) * G), suffix = c.ampm[0] ? 4 + width(kTiny, c.ampm) : 0, base = usage ? 178 : 177;
       x = (SCREEN - w - suffix) / 2;
       if (rollMs >= 0 && rollMs < ROLL_MS) rolling(kClock, x, base, c.time, G);
@@ -236,8 +239,8 @@ class Ui {
     }
     if (!c.temp[0]) return;
     // A shape cut into the dial like a complication, its outer edge following the usage bars, in a solid colour for the weather.
-    const uint16_t fill = weatherFill(c.icon);
     const bool dark = weatherDarkText(c.icon);
+    const uint16_t fill = weatherFill(c.icon);
     const uint16_t ink = dark ? rgb(18, 16, 26) : WHITE, dim = mix(fill, ink, dark ? 215 : 205);
     const float R = usage ? 154.0f : 174.0f;  // the card follows the outer edge, which is further out with no bars
     complication(usage ? 200 : 194, R, 24, fill);
@@ -628,6 +631,9 @@ class Ui {
   // A list that opens rises into its place (lift from 1 to 0), and one that is gone back to comes down (from -1); the outer rows from further.
   float lift = 0;
   int rowMiddle(int i, float selected) const { return 180 + lroundf((i - selected) * SETTING_STEP + lift * 44 * (1 + 0.3f * fabsf(i - selected))); }
+  // How far entry i is from being the selected one, which decides how it looks. In the bounce past an end the entry there stays selected:
+  // only its place moves.
+  static float rowAway(int i, float selected, int count, int first = 0) { return fabsf(i - fmaxf(first, fminf(count - 1, selected))); }
   // What the knob is connected to, small at the top: a dot (lit when there is a link) and the name of it.
   void linkLine(int baseline, const char *label, bool up) {
     (void)baseline;
@@ -646,7 +652,7 @@ class Ui {
     static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Preferred link", "Bluetooth", "Battery"};
     const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", bluetoothFirst ? "Bluetooth first" : "USB first", bluetooth, battery};
     for (int i = 0; i < SETTING_COUNT; i++) {
-      const float away = fabsf(i - selected);
+      const float away = rowAway(i, selected, SETTING_COUNT);
       if (away > 2.4f) continue;
       auto between = [&](float at0, float at1, float at2) {
         return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1);
@@ -671,9 +677,10 @@ class Ui {
   void wifiList(float selected, const char *const *names, const int *bars, const bool *locked, int count) {
     clear();
     if (!count) return message("No networks found");
-    centered(kTiny, 40, "Choose a network", GREY);
+    centered(kTiny, 30, "Networks", GREY);
+    backRow(selected, count);
     for (int i = 0; i < count; i++) {
-      const float away = fabsf(i - selected);
+      const float away = rowAway(i, selected, count, LIST_BACK);
       if (away > 2.4f) continue;
       auto between = [&](float at0, float at1, float at2) {
         return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1);
@@ -799,10 +806,12 @@ class Ui {
   }
 
   // group: -1 for the nine groups, otherwise the open group's keys. hot: the wedge under the finger. hidden: dots for the text.
+  bool back = false;   // the title is the way back
   bool noEye = false;  // typing to the PC: the text is not a secret, so no eye
   void keyboard(const char *title, const char *typed, bool hidden, int group, int mode, int hot = -1, const char *okLabel = "OK") {
     clear();
-    fitted(kTiny, 40, title, 190, GREY);
+    if (back) backButton(title, 31);
+    else fitted(kTiny, 40, title, 190, GREY);
     box(60, 52, 240, 46, 23, CARD);
     const int len = strlen(typed);
     if (hidden) {
@@ -973,11 +982,46 @@ class Ui {
 
   // A scrolling list of pills like Settings, with a title above. The row in the middle shows its name over its value; a switch shows
   // on the right; a remembered thing slides left to show a red delete button, the same as a voice memo (reveal: how far, 0 to 1).
+  // The first entry of every list under Settings, before entry 0: one step back, as a swipe sideways does.
+  void backRow(float selected, int count) {
+    const float away = rowAway(LIST_BACK, selected, count, LIST_BACK);
+    if (away > 2.4f) return;
+    auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
+    const int w = between(296, 256, 180), h = between(60, 50, 42), cy = rowMiddle(LIST_BACK, selected);
+    const uint16_t fill = away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
+    const uint16_t ink = away < 0.3f ? INK : away < 1.5f ? WHITE : GREY;
+    box((SCREEN - w) / 2, cy - h / 2, w, h, h / 2, fill);
+    const float s = h / 50.0f;
+    const int ix = (SCREEN - w) / 2 + h / 2 + 6;
+    stroke(ix + 4 * s, cy - 8 * s, ix - 4 * s, cy, 1.9f * s, ink);
+    stroke(ix - 4 * s, cy, ix + 4 * s, cy + 8 * s, 1.9f * s, ink);
+    centered(away < 0.5f ? kSmall : kTiny, cy + (away < 0.5f ? 8 : 6), "Back", ink);
+  }
+  static constexpr int LIST_BACK = -1;
+  // Whether a touch is on that entry.
+  static bool backRowHit(int y, int selected, int count) { return listHit(y, selected + 1, count + 1) == 0; }
+
+  // The way back from a page under Settings that is not a list, at its top: an arrow and the page's name.
+  void backButton(const char *title, int cy = 22) {
+    constexpr int H = 26, ARROW = 14;
+    const float corner = 180 - cy;  // as wide as the round screen lets it be at that height
+    const int most = 2 * (H / 2 + (int)sqrtf(165.0f * 165 - corner * corner));
+    char line[136];
+    cut(line, kTiny, title, most - ARROW - 22);
+    const int w = width(kTiny, line) + ARROW + 22, x = (SCREEN - w) / 2, ax = x + 12;
+    box(x, cy - H / 2, w, H, H / 2, CARD);
+    stroke(ax + 5, cy - 5, ax, cy, 1.3f, LAVENDER);
+    stroke(ax, cy, ax + 5, cy + 5, 1.3f, LAVENDER);
+    text(kTiny, x + 11 + ARROW, cy + 6, line, WHITE);
+  }
+  static bool backHit(int x, int y) { return y <= 47 && abs(x - 180) <= 100; }  // larger than it looks: it is near the edge
+
   void menu(float selected, const char *title, const MenuRow *rows, int count, float reveal = 0) {
     clear();
     centered(kTiny, 30, title, GREY);
+    backRow(selected, count);
     for (int i = 0; i < count; i++) {
-      const float away = fabsf(i - selected);
+      const float away = rowAway(i, selected, count, LIST_BACK);
       if (away > 2.4f) continue;
       auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
       const int full = between(296, 256, 180), h = between(60, 50, 42), cy = rowMiddle(i, selected);
@@ -1147,7 +1191,7 @@ class Ui {
     centered(kTiny, 40, "Voice memos", GREY);
     (void)headphones;
     for (int i = 0; i < count; i++) {
-      const float away = fabsf(i - selected);
+      const float away = rowAway(i, selected, count);
       if (away > 2.4f) continue;
       auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
       const int full = between(296, 256, 180), h = between(60, 50, 42), cy = rowMiddle(i, selected);

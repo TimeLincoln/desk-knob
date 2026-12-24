@@ -81,6 +81,14 @@ Preferences settings;
 Stats stats;
 Clock wall;
 Day forecast[FORECAST_DAYS];
+uint32_t weatherSeen = 0;  // when the weather shown was last told, in seconds since 1970; it stays until there is newer
+uint32_t weatherToldAt = 0;  // the same in millis(), until the time is known; 0 = done
+struct SavedWeather {      // kept through a restart
+  uint32_t seen;
+  Clock clock;  // only its weather and city are used
+  Day days[FORECAST_DAYS];
+};
+uint32_t weatherSaved = 0;  // the weatherSeen that was saved
 Usage usage;             // as shown
 UsageKnown usageKnown;   // the last report, kept through a restart
 bool usageSaved = true;
@@ -106,7 +114,7 @@ int settingsSelected = 0;  // the setting the knob has chosen
 enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD, FLOW_WIFI, FLOW_SECURITY, FLOW_NAME, FLOW_BT, FLOW_PAIRCODE, FLOW_BATTERY,
             FLOW_PLACE, FLOW_PLACEFIND, FLOW_PLACEWAIT, FLOW_PLACES };  // the menus opened from the settings page. PLACE: where the weather is for; typing a city or ZIP code, the search, what it found
 Flow flow = FLOW_NONE;
-int listSelected = 0, chosen = 0;  // chosen: the network picked from the list, -1 for one typed in (hidden)
+int listSelected = 0, chosen = 0;  // listSelected: Ui::LIST_BACK (-1) is the entry that goes back, before the first;  chosen: the network picked from the list, -1 for one typed in (hidden)
 char hiddenName[33] = "";  // the name typed for a hidden network
 float listScroll = 0;
 Glide listGlide, settingsGlide, memoGlide, liftGlide, volumeGlide;
@@ -339,7 +347,7 @@ constexpr uint32_t SCRUB_SEND_MS = 250, SCRUB_HOLD_MS = 2000;
 uint32_t lastData = 0, lastActivity = 0, volumeShownAt = 0;
 bool haveData = false, dirty = true;
 bool notifyWanted = true;  // show the computer's notifications: kept here, the computer leaves them out
-bool hostWeather = false, host24 = false;  // the computer sends weather; it writes the time in 24 hours
+bool hostWeather = false;  // the computer sends weather
 int scanFor = 0;  // a computer or phone asked which networks are near
 bool showVolume = false;  // volume briefly shown over the page
 
@@ -1049,7 +1057,7 @@ void changeSetting(const char *name, const char *value) {
     delay(300);
     ESP.restart();
   }
-  if (page == PAGE_SETTINGS && listFlow()) listSelected = constrain(listSelected, 0, flowCount() - 1), memoRevealed = false;
+  if (page == PAGE_SETTINGS && listFlow()) listSelected = constrain(listSelected, Ui::LIST_BACK, flowCount() - 1), memoRevealed = false;
   dirty = true;
   reportSettings();
 }
@@ -1162,7 +1170,7 @@ void parseLine(char *line) {
     mediaLength = length;
     mediaCanSeek = seek && length > 0 && at >= 0;
   } else if (line[0] == 'F' && line[1] == ' ') {
-    if (net.ownWeather() || (!hostWeather && net.weatherReady())) return;
+    if (net.ownWeather() || !hostWeather) return;
     char *rest = line + 2;
     bool changed = false;
     for (Day &d : forecast) {
@@ -1173,6 +1181,10 @@ void parseLine(char *line) {
       changed |= takeIcon(rest, d.icon);
     }
     if (changed && page == PAGE_HOME && forecastView && !showVolume) dirty = true;
+  } else if (line[0] == 'Z' && line[1] == ' ') {  // the computer's clock: "Z <seconds since 1970> <seconds east of UTC>"
+    unsigned epoch;
+    int offset;
+    if (sscanf(line + 2, "%u %d", &epoch, &offset) == 2) net.setTime(epoch, offset);
   } else if (line[0] == 'U' && line[1] == 'L') {
     if (usageKnown.parse(line, computerEpoch)) usageSaved = false;
     computerEpochAt = millis();
@@ -1216,9 +1228,12 @@ void parseLine(char *line) {
     Serial.printf("FRAME %lu ms, usb %s, sliding %lu us, page %d panel %d\n", (unsigned long)frameMs, usbOnTop ? "top" : "bottom",
                   (unsigned long)slideUs, page, (int)panel);
     Serial.printf("USAGE 5h %d%% %s, 7d %d%% %s, %s\n", usage.fiveHour, usage.fiveReset, usage.sevenDay, usage.sevenReset, usage.live > 0.5f ? "live" : "grey");
+    Serial.printf("WEATHER %s, told %ld s ago\n", wall.temp, weatherSeen ? (long)(epochNow() - weatherSeen) : -1L);
     Serial.printf("CLOCK %s, web %d, largest block %u, weather %s from %s, time from %s\n", wall.time, net.lastAnswer(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), wall.temp, net.ownWeather() ? "wifi" : haveData && hostWeather ? "the computer" : "the knob itself", net.ownTime() ? "wifi" : haveData ? "the computer" : "the knob itself");
     Serial.printf("POWER %s, pin %d mV, battery %d%% (%d mV, %lu s ago), usb %d, bluetooth %d, up %lu s\n", power.external ? "cable" : "battery", power.pinMv,
                   power.percent, power.batteryMv, power.batteryMv ? (unsigned long)(millis() - power.batteryAt) / 1000 : 0, usbUp, ble.connected(), (unsigned long)millis() / 1000);
+  } else if (!strcmp(line, "RESTART")) {  // for testing
+    ESP.restart();
   } else if (!strncmp(line, "FIND ", 5)) {  // for testing: search for a place as the Location menu does
     net.searchPlaces(line + 5);
     for (int i = 0; i < 250 && !net.placesDone(); i++) delay(100);
@@ -1278,13 +1293,13 @@ void parseLine(char *line) {
       changed |= takeField(rest, sent.date, sizeof sent.date);
       changed |= takeField(rest, sent.day, sizeof sent.day);
       changed |= takeField(rest, sent.city, sizeof sent.city);
-      host24 = !sent.ampm[0];
       if (!sent.city[0]) strlcpy(sent.city, net.place(), sizeof sent.city);
       if (net.ownTime()) changed = strcmp(wall.city, sent.city), strlcpy(wall.city, sent.city, sizeof wall.city);  // the knob's own time goes first
       else wall = sent;
-    } else if (hostWeather = *rest && *rest != '\t'; net.ownWeather() || (!hostWeather && net.weatherReady())) {
-      changed = false;  // the knob's own weather goes first, and stays if the computer has none
+    } else if (hostWeather = *rest && *rest != '\t'; net.ownWeather() || !hostWeather) {
+      changed = false;  // the knob's own weather goes first, and the last one stays if the computer has none
     } else {
+      weatherToldAt = millis() | 1;
       changed = takeField(rest, wall.temp, sizeof wall.temp);
       changed |= takeField(rest, wall.sky, sizeof wall.sky);
       changed |= takeField(rest, wall.range, sizeof wall.range);
@@ -1442,7 +1457,7 @@ void drawPage(uint16_t *into, int p) {
   } else if (p == PAGE_MEMO && memoView == MV_PLAY) {
     ui.memoPlayer(memoTitles[playingIndex], playSamples / MEMO_RATE, playTotal / MEMO_RATE, !playPaused, millis() - hpShownAt < 1500 ? headphoneVolume : 0);
   } else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, memoLevel, memoCount, memoFreeMinutes, memoNote, millis() - hpShownAt < 1500 ? headphoneVolume : 0, (const float *)memoBands);
-  else if (p == PAGE_SETTINGS && flow == FLOW_SCAN) ui.message("Looking for networks");
+  else if (p == PAGE_SETTINGS && flow == FLOW_SCAN) ui.message("Looking for networks"), ui.backButton("Join");
   else if (p == PAGE_SETTINGS && flow == FLOW_WIFI) {
     const bool on = net.isEnabled();
     const NetState st = net.state();
@@ -1487,6 +1502,7 @@ void drawPage(uint16_t *into, int p) {
     ui.centered(kNumber, 200, code, WHITE);
     ui.centered(kTiny, 250, "Same code on the other device?", GREY);
     ui.centered(kTiny, 274, "Tap to pair", GREY);
+    ui.backButton("Cancel");
   } else if (p == PAGE_SETTINGS && flow == FLOW_PLACE) {
     const bool online = net.state() == NET_ONLINE, own = net.chosenPlace()[0];
     const MenuRow rows[2] = {{"Automatic", !online ? "Needs Wi-Fi" : own ? "From your Wi-Fi" : net.place()[0] ? net.place() : "Looking", MI_NONE, online ? MK_PLAIN : MK_DIM},
@@ -1494,14 +1510,15 @@ void drawPage(uint16_t *into, int p) {
     ui.menu(listScroll, "Location", rows, 2);
   } else if (p == PAGE_SETTINGS && flow == FLOW_PLACEFIND) {
     ui.noEye = true;
-    ui.keyboard("City or ZIP code", typed, false, keyGroup, keyMode, keyHot, "Find");
-  } else if (p == PAGE_SETTINGS && flow == FLOW_PLACEWAIT) ui.message("Searching");
+    ui.back = true;
+    ui.keyboard("City or ZIP", typed, false, keyGroup, keyMode, keyHot, "Find");
+  } else if (p == PAGE_SETTINGS && flow == FLOW_PLACEWAIT) ui.message("Searching"), ui.backButton("Places");
   else if (p == PAGE_SETTINGS && flow == FLOW_PLACES) {
     MenuRow rows[PLACES_MAX];
     const int n = net.placeCount();
     for (int i = 0; i < n; i++) rows[i] = {net.placeAt(i).name, net.placeAt(i).region, MI_NONE, MK_PLAIN};
     if (n) ui.menu(listScroll, "Choose a place", rows, n);
-    else ui.message(net.placesFailed() ? "No answer" : "Nothing found");
+    else ui.message(net.placesFailed() ? "No answer" : "Nothing found"), ui.backButton("Places");
   } else if (p == PAGE_SETTINGS && flow == FLOW_SECURITY) {
     const MenuRow rows[2] = {{"Password", "", MI_NONE, MK_PLAIN}, {"Open", "no password", MI_NONE, MK_PLAIN}};
     ui.menu(listScroll, "Security of the network", rows, 2);
@@ -1515,11 +1532,11 @@ void drawPage(uint16_t *into, int p) {
     ui.wifiList(listScroll, names, bars, locked, found + 1);
   } else if (p == PAGE_SETTINGS && flow == FLOW_NAME) {
     ui.noEye = true;  // a network's name is not a secret
+    ui.back = true;
     ui.keyboard("Network name", typed, false, keyGroup, keyMode, keyHot, "Next");
   } else if (p == PAGE_SETTINGS && flow == FLOW_PASSWORD) {
-    char title[48];
-    snprintf(title, sizeof title, "Password for %s", chosen >= 0 ? net.foundAt(chosen).ssid : hiddenName);
-    ui.keyboard(title, typed, !keyShow, keyGroup, keyMode, keyHot);
+    ui.back = true;
+    ui.keyboard("Password", typed, !keyShow, keyGroup, keyMode, keyHot);
   } else if (p == PAGE_SETTINGS) {
     const NetState s = net.state();
     char status[40];
@@ -1528,7 +1545,7 @@ void drawPage(uint16_t *into, int p) {
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
     ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkUp, bluetoothFirst, !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external);
-  } else if (!haveData && !(p == PAGE_HOME && net.timeReady())) ui.message("Waiting for PC");
+  } else if (!haveData && p != PAGE_HOME) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
     ui.scrub(title, artist, mediaSeconds(), mediaLength, mediaCanSeek, &art, mediaLive);
@@ -1536,7 +1553,7 @@ void drawPage(uint16_t *into, int p) {
   else if (p == PAGE_HOME) wall.windDeg = windDegrees(wall.wind), ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr),
       ui.linkSymbols(power.external, usbUp, ble.connected(), unread > 0, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), net.state() == NET_ONLINE);
   else ui.stats(stats);
-  ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS);
+  if (p != PAGE_SETTINGS || flow == FLOW_NONE) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS);
 }
 
 void drawPanel(uint16_t *into, Panel which) {
@@ -1860,6 +1877,24 @@ void turnPage(int direction) {
   slideRelease(direction);
 }
 
+// One step back in the pages under Settings: the first entry of a list, the button at the top of the others, or a swipe sideways.
+void settingsBack() {
+  memoRevealed = false;
+  switch (flow) {
+    case FLOW_PAIRCODE: ble.confirm(false), flow = FLOW_BT; break;  // refused: back to the list
+    case FLOW_PLACES:
+    case FLOW_PLACEWAIT: flow = FLOW_PLACEFIND; break;  // what was typed is still there
+    case FLOW_PLACEFIND: flow = FLOW_PLACE, typed[0] = 0, listSelected = 1; break;
+    case FLOW_PASSWORD: flow = chosen >= 0 ? FLOW_LIST : FLOW_SECURITY, listSelected = max(chosen, 0); break;
+    case FLOW_SECURITY: flow = FLOW_NAME, strlcpy(typed, hiddenName, sizeof typed); break;  // back to the name that was typed
+    case FLOW_NAME: flow = FLOW_LIST, listSelected = net.foundCount(); break;
+    case FLOW_LIST:
+    case FLOW_SCAN: flow = FLOW_WIFI, listSelected = wifiRowCount() - 1; break;  // on "Join a network"
+    default: flow = FLOW_NONE;
+  }
+  if (listFlow()) listSelected = constrain(listSelected, 0, max(flowCount() - 1, 0)), listScroll = listSelected;
+}
+
 void panelTap(int x, int y) {
   lastActivity = millis();
   if (panel == PANEL_LAUNCHER) {
@@ -1896,12 +1931,25 @@ void panelTap(int x, int y) {
   dirty = true;
 }
 
+// The list on the screen, if there is one: what a finger moves.
+struct ShownList { int *selected = nullptr; float *scroll = nullptr; Glide *glide = nullptr; int first = 0, last = 0; };
+ShownList shownList() {
+  ShownList l;
+  if (page == PAGE_MEMO && memoView == MV_LIST) l = {&memoSelected, &memoScroll, &memoGlide, 0, memoListCount - 1};
+  else if (page == PAGE_SETTINGS && listFlow()) l = {&listSelected, &listScroll, &listGlide, Ui::LIST_BACK, flowCount() - 1};
+  else if (page == PAGE_SETTINGS && flow == FLOW_NONE) l = {&settingsSelected, &settingsScroll, &settingsGlide, 0, Ui::SETTING_COUNT - 1};
+  l.last = max(l.last, l.first);
+  return l;
+}
+
 void pollTouch() {
   static bool wasDown = false, moved = false;
   static int startX, startY, lastX, lastY;
   static uint32_t startMs;
   static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO, DRAG_LIST, DRAG_REVEAL } drag;
-  static int listBase = 0;  // where the selection was when a finger started dragging a list
+  static float listBase = 0;  // where the list was when a finger started dragging it
+  static int listFromY = 0, listLastY = 0;
+  static uint32_t listMovedAt = 0;
   static int dragY, dragX;  // where the drag began
   static float vx;
   static int padX, padY;  // the last place on the touchpad
@@ -1927,6 +1975,12 @@ void pollTouch() {
     moved = false;
     drag = NO_DRAG;
     if (sliding) slideFinish();
+    if (const ShownList l = shownList(); l.glide && l.glide->flying && !panel && !ringing) {  // a touch stops a list that is flying, and does no more
+      *l.selected = constrain((int)lroundf(*l.scroll), l.first, l.last);
+      l.glide->flying = false, l.glide->speed = 0, l.glide->end = 0;
+      moved = true;
+      dirty = true;
+    }
     fallbackStep = 0;
     if (!panel && !ringing) {
       if (y <= EDGE_TOP) fallbackStep = -1;
@@ -1991,11 +2045,15 @@ void pollTouch() {
     }
   } else if (down && !wasDown) {
   } else if (down && drag == DRAG_LIST) {
-    // a finger dragging a list: the entry under it follows
-    int *sel = page == PAGE_MEMO ? &memoSelected : listFlow() ? &listSelected : &settingsSelected;
-    const int count = page == PAGE_MEMO ? memoListCount : listFlow() ? flowCount() : Ui::SETTING_COUNT;
-    const int to = constrain(listBase - (int)lroundf((y - startY) / (float)Ui::SETTING_STEP), 0, max(count - 1, 0));
-    if (to != *sel) *sel = to, haptic(EFFECT_TICK), dirty = true;
+    // a finger dragging a list: it follows
+    if (const ShownList l = shownList(); l.glide && l.glide->held && y != listLastY) {
+      listLastY = y;
+      listMovedAt = millis();
+      *l.scroll = Glide::pulled(listBase - (y - listFromY) / (float)Ui::SETTING_STEP, l.first, l.last);
+      const int to = constrain((int)lroundf(*l.scroll), l.first, l.last);
+      if (to != *l.selected) *l.selected = to, haptic(EFFECT_TICK);
+      dirty = true;
+    }
     moved = true;
     lastActivity = millis();
   } else if (down) {
@@ -2003,7 +2061,9 @@ void pollTouch() {
         startY > EDGE_TOP && startY < EDGE_BOTTOM &&
         ((page == PAGE_SETTINGS && (flow == FLOW_NONE || listFlow())) || (page == PAGE_MEMO && memoView == MV_LIST))) {
       drag = DRAG_LIST;  // from the middle of a list, up and down moves along it; the panels come from the edges
-      listBase = page == PAGE_MEMO ? memoSelected : listFlow() ? listSelected : settingsSelected;
+      if (const ShownList l = shownList(); l.glide) listBase = *l.scroll, l.glide->held = true;
+      listFromY = listLastY = y;
+      listMovedAt = millis();
       memoRevealed = false;  // scrolling puts a revealed delete button away
       moved = true;
     }
@@ -2017,8 +2077,8 @@ void pollTouch() {
       if (abs(x - startX) > abs(y - startY) && !crooked) {
         if (!panel && !edgeTouch && (memoRevealed || x < startX) &&
             ((page == PAGE_MEMO && memoView == MV_LIST && memoListCount && Ui::listHit(startY, memoSelected, memoListCount) == memoSelected) ||
-             (page == PAGE_SETTINGS && flow == FLOW_WIFI && wifiRowIds[listSelected] == 1 && Ui::listHit(startY, listSelected, wifiRowCount()) == listSelected) ||
-             (page == PAGE_SETTINGS && flow == FLOW_BT && btRowIds[listSelected] >= 10 && Ui::listHit(startY, listSelected, btRowCount()) == listSelected))) {
+             (page == PAGE_SETTINGS && flow == FLOW_WIFI && listSelected >= 0 && wifiRowIds[listSelected] == 1 && Ui::listHit(startY, listSelected, wifiRowCount()) == listSelected) ||
+             (page == PAGE_SETTINGS && flow == FLOW_BT && listSelected >= 0 && btRowIds[listSelected] >= 10 && Ui::listHit(startY, listSelected, btRowCount()) == listSelected))) {
           drag = DRAG_REVEAL;  // the memo slides with the finger, off the red delete layer under it
           revealDragging = true;
         } else if (((page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) && !panel) {
@@ -2078,8 +2138,12 @@ void pollTouch() {
       haptic(EFFECT_CLICK);
       lastActivity = millis();
       dirty = true;
-    } else if (drag == DRAG_LIST) {
-      // the selection followed the finger
+    } else if (drag == DRAG_LIST) {  // let go: it flies on if that was a flick, and stops on an entry
+      if (const ShownList l = shownList(); l.glide && l.glide->held)
+        *l.selected = l.glide->release(*l.scroll, millis() - listMovedAt > 80 ? 0 : -vy / Ui::SETTING_STEP, l.first, l.last, millis());
+      listGlide.held = settingsGlide.held = memoGlide.held = false;
+      lastActivity = millis();
+      dirty = true;
     } else if (drag == DRAG_MEMO) {
       memoStop = true;
       haptic(EFFECT_CLICK);
@@ -2108,14 +2172,7 @@ void pollTouch() {
         memoView = memoView == MV_PLAY ? MV_LIST : MV_RECORD;
         memoRevealed = false;
       }
-      if (page == PAGE_SETTINGS) {  // a swipe either way goes back a step
-        memoRevealed = false;
-        if (flow == FLOW_PAIRCODE) ble.confirm(false), flow = FLOW_BT;  // refused: back to the list
-        else if (flow == FLOW_PLACES || flow == FLOW_PLACEWAIT) flow = FLOW_PLACEFIND;  // what was typed is still there
-        else if (flow == FLOW_PLACEFIND) flow = FLOW_PLACE, typed[0] = 0, listSelected = 1, listScroll = 1;
-        else flow = flow == FLOW_PASSWORD ? (chosen >= 0 ? FLOW_LIST : FLOW_SECURITY) : flow == FLOW_SECURITY ? FLOW_NAME : flow == FLOW_NAME || flow == FLOW_LIST ? (flow == FLOW_NAME ? FLOW_LIST : FLOW_WIFI) : FLOW_NONE;
-        if (flow == FLOW_NAME) strlcpy(typed, hiddenName, sizeof typed);  // back to the name that was typed
-      }
+      if (page == PAGE_SETTINGS) settingsBack();  // a swipe either way goes back a step
       forecastView = scrubView = false;  // ...or to the clock, or to now playing
       lastActivity = millis();
       dirty = true;
@@ -2164,6 +2221,10 @@ void pollTouch() {
         } else {
           lastActivity = millis();  // a tap elsewhere on the clock does nothing
         }
+      } else if (page == PAGE_SETTINGS && flow != FLOW_NONE && (listFlow() && flowCount() ? Ui::backRowHit(startY, listSelected, flowCount()) : Ui::backHit(startX, startY))) {
+        settingsBack();
+        lastActivity = millis();
+        dirty = true;
       } else if (page == PAGE_SETTINGS && flow == FLOW_WIFI) {
         if (memoRevealed) {
           if (Ui::memoDeleteHit(startX, startY)) {  // the red button: swiping it into view was the asking
@@ -2194,7 +2255,7 @@ void pollTouch() {
         dirty = true;
       } else if (page == PAGE_SETTINGS && flow == FLOW_BT) {
         if (memoRevealed) {
-          if (Ui::memoDeleteHit(startX, startY) && btRowIds[listSelected] >= 10) {
+          if (Ui::memoDeleteHit(startX, startY) && listSelected >= 0 && btRowIds[listSelected] >= 10) {
             ble.forget(btRowIds[listSelected] - 10);
             listSelected = constrain(listSelected, 0, btRowCount() - 1);
           }
@@ -2489,6 +2550,16 @@ void setup() {
   showUsage = settings.getBool("usage", true);
   if (settings.getBytesLength("usageLast") == sizeof usageKnown) settings.getBytes("usageLast", &usageKnown, sizeof usageKnown);
   usage.live = 0;  // until there is news
+  if (settings.getBytesLength("weatherLast") == sizeof(SavedWeather)) {
+    if (auto *kept = new (std::nothrow) SavedWeather) {
+      settings.getBytes("weatherLast", kept, sizeof *kept);
+      wall = kept->clock;
+      wall.time[0] = wall.ampm[0] = wall.date[0] = wall.day[0] = 0;
+      for (int i = 0; i < FORECAST_DAYS; i++) forecast[i] = kept->days[i];
+      weatherSeen = weatherSaved = kept->seen;
+      delete kept;
+    }
+  }
   bluetoothFirst = settings.getBool("btFirst", false);
 
   net.begin(settings);
@@ -2568,6 +2639,8 @@ void loop() {
   if (computer != linkUp || phone != phoneUp || ble.takeChange()) dirty = true;
   linkUp = computer;
   phoneUp = phone;
+  if (!pageShown(page) && !sliding && !panel) page = PAGE_HOME, forecastView = timerView = scrubView = false, dirty = true;  // its page went with the connection
+  if (showVolume && !linkUp && !(page == PAGE_MEMO)) showVolume = false, dirty = true;
   if (!pageShown(page) && !sliding) {  // the computer went away: its pages go with it
     page = PAGE_HOME;
     pcKeys = false;
@@ -2621,7 +2694,7 @@ void loop() {
       steps = 0;  // nothing to turn on the keyboard
       lastActivity = millis();
     } else if (page == PAGE_SETTINGS && listFlow()) {
-      listSelected = listGlide.turn(listSelected, steps, flowCount());
+      listSelected = listGlide.turn(listSelected + 1, steps, flowCount() + 1) - 1;  // from the entry that goes back
       memoRevealed = false;
       steps = 0;
       showVolume = showNote = false;
@@ -2652,8 +2725,10 @@ void loop() {
       showVolume = showNote = false;
       lastActivity = millis();
       dirty = true;
-    } else {
+    } else if (usbUp || useBle()) {
       touchVolume();
+    } else {
+      steps = 0;  // nothing is connected whose volume it could be
     }
   }
   for (; steps > 0; steps--) sendKey(CONSUMER_CONTROL_VOLUME_INCREMENT);
@@ -2748,27 +2823,36 @@ void loop() {
       settings.putBytes("usageLast", &usageKnown, sizeof usageKnown);
       usageSaved = true, usageSavedAt = millis() | 1;
     }
-    net.take(netWeather);
+    const bool newWeather = net.take(netWeather);
     if (scanFor && net.scanDone()) {
       scanFor = 0;
       for (int i = 0; i < net.foundCount(); i++) hostf("NET %d %d\t%s", net.foundAt(i).bars, net.foundAt(i).locked, net.foundAt(i).ssid);
       hostf("NET end");
     }
     Clock own = wall;
-    if ((net.ownTime() || !haveData) && net.wallTime(own, haveData ? host24 : net.is24Hour())) {
+    if ((net.ownTime() || !haveData) && net.wallTime(own, net.is24Hour())) {
       if (haveData) strlcpy(own.city, wall.city, sizeof own.city);
       if (strcmp(own.time, wall.time) || strcmp(own.ampm, wall.ampm) || strcmp(own.day, wall.day) || strcmp(own.city, wall.city)) dirty |= (page == PAGE_HOME || page == PAGE_STATS) && !showVolume;
       wall = own;
     }
-    if (!haveData || !hostWeather || net.ownWeather()) {
-      if (net.weatherReady() && (strcmp(wall.temp, netWeather.temp) || strcmp(wall.sky, netWeather.sky) || strcmp(wall.wind, netWeather.wind) || wall.icon != netWeather.icon)) {
-        strlcpy(wall.temp, netWeather.temp, sizeof wall.temp);
-        strlcpy(wall.sky, netWeather.sky, sizeof wall.sky);
-        strlcpy(wall.range, netWeather.range, sizeof wall.range);
-        strlcpy(wall.wind, netWeather.wind, sizeof wall.wind);
-        wall.icon = netWeather.icon;
-        for (int i = 0; i < FORECAST_DAYS; i++) forecast[i] = netWeather.days[i];
-        dirty |= page == PAGE_HOME && !showVolume;
+    if (newWeather) {
+      weatherToldAt = millis() | 1;
+      strlcpy(wall.temp, netWeather.temp, sizeof wall.temp);
+      strlcpy(wall.sky, netWeather.sky, sizeof wall.sky);
+      strlcpy(wall.range, netWeather.range, sizeof wall.range);
+      strlcpy(wall.wind, netWeather.wind, sizeof wall.wind);
+      wall.icon = netWeather.icon;
+      for (int i = 0; i < FORECAST_DAYS; i++) forecast[i] = netWeather.days[i];
+      dirty |= page == PAGE_HOME && !showVolume;
+    }
+    if (weatherToldAt && epochNow()) weatherSeen = epochNow() - (millis() - weatherToldAt) / 1000, weatherToldAt = 0;
+    if (weatherSeen != weatherSaved && weatherSeen && (weatherSeen - weatherSaved > 1800 || (!haveData && net.state() != NET_ONLINE))) {  // seldom: the memory wears
+      if (auto *keep = new (std::nothrow) SavedWeather) {
+        keep->seen = weatherSaved = weatherSeen;
+        keep->clock = wall;
+        for (int i = 0; i < FORECAST_DAYS; i++) keep->days[i] = forecast[i];
+        settings.putBytes("weatherLast", keep, sizeof *keep);
+        delete keep;
       }
     }
   }
@@ -2798,6 +2882,12 @@ void loop() {
   diceStep();
   if (listGlide.step(listScroll, listSelected, 24, millis()) && page == PAGE_SETTINGS && listFlow() && !panel) dirty = true;
   if (settingsGlide.step(settingsScroll, settingsSelected, 24, millis()) && page == PAGE_SETTINGS && !panel) dirty = true;
+  static int flownPast = 0;  // a tick for every entry that flies by, as when the ring is turned
+  if (const ShownList l = shownList(); l.glide) {
+    const int at = constrain((int)lroundf(*l.scroll), l.first, l.last);
+    if (at != flownPast && l.glide->flying && !panel) haptic(EFFECT_TICK), lastActivity = millis();
+    flownPast = at;
+  }
   static Flow flowWas = FLOW_NONE;
   static bool onSettings = false;
   if (flow != flowWas && onSettings && page == PAGE_SETTINGS && (flow == FLOW_NONE || listFlow())) listLift = flow == FLOW_NONE ? -1 : 1, liftGlide = Glide();

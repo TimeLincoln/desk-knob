@@ -30,7 +30,7 @@ the Wi-Fi address.
 ## Time and weather
 
 The knob's own time, from the internet, goes first while its Wi-Fi is connected. Otherwise it shows the computer's (`C` lines), and with
-neither it keeps counting from the last time it knew.
+neither it keeps counting from the last time it knew (`Z <seconds since 1970> <seconds east of UTC>`, which the computer sends with `C`).
 
 The weather goes the same way: the knob asks open-meteo.com itself every 15 minutes, and shows the computer's (`W` and `F` lines) while its
 Wi-Fi is off or its last answer is over 45 minutes old.

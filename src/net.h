@@ -9,6 +9,7 @@
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <mbedtls/platform.h>
+#include <sys/time.h>
 #include <time.h>
 #include "ui.h"
 
@@ -44,6 +45,7 @@ class Net {
     fahrenheit = p.getBool("fahrenheit", true);
     clock24 = p.getBool("clock24", false);
     p.getString("place", chosen, sizeof chosen);
+    if (p.isKey("utcOffset")) setZone(p.getInt("utcOffset"));  // the clock itself runs on through a restart, though not without power
     lock = xSemaphoreCreateMutex();
     // A secure connection wants two blocks of over 16 KB, which the fast memory does not have left: they go in the big one.
     mbedtls_platform_set_calloc_free([](size_t n, size_t size) -> void * { return heap_caps_calloc_prefer(n, size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); },
@@ -69,6 +71,15 @@ class Net {
     prefs->putString("place", chosen);
     locate = true;
     return true;
+  }
+  // A computer's clock and time zone: the knob goes on from there when the computer leaves. Its own, from the internet, goes first.
+  void setTime(uint32_t epoch, int offset) {
+    if (ownTime() || epoch < 1700000000 || abs(offset) > 15 * 3600) return;
+    if (offset != utcOffset || !zoneKnown) setZone(offset);
+    if (labs((long)(time(nullptr) - (time_t)epoch)) > 1) {
+      const timeval now = {(time_t)epoch, 0};
+      settimeofday(&now, nullptr);
+    }
   }
   bool weatherReady() const { return haveWeather; }
   bool timeReady() const { return zoneKnown && time(nullptr) > 1700000000; }  // the time zone comes with the weather
@@ -163,6 +174,17 @@ class Net {
   }
 
  private:
+  void setZone(int offset) {
+    if (!zoneKnown || offset != utcOffset) {
+      if (prefs->getInt("utcOffset", -1) != offset) prefs->putInt("utcOffset", offset);
+      utcOffset = offset;
+    }
+    char zone[24];  // the sign is the other way round here: hours behind
+    snprintf(zone, sizeof zone, "UTC%c%d:%02d", offset > 0 ? '-' : '+', abs(offset) / 3600, abs(offset) / 60 % 60);
+    setenv("TZ", zone, 1);
+    tzset();
+    zoneKnown = true;
+  }
   Preferences *prefs = nullptr;
   SemaphoreHandle_t lock;
   char ssid[33] = "", pass[65] = "", where[32] = "", chosen[64] = "";
@@ -245,6 +267,7 @@ class Net {
       }
       current = NET_ONLINE;
       configTime(utcOffset, 0, "pool.ntp.org", "time.nist.gov");
+      refreshAt = 0;  // what is shown may be older, or a computer's
       while (!restart && WiFi.status() == WL_CONNECTED) {
         if (locate || ((!located || !placeFresh) && millis() - triedAt > 15000)) findPlace();  // a search that failed is tried again
         if (located && (millis() > refreshAt || !refreshAt)) {
@@ -373,9 +396,8 @@ class Net {
     if (now.isNull() || day.isNull()) return false;
     const int offset = d["utc_offset_seconds"] | 0;
     if (offset != utcOffset || !timeReady()) {
-      utcOffset = offset;
+      setZone(offset);
       configTime(offset, 0, "pool.ntp.org", "time.nist.gov");
-      zoneKnown = true;
     }
     NetWeather w;
     const int code = now["weather_code"] | 0;

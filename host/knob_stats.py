@@ -8,6 +8,7 @@ Lines sent:
   M <title>\t<artist>       (playing or paused; both empty if nothing)
   J <position s, -1 unknown> <length s> <playing> <can seek> <live: 1 if the length is only how far a stream has got>
   C <time>\t<AM|PM>\t<weekday, month>\t<day>\t<city>
+  Z <seconds since 1970> <seconds east of UTC>   (to go on from when the PC leaves)
   W <temp>\t<sky>\t<high and low>\t<icon>\t<wind>   (empty until known)
   F <day>\t<high>\t<low>\t<chance of rain>\t<icon>, three times   (forecast)
   N <app>\t<title>\t<text>           (a new desktop notification)
@@ -161,6 +162,11 @@ def clock_line(config):
     if config.get("clock", 12) == 24:
         return f"C {time.strftime('%H:%M', now)}\t\t{date}\n"
     return f"C {now.tm_hour % 12 or 12}:{now.tm_min:02}\t{'AM' if now.tm_hour < 12 else 'PM'}\t{date}\n"
+
+
+def zone_line():
+    now = time.time()
+    return f"Z {int(now)} {time.localtime(now).tm_gmtoff}\n"
 
 
 class Weather:
@@ -803,6 +809,7 @@ class Program:
         self.send(self.media.lines())
         self.send_cover()
         self.send(clock_line(self.config))
+        self.send(zone_line())
         self.send(self.weather.line())
         self.send(usage_line(self.config))
         self.send(usage_known_line())

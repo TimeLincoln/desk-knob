@@ -88,6 +88,7 @@ class BleLink : public NimBLEServerCallbacks {
     // as it can be, and until then that device is turned away.
     forgetAddr = a;
     forgetPending = true;
+    forgetTriedAt = 0;
     forgetUntil = millis() + 15000;
     if (up && a == peerAddress) server->disconnect(peerHandle);
     tryForget();
@@ -167,7 +168,17 @@ class BleLink : public NimBLEServerCallbacks {
   // Call from the main loop: closes pairing mode when its time is up.
   void tryForget() {
     if (!forgetPending) return;
-    if ((up && peerAddress == forgetAddr) || !NimBLEDevice::deleteBond(forgetAddr)) {
+    if (up && peerAddress == forgetAddr) {  // still hanging up
+      if ((int32_t)(millis() - forgetUntil) > 0) forgetPending = false;
+      return;
+    }
+    if (forgetTriedAt && millis() - forgetTriedAt < 200) return;
+    forgetTriedAt = millis() | 1;
+    NimBLEDevice::getAdvertising()->stop();  // the library refuses to delete a bond while the knob is advertising
+    const bool gone = NimBLEDevice::deleteBond(forgetAddr) || !NimBLEDevice::isBonded(forgetAddr);
+    if (gone) forgetPending = false;  // before it can be found again
+    advertise();
+    if (!gone) {
       if ((int32_t)(millis() - forgetUntil) > 0) forgetPending = false;
       return;
     }
@@ -238,6 +249,7 @@ class BleLink : public NimBLEServerCallbacks {
   NimBLEAddress forgetAddr;
   bool forgetPending = false;
   uint32_t forgetUntil = 0;
+  uint32_t forgetTriedAt = 0;
   bool phone = false, on = false, started = false, up = false, asking = false, changed = false;
   uint32_t pairingUntil = 0, askPin = 0;
   uint8_t buttons = 0, battery = 100;

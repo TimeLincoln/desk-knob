@@ -31,7 +31,7 @@ for path in (HERE, os.path.join(HERE, "..", "host")):  # installed next to the s
 
 import knob_config  # noqa: E402
 import knob_stats  # noqa: E402
-from knob_stats import Alarms, Cover, Device, Memos, Weather, clean, clock_line, usage_known_line, usage_line  # noqa: E402
+from knob_stats import Alarms, Cover, Device, Memos, Weather, clean, clock_line, usage_known_line, usage_line, zone_line  # noqa: E402
 
 try:
     import psutil
@@ -486,6 +486,7 @@ class Program:
         self.send(self.media.lines())
         self.send_cover()
         self.send(clock_line(self.config))
+        self.send(zone_line())
         self.send(self.weather.line())
         self.send(usage_line(self.config))
         self.send(usage_known_line())
