@@ -27,16 +27,21 @@
 #include "ui.h"
 #include "net.h"
 #include "ble.h"
+#include "display.h"
+#include "motion.h"
+#include "power.h"
+#include "usage.h"
 #include <JPEGDEC.h>
 
 // Pins from the board schematic.
 constexpr int PIN_KNOB_CW = 8;
 constexpr int PIN_KNOB_CCW = 7;
-constexpr int PIN_TOUCH_RST = 10;
+constexpr int PIN_TOUCH_RST = 10, PIN_TOUCH_INT = 9;
 constexpr int PIN_SDA = 11;
 constexpr int PIN_SCL = 12;
 constexpr int PIN_LCD_CS = 14, PIN_LCD_SCK = 13, PIN_LCD_RST = 21, PIN_BACKLIGHT = 47;
 constexpr int PIN_LCD_D0 = 15, PIN_LCD_D1 = 16, PIN_LCD_D2 = 17, PIN_LCD_D3 = 18;
+constexpr int PIN_BATTERY = 1;  // half the battery's voltage
 constexpr uint8_t TOUCH_ADDR = 0x15;   // CST816
 constexpr uint8_t HAPTIC_ADDR = 0x5A;  // DRV2605
 
@@ -62,12 +67,13 @@ bool padKeyPressed = false;  // a finger is on its button
 std::atomic<int> knobSteps{0};
 
 Arduino_DataBus *bus =
-    new Arduino_ESP32QSPI(PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_D0, PIN_LCD_D1, PIN_LCD_D2, PIN_LCD_D3);
+    new Arduino_ESP32QSPI(PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_D0, PIN_LCD_D1, PIN_LCD_D2, PIN_LCD_D3, true);
 bool bluetoothFirst = false;  // which link to use when both are there: USB by default
 bool showUsage = true;  // the Claude limits as bars round the clock
 bool usbOnTop = true;  // turns the picture and touch half way round
 Arduino_TFT *lcd = new Arduino_ST77916(bus, PIN_LCD_RST, 0, true, SCREEN, SCREEN, 0, 0, 0, 0,
                                        st77916_150_init_operations, sizeof(st77916_150_init_operations));
+Display screen;  // sends the pictures, once lcd has started the display
 uint16_t *frame = nullptr;
 
 int page = PAGE_HOME;
@@ -75,7 +81,16 @@ Preferences settings;
 Stats stats;
 Clock wall;
 Day forecast[FORECAST_DAYS];
-Usage usage;
+Usage usage;             // as shown
+UsageKnown usageKnown;   // the last report, kept through a restart
+bool usageSaved = true;
+uint32_t usageSavedAt = 0, computerEpoch = 0, computerEpochAt = 0;
+
+// Seconds since 1970, from the internet or else the last computer that said so; 0 if neither has.
+uint32_t epochNow() {
+  const time_t own = time(nullptr);
+  return own > 1700000000 ? (uint32_t)own : computerEpoch ? computerEpoch + (millis() - computerEpochAt) / 1000 : 0;
+}
 Net net;
 NetWeather netWeather;  // the latest from the knob's own WiFi
 
@@ -88,12 +103,19 @@ bool timerRunning = false;
 bool timerView = false;    // the timer is showing in place of the clock
 bool forecastView = false;  // so is the forecast
 int settingsSelected = 0;  // the setting the knob has chosen
-enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD, FLOW_WIFI, FLOW_SECURITY, FLOW_NAME, FLOW_BT, FLOW_PAIRCODE };  // the Wi-Fi menu and joining a network, from the settings page
+enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD, FLOW_WIFI, FLOW_SECURITY, FLOW_NAME, FLOW_BT, FLOW_PAIRCODE, FLOW_BATTERY,
+            FLOW_PLACE, FLOW_PLACEFIND, FLOW_PLACEWAIT, FLOW_PLACES };  // the menus opened from the settings page. PLACE: where the weather is for; typing a city or ZIP code, the search, what it found
 Flow flow = FLOW_NONE;
 int listSelected = 0, chosen = 0;  // chosen: the network picked from the list, -1 for one typed in (hidden)
 char hiddenName[33] = "";  // the name typed for a hidden network
 float listScroll = 0;
+Glide listGlide, settingsGlide, memoGlide, liftGlide, volumeGlide;
+float listLift = 0;      // a list on its way in
+float volumeRing = -1;   // the volume ring on its way to the volume
+char rollFrom[8] = "";   // the time before the last change
+uint32_t rollAt = 0;     // when it changed, 0 = not changing
 char typed[64] = "";
+uint32_t placeAskedAt = 0;
 int keyGroup = -1, keyMode = 0, keyHot = -1;
 bool keyShow = false;  // the password in plain text  // the keyboard: the group open (-1 for the nine), and capitals
 float settingsScroll = 0;  // the one in the middle of the list; between two while it glides
@@ -115,6 +137,7 @@ bool slideToPage = false;  // the sideways slide is a page change with the ring:
 int slidePage = 0;
 bool sliding = false, slideHeld = false, slideSideways = false;  // sideways: the forecast or timer being swiped away off the clock
 float slideX = 0, slideTarget = 0;  // offset of what is on screen, right or down
+float slideSpeed = 0;  // pixels a second, once let go
 uint16_t *sideFrame[2] = {};        // the notification panel (what comes in from the top) and the app menu (from the bottom), drawn ahead of time
 uint16_t *clockFrame = nullptr;     // the clock under the forecast or timer
 uint32_t sideKey[2] = {};           // what each side frame holds (a hash of what it shows); 0 = nothing worth keeping
@@ -133,6 +156,7 @@ bool usbUp = false, linkUp = false;  // linkUp: a computer is there (USB, or Blu
 bool phoneUp = false;  // a phone is connected (Bluetooth set to be a phone's)
 uint32_t linkSeenAt = 0;
 BleLink ble;
+Power power;
 bool appUp = false;  // the phone's companion app is connected over Bluetooth, and has said so
 char phoneName[24] = "";
 // The camera screen: the phone's camera settings as it last said them, the photo it sent, and whether that photo is showing.
@@ -172,7 +196,7 @@ void sendClick() {
 }
 void sendType(int c) {  // an ASCII character, or the USB keyboard library's KEY_BACKSPACE and KEY_RETURN
   if (useBle()) ble.type(c == KEY_BACKSPACE ? '\b' : c == KEY_RETURN ? '\n' : (char)c);
-  else sendType(c);
+  else if (hid.ready()) pcKeyboard.write(c);
 }
 // A line to whoever is on the other end: the USB serial port, and the phone app over Bluetooth.
 void hostf(const char *format, ...) {
@@ -184,6 +208,100 @@ void hostf(const char *format, ...) {
   Serial.println(text);
   if (Stream *line = ble.line()) line->println(text);
 }
+volatile uint32_t touchSignalUs = 0, touchSignals = 0;  // when the touch chip last had something to say, and how often it has
+
+// Drawing (see canvas.h): a page is recorded, compared with what its buffer holds, and the changed areas are drawn by both cores.
+Recorder recorder;
+struct DrawState {  // in the big memory: the fast one is needed for Wi-Fi and Bluetooth
+  Tiles onScreen;  // what the display shows
+  struct { uint16_t *pixels; Tiles tiles; } holding[4];  // what each buffer holds
+  Area areas[AREAS_MAX];
+  std::atomic<bool> drawn[AREAS_MAX];
+} *state = nullptr;
+struct {
+  int count = 0;
+  std::atomic<int> next{0};
+  uint16_t *into = nullptr;
+  bool live = false;  // each area goes to the display as soon as it is drawn
+  int sent = 0;
+  TaskHandle_t helper = nullptr;
+  SemaphoreHandle_t done = nullptr;
+} work;
+uint32_t recordUs = 0, drawUs = 0, sendUs = 0, changedPixels = 0;  // the last picture
+
+Tiles &tilesOf(uint16_t *pixels) {
+  for (auto &h : state->holding)
+    if (h.pixels == pixels) return h.tiles;
+  return state->holding[0].tiles;  // not reached: every buffer is listed at the start
+}
+
+void sendArea(const Area &a) {
+  screen.picture(work.into, a.x, a.y, a.w, a.h);
+  changedPixels += a.w * a.h;
+}
+
+void drawAreas(bool sends) {
+  Ui ui(work.into);
+  for (int i; (i = work.next++) < work.count;) {
+    ui.play(recorder, state->areas[i]);
+    state->drawn[i] = true;
+    while (sends && work.live && work.sent < work.count && state->drawn[work.sent]) sendArea(state->areas[work.sent++]);
+  }
+}
+
+void drawHelper(void *) {  // the other core's share
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    drawAreas(false);
+    xSemaphoreGive(work.done);
+  }
+}
+
+// Draw into ui; the picture is in the buffer once this goes out of scope.
+struct Drawing {
+  uint16_t *into;
+  uint32_t startUs = micros();
+  Ui ui{recorder};
+  explicit Drawing(uint16_t *buffer) : into(buffer) {}
+  ~Drawing() {
+    const uint32_t t0 = micros();
+    Tiles &held = tilesOf(into);
+    work.into = into;
+    work.live = into == frame && !memcmp(&held, &state->onScreen, sizeof held);
+    work.sent = 0;
+    work.count = changedAreas(recorder.tiles, held, state->areas, 8);
+    for (int i = 0; i < work.count; i++) state->drawn[i] = false;
+    work.next = 0;
+    changedPixels = 0;
+    const bool both = work.count > 1 && work.helper;
+    if (both) xTaskNotifyGive(work.helper);
+    drawAreas(true);
+    if (both) xSemaphoreTake(work.done, portMAX_DELAY);
+    while (work.live && work.sent < work.count) sendArea(state->areas[work.sent++]);
+    held = recorder.tiles;
+    if (recorder.full) held.forget(), Serial.println("DRAW: the page has more shapes than there is room for");
+    if (work.live) state->onScreen = held;
+    recordUs = t0 - startUs;
+    drawUs = micros() - t0;
+  }
+};
+
+// Sends what differs from what the display shows (nothing, if it went out as it was drawn).
+void present() {
+  const uint32_t t0 = micros();
+  const Tiles &now = tilesOf(frame);
+  const int n = changedAreas(now, state->onScreen, state->areas);
+  work.into = frame;
+  for (int i = 0; i < n; i++) {
+    Area a = state->areas[i];
+    while (i + 1 < n && state->areas[i + 1].x == a.x && state->areas[i + 1].w == a.w && state->areas[i + 1].y == a.y + a.h) a.h += state->areas[++i].h;  // whole blocks in one go
+    sendArea(a);
+  }
+  screen.wait();
+  state->onScreen = now;
+  sendUs = micros() - t0;
+}
+
 bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS || p == PAGE_SCROLL ? linkUp : true; }
 int shownPages(int *list) {
   int n = 0;
@@ -220,6 +338,9 @@ bool scrubSent = true;
 constexpr uint32_t SCRUB_SEND_MS = 250, SCRUB_HOLD_MS = 2000;
 uint32_t lastData = 0, lastActivity = 0, volumeShownAt = 0;
 bool haveData = false, dirty = true;
+bool notifyWanted = true;  // show the computer's notifications: kept here, the computer leaves them out
+bool hostWeather = false, host24 = false;  // the computer sends weather; it writes the time in 24 hours
+int scanFor = 0;  // a computer or phone asked which networks are near
 bool showVolume = false;  // volume briefly shown over the page
 
 // Not quadrature: each direction has its own line, which pulses low per detent.
@@ -709,8 +830,8 @@ bool memoArrivalDone = false;  // the card was looked at when the page was chose
 bool revealDragging = false;  // a finger is sliding the memo
 bool memoRevealed = false;  // the middle memo has been swiped to show its delete button
 float memoRevealNow = 0;    // 0 to 1, glides towards that
-bool listFlow() { return flow == FLOW_LIST || flow == FLOW_WIFI || flow == FLOW_SECURITY || flow == FLOW_BT; }  // flows that are a scrolling list (listSelected)
-bool typingFlow() { return flow == FLOW_PASSWORD || flow == FLOW_NAME; }
+bool listFlow() { return flow == FLOW_LIST || flow == FLOW_WIFI || flow == FLOW_SECURITY || flow == FLOW_BT || flow == FLOW_BATTERY || flow == FLOW_PLACE || flow == FLOW_PLACES; }  // flows that are a scrolling list (listSelected)
+bool typingFlow() { return flow == FLOW_PASSWORD || flow == FLOW_NAME || flow == FLOW_PLACEFIND; }
 int wifiRowIds[3];  // the Wi-Fi menu's rows: 0 the switch, 1 the saved network, 2 join a network
 int wifiRowCount() {
   int n = 0;
@@ -732,7 +853,7 @@ int btRowCount() {
   }
   return n;
 }
-int flowCount() { return flow == FLOW_LIST ? net.foundCount() + 1 : flow == FLOW_WIFI ? wifiRowCount() : flow == FLOW_BT ? btRowCount() : 2; }  // the last network row is "Hidden network"
+int flowCount() { return flow == FLOW_LIST ? net.foundCount() + 1 : flow == FLOW_WIFI ? wifiRowCount() : flow == FLOW_BT ? btRowCount() : flow == FLOW_BATTERY ? (int)Power::ROWS : flow == FLOW_PLACES ? net.placeCount() : 2; }  // the last network row is "Hidden network"
 uint32_t hpShownAt = 0, hpSaveAt = 0;  // the volume is kept two seconds after the last change
 int headphoneVolume = 30;  // 0 to 100, kept
 volatile bool playStop = false, playPaused = false, playBusy = false, playFinished = false;
@@ -872,7 +993,74 @@ uint8_t pendingIcon[NOTE_ICON * NOTE_ICON];  // an icon that came ahead of its n
 uint16_t pendingColor = 0;
 bool iconWaiting = false;
 
+void setUsbOnTop(bool top) {
+  settings.putBool("usbOnTop", usbOnTop = top);
+  screen.turn(usbOnTop), state->onScreen.forget();
+}
+
+// The settings live here; a computer or phone reads them ("CFG?") and asks for changes ("SET <name>\t<value>"). See docs/settings.md.
+void reportSettings() {
+  auto flag = [](const char *name, bool value, const char *key) { hostf("CFG %s\t%d\t%d", name, value, settings.isKey(key)); };  // the last: was it ever chosen
+  flag("time24", net.is24Hour(), "clock24");
+  flag("fahrenheit", net.fahrenheitUnits(), "fahrenheit");
+  flag("usbtop", usbOnTop, "usbOnTop");
+  flag("usage", showUsage, "usage");
+  flag("notify", notifyWanted, "notify");
+  flag("btfirst", bluetoothFirst, "btFirst");
+  hostf("CFG place\t%s\t%d", net.chosenPlace(), settings.isKey("place"));
+  hostf("CFG found\t%s\t1", net.place());  // the name of the place in use, also when it is found automatically
+  hostf("CFG wifi\t%d %d\t%s", net.isEnabled(), net.state(), net.network());
+  hostf("CFG bt\t%d %d %d\t%s", ble.enabled(), ble.phoneMode(), ble.pairingSecondsLeft(), ble.connected() ? ble.peer() : "");
+  for (int i = 0; ble.enabled() && i < ble.bondCount() && i < BLE_BONDS_MAX; i++) {
+    char address[20], label[24];
+    ble.bondAddress(i, address, sizeof address);
+    ble.bondLabel(i, label, sizeof label);
+    hostf("CFG bond\t%s %d\t%s", address, ble.bondIsConnected(i), label);
+  }
+  hostf("CFG end");
+}
+
+void changeSetting(const char *name, const char *value) {
+  const bool on = value[0] == '1';
+  auto is = [&](const char *n) { return !strcmp(name, n); };
+  if (is("time24")) net.setClock24(on);
+  else if (is("fahrenheit")) net.setFahrenheit(on);
+  else if (is("usbtop")) setUsbOnTop(on);
+  else if (is("usage")) settings.putBool("usage", showUsage = on), clockUnderReady = false;
+  else if (is("notify")) settings.putBool("notify", notifyWanted = on);
+  else if (is("btfirst")) settings.putBool("btFirst", bluetoothFirst = on);
+  else if (is("place")) net.setPlace(value);
+  else if (is("wifi")) net.setEnabled(on);
+  else if (is("scan")) net.requestScan(), scanFor = 1;
+  else if (is("bt")) ble.setEnabled(on);
+  else if (is("pairing")) ble.setPairing(on);
+  else if (is("unbond")) {
+    for (int i = 0; i < ble.bondCount() && i < BLE_BONDS_MAX; i++) {
+      char address[20];
+      ble.bondAddress(i, address, sizeof address);
+      if (!strcmp(address, value)) {
+        ble.forget(i);
+        break;
+      }
+    }
+  } else if (is("btphone") && on != ble.phoneMode()) {  // what the knob offers changes, so Bluetooth starts again, and the pairings go
+    ble.setPhoneMode(on);
+    reportSettings();
+    delay(300);
+    ESP.restart();
+  }
+  if (page == PAGE_SETTINGS && listFlow()) listSelected = constrain(listSelected, 0, flowCount() - 1), memoRevealed = false;
+  dirty = true;
+  reportSettings();
+}
+
 void parseLine(char *line) {
+  if (!strcmp(line, "CFG?")) return reportSettings();
+  if (!strncmp(line, "SET ", 4)) {
+    char *value = strchr(line, '\t');
+    if (value) *value++ = 0, changeSetting(line + 4, value);
+    return;
+  }
   if (line[0] == 'S' && line[1] == 'D' && (!line[2] || line[2] == ' ')) return sdReport(line[2] ? line + 3 : "/");
   if (line[0] == 'M' && (line[1] == 'L' || line[1] == 'G' || line[1] == 'X') && (!line[2] || line[2] == ' ')) {
     memoCommand(line[1], line[2] ? line + 3 : "");
@@ -910,6 +1098,7 @@ void parseLine(char *line) {
     if (tab) *tab = 0;
     net.setNetwork(line[4] ? line + 5 : "", tab ? tab + 1 : "");
     if (page == PAGE_SETTINGS) dirty = true;
+    reportSettings();
     return;
   } else if (line[0] == 'G' && line[1] == ' ') {  // a cover is coming: "G <width> <height>", or "G 0 0" when there is none
     int w, h;
@@ -973,6 +1162,7 @@ void parseLine(char *line) {
     mediaLength = length;
     mediaCanSeek = seek && length > 0 && at >= 0;
   } else if (line[0] == 'F' && line[1] == ' ') {
+    if (net.ownWeather() || (!hostWeather && net.weatherReady())) return;
     char *rest = line + 2;
     bool changed = false;
     for (Day &d : forecast) {
@@ -983,18 +1173,9 @@ void parseLine(char *line) {
       changed |= takeIcon(rest, d.icon);
     }
     if (changed && page == PAGE_HOME && forecastView && !showVolume) dirty = true;
-  } else if (line[0] == 'U' && line[1] == ' ') {
-    char *rest = line + 2, five[8] = "", seven[8] = "";
-    takeField(rest, five, sizeof five);
-    bool changed = takeField(rest, usage.fiveReset, sizeof usage.fiveReset);
-    takeField(rest, seven, sizeof seven);
-    changed |= takeField(rest, usage.sevenReset, sizeof usage.sevenReset);
-    changed |= takeField(rest, usage.note, sizeof usage.note);
-    int f = five[0] ? atoi(five) : -1, s = seven[0] ? atoi(seven) : -1;
-    changed |= f != usage.fiveHour || s != usage.sevenDay;
-    usage.fiveHour = f;
-    usage.sevenDay = s;
-    if (changed && page == PAGE_HOME && !forecastView && !timerView && !showVolume) dirty = true;
+  } else if (line[0] == 'U' && line[1] == 'L') {
+    if (usageKnown.parse(line, computerEpoch)) usageSaved = false;
+    computerEpochAt = millis();
   } else if (line[0] == 'A' && line[1] == ' ') {
     startRinging(line + 2);
   } else if (line[0] == 'T' && line[1] == ' ') {
@@ -1008,6 +1189,7 @@ void parseLine(char *line) {
     lastActivity = millis();
     dirty = true;
   } else if (line[0] == 'X' && line[1] == ' ') {  // for testing: slide a panel (u, d)
+    lastActivity = millis();
     if (line[2] == 'u' || line[2] == 'd') slideTo(line[2] == 'u' ? 1 : -1);
   } else if (line[0] == 'Y' && line[1] == ' ') {  // for testing: turn the knob
     knobSteps += atoi(line + 2);
@@ -1025,14 +1207,27 @@ void parseLine(char *line) {
       }
       Serial.printf("DICE d%d %d-%d mean %.2f, showing %d\n", DICE_SIDES[i], low, high, sum / 5000.0f, diceShown[i]);
     }
+  } else if (line[0] == 'B' && !line[1]) {  // for testing: draw and send all of it again
+    tilesOf(frame).forget(), state->onScreen.forget();
+    dirty = true;
   } else if (line[0] == '?') {
+    Serial.printf("DRAW record %lu us, draw %lu us, send %lu us, %lu%% changed, %d shapes, touch signals %lu, free %u (least %u) + %u, helper stack %u, network %d, bluetooth %s\n", (unsigned long)recordUs, (unsigned long)drawUs, (unsigned long)sendUs,
+                  (unsigned long)(changedPixels * 100 / (SCREEN * SCREEN)), recorder.count, (unsigned long)touchSignals, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(), work.helper ? (unsigned)uxTaskGetStackHighWaterMark(work.helper) : 0, (int)net.state(), ble.enabled() ? "on" : "off");
     Serial.printf("FRAME %lu ms, usb %s, sliding %lu us, page %d panel %d\n", (unsigned long)frameMs, usbOnTop ? "top" : "bottom",
                   (unsigned long)slideUs, page, (int)panel);
+    Serial.printf("USAGE 5h %d%% %s, 7d %d%% %s, %s\n", usage.fiveHour, usage.fiveReset, usage.sevenDay, usage.sevenReset, usage.live > 0.5f ? "live" : "grey");
+    Serial.printf("CLOCK %s, web %d, largest block %u, weather %s from %s, time from %s\n", wall.time, net.lastAnswer(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), wall.temp, net.ownWeather() ? "wifi" : haveData && hostWeather ? "the computer" : "the knob itself", net.ownTime() ? "wifi" : haveData ? "the computer" : "the knob itself");
+    Serial.printf("POWER %s, pin %d mV, battery %d%% (%d mV, %lu s ago), usb %d, bluetooth %d, up %lu s\n", power.external ? "cable" : "battery", power.pinMv,
+                  power.percent, power.batteryMv, power.batteryMv ? (unsigned long)(millis() - power.batteryAt) / 1000 : 0, usbUp, ble.connected(), (unsigned long)millis() / 1000);
+  } else if (!strncmp(line, "FIND ", 5)) {  // for testing: search for a place as the Location menu does
+    net.searchPlaces(line + 5);
+    for (int i = 0; i < 250 && !net.placesDone(); i++) delay(100);
+    for (int i = 0; net.placesDone() && i < net.placeCount(); i++) Serial.printf("PLACE %s, %s\n", net.placeAt(i).name, net.placeAt(i).region);
+    Serial.printf("PLACE end%s\n", net.placesFailed() ? ", no answer" : "");
   } else if (line[0] == 'R' && line[1] == ' ') {
     const bool top = line[2] == '1';
     if (top == usbOnTop) return;
-    settings.putBool("usbOnTop", usbOnTop = top);
-    lcd->setRotation(usbOnTop ? 2 : 0);
+    setUsbOnTop(top);
     lastActivity = millis();
     dirty = true;
   } else if (line[0] == 'N' && line[1] == 'I' && line[2] == ' ') {  // "NI <rgb565 as 4 hex digits> <32 x 32 mask, base 64>": the icon for the next N
@@ -1077,11 +1272,18 @@ void parseLine(char *line) {
     char *rest = line + 2;
     bool changed;
     if (line[0] == 'C') {
-      changed = takeField(rest, wall.time, sizeof wall.time);
-      changed |= takeField(rest, wall.ampm, sizeof wall.ampm);
-      changed |= takeField(rest, wall.date, sizeof wall.date);
-      changed |= takeField(rest, wall.day, sizeof wall.day);
-      changed |= takeField(rest, wall.city, sizeof wall.city);
+      Clock sent = wall;
+      changed = takeField(rest, sent.time, sizeof sent.time);
+      changed |= takeField(rest, sent.ampm, sizeof sent.ampm);
+      changed |= takeField(rest, sent.date, sizeof sent.date);
+      changed |= takeField(rest, sent.day, sizeof sent.day);
+      changed |= takeField(rest, sent.city, sizeof sent.city);
+      host24 = !sent.ampm[0];
+      if (!sent.city[0]) strlcpy(sent.city, net.place(), sizeof sent.city);
+      if (net.ownTime()) changed = strcmp(wall.city, sent.city), strlcpy(wall.city, sent.city, sizeof wall.city);  // the knob's own time goes first
+      else wall = sent;
+    } else if (hostWeather = *rest && *rest != '\t'; net.ownWeather() || (!hostWeather && net.weatherReady())) {
+      changed = false;  // the knob's own weather goes first, and stays if the computer has none
     } else {
       changed = takeField(rest, wall.temp, sizeof wall.temp);
       changed |= takeField(rest, wall.sky, sizeof wall.sky);
@@ -1212,7 +1414,10 @@ void readSerial() {
 }
 
 void drawPage(uint16_t *into, int p) {
-  Ui ui(into);
+  Drawing drawing(into);
+  Ui &ui = drawing.ui;
+  ui.lift = p == PAGE_SETTINGS ? listLift : 0;
+  if (rollAt) ui.rollFrom = rollFrom, ui.rollMs = millis() - rollAt;
   ui.animMs = millis();  // the weather icons play their loops
   if (p == PAGE_HOME && timerView)
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
@@ -1266,6 +1471,11 @@ void drawPage(uint16_t *into, int p) {
       }
     }
     ui.menu(listScroll, "Bluetooth", rows, n, memoRevealNow);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_BATTERY) {
+    MenuRow rows[Power::ROWS];
+    char values[Power::ROWS][32];
+    for (int i = 0; i < Power::ROWS; i++) power.value(i, values[i], sizeof values[i]), rows[i] = {Power::name(i), values[i], MI_NONE, MK_PLAIN};
+    ui.menu(listScroll, "Battery", rows, Power::ROWS);
   } else if (p == PAGE_SETTINGS && flow == FLOW_PAIRCODE) {
     uint32_t pin = 0;
     ble.confirmWanted(pin);
@@ -1277,6 +1487,21 @@ void drawPage(uint16_t *into, int p) {
     ui.centered(kNumber, 200, code, WHITE);
     ui.centered(kTiny, 250, "Same code on the other device?", GREY);
     ui.centered(kTiny, 274, "Tap to pair", GREY);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_PLACE) {
+    const bool online = net.state() == NET_ONLINE, own = net.chosenPlace()[0];
+    const MenuRow rows[2] = {{"Automatic", !online ? "Needs Wi-Fi" : own ? "From your Wi-Fi" : net.place()[0] ? net.place() : "Looking", MI_NONE, online ? MK_PLAIN : MK_DIM},
+                             {"City or ZIP code", !online ? "Needs Wi-Fi" : own ? net.place() : "Search", MI_NONE, online ? MK_PLAIN : MK_DIM}};
+    ui.menu(listScroll, "Location", rows, 2);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_PLACEFIND) {
+    ui.noEye = true;
+    ui.keyboard("City or ZIP code", typed, false, keyGroup, keyMode, keyHot, "Find");
+  } else if (p == PAGE_SETTINGS && flow == FLOW_PLACEWAIT) ui.message("Searching");
+  else if (p == PAGE_SETTINGS && flow == FLOW_PLACES) {
+    MenuRow rows[PLACES_MAX];
+    const int n = net.placeCount();
+    for (int i = 0; i < n; i++) rows[i] = {net.placeAt(i).name, net.placeAt(i).region, MI_NONE, MK_PLAIN};
+    if (n) ui.menu(listScroll, "Choose a place", rows, n);
+    else ui.message(net.placesFailed() ? "No answer" : "Nothing found");
   } else if (p == PAGE_SETTINGS && flow == FLOW_SECURITY) {
     const MenuRow rows[2] = {{"Password", "", MI_NONE, MK_PLAIN}, {"Open", "no password", MI_NONE, MK_PLAIN}};
     ui.menu(listScroll, "Security of the network", rows, 2);
@@ -1302,19 +1527,21 @@ void drawPage(uint16_t *into, int p) {
     if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
-    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkUp, bluetoothFirst, !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired");
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkUp, bluetoothFirst, !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external);
   } else if (!haveData && !(p == PAGE_HOME && net.timeReady())) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
     ui.scrub(title, artist, mediaSeconds(), mediaLength, mediaCanSeek, &art, mediaLive);
   } else if (p == PAGE_MEDIA) ui.media(title, artist, mediaPlaying, mediaSeconds(), mediaLength, mediaCanSeek, mediaLive);
-  else if (p == PAGE_HOME) wall.windDeg = windDegrees(wall.wind), ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr);
+  else if (p == PAGE_HOME) wall.windDeg = windDegrees(wall.wind), ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr),
+      ui.linkSymbols(power.external, usbUp, ble.connected(), unread > 0, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), net.state() == NET_ONLINE);
   else ui.stats(stats);
   ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS);
 }
 
 void drawPanel(uint16_t *into, Panel which) {
-  Ui ui(into);
+  Drawing drawing(into);
+  Ui &ui = drawing.ui;
   if (which == PANEL_QUICK && adjusting) ui.adjust("Brightness", brightness, true, CREAM);
   else if (which == PANEL_QUICK) ui.quickPanel(notes, unread, vibrate, quiet, linkName(), linkUp);
   else {
@@ -1326,23 +1553,21 @@ void drawPanel(uint16_t *into, Panel which) {
 
 void draw() {
   if (!frame) return;
-  Ui ui(frame);
   if (ringing || showNote) {
-    if (ringing) ui.ringing(ringLabel);
-    else ui.notePopup(notes[0]);
-    lcd->draw16bitRGBBitmap(0, 0, frame, SCREEN, SCREEN);
-    return;
-  }
-  if (panel) {
+    Drawing drawing(frame);
+    if (ringing) drawing.ui.ringing(ringLabel);
+    else drawing.ui.notePopup(notes[0]);
+  } else if (panel) {
     drawPanel(frame, panel);
   } else if (showVolume) {
-    if (volume >= 0) ui.volume(volume, muted, mediaPlaying ? title : "", artist);
-    else ui.message("Volume");  // the PC has not reported a level
-    ui.topLine(unread, "");
+    Drawing drawing(frame);
+    if (volume >= 0) drawing.ui.volume(volume, muted, mediaPlaying ? title : "", artist, false, volumeRing);
+    else drawing.ui.message("Volume");  // the PC has not reported a level
+    drawing.ui.topLine(unread, "");
   } else {
     drawPage(frame, page);
   }
-  lcd->draw16bitRGBBitmap(0, 0, frame, SCREEN, SCREEN);
+  present();
 }
 
 // Which way (-1 = down, 1 = up) the screen may be dragged: open a panel, or put it back.
@@ -1381,14 +1606,14 @@ void drawSide(int side) {
 void slideBegin() {
   slideSideways = false;
   sliding = slideHeld = true;
-  slideX = slideTarget = 0;
+  slideX = slideTarget = slideSpeed = 0;
   showVolume = showNote = false;
 }
 
 // Swiping the forecast or the timer away: it follows the finger either way, and the clock is revealed where it was.
 void slideBeginSideways() {
   sliding = slideHeld = slideSideways = true;
-  slideX = slideTarget = 0;
+  slideX = slideTarget = slideSpeed = 0;
   showVolume = showNote = false;
 }
 
@@ -1453,25 +1678,23 @@ void slideDraw() {
       drawClockUnder(clockFrame);
       clockUnderReady = true;
     }
-    constexpr int ROWS = 2;
-    static uint16_t rows[ROWS * SCREEN];
-    lcd->startWrite();
-    lcd->writeAddrWindow(0, 0, SCREEN, SCREEN);
-    for (int y = 0; y < SCREEN; y += ROWS) {
-      for (int k = 0; k < ROWS; k++) {
-        uint16_t *out = rows + k * SCREEN;
+    state->onScreen.forget();
+    screen.area(0, 0, SCREEN, SCREEN);
+    for (int y = 0; y < SCREEN; y += Display::ROWS) {
+      uint16_t *out = screen.buffer();
+      for (int k = 0; k < Display::ROWS; k++, out += SCREEN) {
         const uint16_t *page = frame + (y + k) * SCREEN, *clock = clockFrame + (y + k) * SCREEN;
         if (shift >= 0) {
-          memcpy(out, clock, shift * 2);
-          memcpy(out + shift, page, (SCREEN - shift) * 2);
+          Display::put(out, clock, shift);
+          Display::put(out + shift, page, SCREEN - shift);
         } else {
-          memcpy(out, page - shift, (SCREEN + shift) * 2);
-          memcpy(out + SCREEN + shift, clock + SCREEN + shift, -shift * 2);
+          Display::put(out, page - shift, SCREEN + shift);
+          Display::put(out + SCREEN + shift, clock + SCREEN + shift, -shift);
         }
       }
-      bus->writePixels(rows, ROWS * SCREEN);
+      screen.send(Display::ROWS * SCREEN);
     }
-    lcd->endWrite();
+    screen.wait();
     slideUs = micros() - t0;
     return;
   }
@@ -1481,20 +1704,18 @@ void slideDraw() {
     sideKey[side] = sideWant(side);
   }
   // Both pages go straight to the screen, a few rows at a time.
-  constexpr int ROWS = 2;
-  static uint16_t rows[ROWS * SCREEN];
-  lcd->startWrite();
-  lcd->writeAddrWindow(0, 0, SCREEN, SCREEN);
-  for (int y = 0; y < SCREEN; y += ROWS) {
-    for (int k = 0; k < ROWS; k++) {
-      uint16_t *out = rows + k * SCREEN;
+  state->onScreen.forget();
+  screen.area(0, 0, SCREEN, SCREEN);
+  for (int y = 0; y < SCREEN; y += Display::ROWS) {
+    uint16_t *out = screen.buffer();
+    for (int k = 0; k < Display::ROWS; k++) {
       const int from = y + k - offset;
-      memcpy(out, from < 0 ? sideFrame[0] + (from + SCREEN) * SCREEN
-                  : from < SCREEN ? frame + from * SCREEN : sideFrame[1] + (from - SCREEN) * SCREEN, SCREEN * 2);
+      Display::put(out + k * SCREEN, from < 0 ? sideFrame[0] + (from + SCREEN) * SCREEN
+                                   : from < SCREEN ? frame + from * SCREEN : sideFrame[1] + (from - SCREEN) * SCREEN, SCREEN);
     }
-    bus->writePixels(rows, ROWS * SCREEN);
+    screen.send(Display::ROWS * SCREEN);
   }
-  lcd->endWrite();
+  screen.wait();
   slideUs = micros() - t0;
 }
 
@@ -1512,13 +1733,24 @@ void sendKey(uint16_t usage) {
   consumer.release();
 }
 
-// The touch chip is read every few milliseconds by its own task, so a quick tap is not missed while the screen is being redrawn (a
-// full clock takes over 100 ms): the loop is told what the finger is doing now, and that it touched even if it has already lifted.
+// The touch chip is read by its own task, when it signals a new reading, so a quick tap is not missed while the screen is being redrawn: the loop is told what the finger is doing now, and that it touched even if it has already lifted.
 struct {
   volatile bool valid = false, down = false, sawDown = false;
   volatile int x = 0, y = 0, sawX = 0, sawY = 0;
   volatile bool swipe = false;  // the chip itself saw a vertical swipe during this touch (it keeps tracking when ours loses the start)
 } touchNow;
+
+FingerPath fingerPath;
+portMUX_TYPE fingerLock = portMUX_INITIALIZER_UNLOCKED;
+TaskHandle_t touchHandle = nullptr;
+
+void IRAM_ATTR touchSignal() {
+  touchSignalUs = micros();
+  touchSignals = touchSignals + 1;
+  BaseType_t woken = pdFALSE;
+  if (touchHandle) vTaskNotifyGiveFromISR(touchHandle, &woken);
+  if (woken) portYIELD_FROM_ISR();
+}
 
 bool readTouchChip(bool &down, int &x, int &y, uint8_t &gesture) {
   xSemaphoreTake(i2cLock, portMAX_DELAY);
@@ -1540,11 +1772,23 @@ bool readTouchChip(bool &down, int &x, int &y, uint8_t &gesture) {
 }
 
 void touchTask(void *) {
+  touchHandle = xTaskGetCurrentTaskHandle();
+  pinMode(PIN_TOUCH_INT, INPUT_PULLUP);
+  attachInterrupt(PIN_TOUCH_INT, touchSignal, FALLING);
+  uint32_t readAt = millis();
   for (;;) {
+    // It signals about every 10 ms while a finger is there. The waits are a safety net, short until the first signal shows that it works.
+    const bool signalled = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!touchSignals ? 5 : touchNow.down ? 15 : 30));
+    const uint32_t us = signalled ? touchSignalUs : micros();
     bool down;
     int x, y;
     uint8_t gesture;
     if (readTouchChip(down, x, y, gesture)) {
+      readAt = millis();
+      portENTER_CRITICAL(&fingerLock);
+      if (down && !touchNow.down) fingerPath.clear();
+      if (down) fingerPath.add(us, x, y);
+      portEXIT_CRITICAL(&fingerLock);
       if (gesture == 1 || gesture == 2) touchNow.swipe = true;
       if (down) {
         if (!touchNow.down) touchNow.sawX = x, touchNow.sawY = y, touchNow.sawDown = true, touchNow.swipe = false;  // where it first landed
@@ -1552,15 +1796,26 @@ void touchTask(void *) {
       }
       touchNow.down = down;
       touchNow.valid = true;
+    } else if (touchNow.down && millis() - readAt > 150) {
+      touchNow.down = false;  // it stopped answering: the finger is not left on the screen
     }
-    vTaskDelay(pdMS_TO_TICKS(5));
   }
 }
 
-bool readTouch(bool &down, int &x, int &y) {
+constexpr uint32_t FINGER_DELAY_US = 5000;
+bool readTouch(bool &down, int &x, int &y, float &vx, float &vy) {  // vx, vy: pixels a second, left as they were once it lifts
   if (!touchNow.valid) return false;
   down = touchNow.down;
   x = touchNow.x, y = touchNow.y;
+  if (down) {
+    portENTER_CRITICAL(&fingerLock);
+    const FingerPath path = fingerPath;
+    portEXIT_CRITICAL(&fingerLock);
+    float fx, fy;
+    if (path.where(micros() - FINGER_DELAY_US, fx, fy)) x = constrain((int)lroundf(fx), 0, SCREEN - 1), y = constrain((int)lroundf(fy), 0, SCREEN - 1);
+    path.speed(vx, vy);
+    if (usbOnTop) vx = -vx, vy = -vy;
+  }
   static bool endPending = false;  // after such a short press, where the finger lifted, so a quick flick is still a flick
   if (!down && touchNow.sawDown) {
     down = true, x = touchNow.sawX, y = touchNow.sawY;  // it came and went between two looks: a short press
@@ -1644,7 +1899,7 @@ void panelTap(int x, int y) {
 void pollTouch() {
   static bool wasDown = false, moved = false;
   static int startX, startY, lastX, lastY;
-  static uint32_t startMs, lastMs;
+  static uint32_t startMs;
   static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO, DRAG_LIST, DRAG_REVEAL } drag;
   static int listBase = 0;  // where the selection was when a finger started dragging a list
   static int dragY, dragX;  // where the drag began
@@ -1655,21 +1910,15 @@ void pollTouch() {
   static uint32_t fallbackUntil = 0, settleUntil = 0;
   bool down;
   int x, y;
-  if (!readTouch(down, x, y)) return;
+  if (!readTouch(down, x, y, vx, vy)) return;
   fingerDown = down;
   if (!down) edgeTouch = false;
   else if (!wasDown) {  // a band is switched off while its own panel is showing: the notifications have their own content at the top, the menu at the bottom
     edgeTouch = (y <= EDGE_TOP && panel != PANEL_QUICK) || (y >= EDGE_BOTTOM && panel != PANEL_LAUNCHER);
   }
-  const uint32_t touchMs = millis();
-  if (down && wasDown && touchMs > lastMs) {
-    vy = vy * 0.6f + 0.4f * 1000 * (y - lastY) / (touchMs - lastMs);
-    vx = vx * 0.6f + 0.4f * 1000 * (x - lastX) / (touchMs - lastMs);
-  }
   if (down) {
     lastX = x;
     lastY = y;
-    lastMs = touchMs;
   }
   if (down && !wasDown) {
     startX = x;
@@ -1677,7 +1926,6 @@ void pollTouch() {
     startMs = millis();
     moved = false;
     drag = NO_DRAG;
-    vy = vx = 0;
     if (sliding) slideFinish();
     fallbackStep = 0;
     if (!panel && !ringing) {
@@ -1863,6 +2111,8 @@ void pollTouch() {
       if (page == PAGE_SETTINGS) {  // a swipe either way goes back a step
         memoRevealed = false;
         if (flow == FLOW_PAIRCODE) ble.confirm(false), flow = FLOW_BT;  // refused: back to the list
+        else if (flow == FLOW_PLACES || flow == FLOW_PLACEWAIT) flow = FLOW_PLACEFIND;  // what was typed is still there
+        else if (flow == FLOW_PLACEFIND) flow = FLOW_PLACE, typed[0] = 0, listSelected = 1, listScroll = 1;
         else flow = flow == FLOW_PASSWORD ? (chosen >= 0 ? FLOW_LIST : FLOW_SECURITY) : flow == FLOW_SECURITY ? FLOW_NAME : flow == FLOW_NAME || flow == FLOW_LIST ? (flow == FLOW_NAME ? FLOW_LIST : FLOW_WIFI) : FLOW_NONE;
         if (flow == FLOW_NAME) strlcpy(typed, hiddenName, sizeof typed);  // back to the name that was typed
       }
@@ -1873,11 +2123,13 @@ void pollTouch() {
       const float reach = slideX + vx * 0.12f;  // where a flick would carry it
       if (sliding) {
         slideHeld = false;
+        slideSpeed = vx;
         slideTarget = fabsf(reach) > SCREEN / 3 ? (slideX < 0 ? -SCREEN : SCREEN) : 0;
         if (slideTarget) haptic(EFFECT_TICK);
       }
     } else if (drag == DRAG_PANEL) {
       const float reach = slideX + vy * 0.12f;  // where a flick would carry it
+      slideSpeed = vy;
       if (sliding) slideRelease(slideX < 0 && reach < -SCREEN / 3 ? 1 : slideX > 0 && reach > SCREEN / 3 ? -1 : 0);
     } else if (!moved && millis() - startMs <= TAP_MAX_MS) {
       haptic(EFFECT_CLICK);
@@ -1967,6 +2219,39 @@ void pollTouch() {
         }
         lastActivity = millis();
         dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_PLACE) {
+        const int hit = Ui::listHit(startY, listSelected, 2);
+        if (hit >= 0 && hit != listSelected) {
+          listSelected = hit;
+        } else if (hit >= 0 && net.state() == NET_ONLINE) {
+          if (hit == 0) {
+            net.setPlace("");
+            flow = FLOW_NONE;
+            reportSettings();
+          } else {
+            typed[0] = 0, keyGroup = -1, keyMode = 0, keyShow = true;
+            flow = FLOW_PLACEFIND;
+          }
+        }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_PLACES) {
+        const int hit = Ui::listHit(startY, listSelected, net.placeCount());
+        if (hit >= 0 && hit != listSelected) {
+          listSelected = hit;
+        } else if (hit >= 0) {
+          net.choosePlace(hit);
+          typed[0] = 0;
+          flow = FLOW_NONE;
+          reportSettings();
+        }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_BATTERY) {
+        const int hit = Ui::listHit(startY, listSelected, Power::ROWS);
+        if (hit >= 0) listSelected = hit;  // only to look at
+        lastActivity = millis();
+        dirty = true;
       } else if (page == PAGE_SETTINGS && flow == FLOW_SECURITY) {
         const int hit = Ui::listHit(startY, listSelected, 2);
         if (hit >= 0 && hit != listSelected) {
@@ -2038,6 +2323,12 @@ void pollTouch() {
             flow = FLOW_SECURITY;
             listSelected = 0, listScroll = 0;
           }
+        } else if (button == 3 && flow == FLOW_PLACEFIND) {
+          if (length) {
+            net.searchPlaces(typed);
+            placeAskedAt = millis();
+            flow = FLOW_PLACEWAIT;
+          }
         } else if (button == 3) {  // OK: join
           net.setNetwork(chosen >= 0 ? net.foundAt(chosen).ssid : hiddenName, typed);
           typed[0] = 0;
@@ -2056,21 +2347,28 @@ void pollTouch() {
               listSelected = 0, listScroll = 0;
               memoRevealed = false, memoRevealNow = 0;
               break;
-            case 1: net.refresh(); break;
+            case 1:  // where the weather is for
+              flow = FLOW_PLACE;
+              listSelected = net.chosenPlace()[0] ? 1 : 0, listScroll = listSelected;
+              break;
             case 2: net.setFahrenheit(!net.fahrenheitUnits()); break;
             case 3: net.setClock24(!net.is24Hour()); break;
             case 4:  // turn the picture and touch half way round
-              settings.putBool("usbOnTop", usbOnTop = !usbOnTop);
-              lcd->setRotation(usbOnTop ? 2 : 0);
+              setUsbOnTop(!usbOnTop);
               break;
             case 5: settings.putBool("usage", showUsage = !showUsage); clockUnderReady = false; break;
             case 6: settings.putBool("btFirst", bluetoothFirst = !bluetoothFirst); break;
+            case Ui::SETTING_BATTERY:
+              flow = FLOW_BATTERY;
+              listSelected = 0, listScroll = 0;
+              break;
             case 7:  // the Bluetooth menu
               flow = FLOW_BT;
               listSelected = 0, listScroll = 0;
               memoRevealed = false, memoRevealNow = 0;
               break;
           }
+          reportSettings();  // a computer or phone follows what is changed here
         }
         lastActivity = millis();
         dirty = true;
@@ -2186,8 +2484,11 @@ void setup() {
   headphoneVolume = constrain(settings.getInt("hpvol", 30), 0, 100);
   vibrate = settings.getBool("vibrate", true);
   quiet = settings.getBool("quiet", false);
+  notifyWanted = settings.getBool("notify", true);
   usbOnTop = settings.getBool("usbOnTop", true);
   showUsage = settings.getBool("usage", true);
+  if (settings.getBytesLength("usageLast") == sizeof usageKnown) settings.getBytes("usageLast", &usageKnown, sizeof usageKnown);
+  usage.live = 0;  // until there is news
   bluetoothFirst = settings.getBool("btFirst", false);
 
   net.begin(settings);
@@ -2197,10 +2498,17 @@ void setup() {
   ble.begin(settings);
   mountSd();
   lcd->begin(80000000);
-  lcd->setRotation(usbOnTop ? 2 : 0);
   lcd->fillScreen(0);
+  if (!screen.begin(SPI2_HOST, PIN_LCD_CS, 80000000)) Serial.println("DRAW: no memory for the screen");
+  screen.turn(usbOnTop);
   ledcAttach(PIN_BACKLIGHT, 20000, 8);
   for (uint16_t **f : {&frame, &sideFrame[0], &sideFrame[1], &clockFrame}) *f = (uint16_t *)ps_malloc(SCREEN * SCREEN * sizeof(uint16_t));
+  state = new (ps_malloc(sizeof(DrawState))) DrawState;
+  int listed = 0;
+  for (uint16_t *f : {frame, sideFrame[0], sideFrame[1], clockFrame}) state->holding[listed++].pixels = f;
+  recorder.begin(ps_malloc(Recorder::size()));
+  work.done = xSemaphoreCreateBinary();
+  xTaskCreatePinnedToCore(drawHelper, "draw", 4096, nullptr, 2, &work.helper, 0);
   loadWeather();  // the pictures on the SD card
 
   consumer.begin();
@@ -2240,6 +2548,23 @@ void loop() {
     if (cameraNoteUntil && millis() > cameraNoteUntil) cameraNoteUntil = 0, dirty = true;
   }
   const bool computer = usbUp || (ble.connected() && !ble.phoneMode()), phone = ble.connected() && ble.phoneMode();
+  static bool usbShown = false, bleShown = false;
+  bool symbols = usbUp != usbShown || ble.connected() != bleShown;
+  usbShown = usbUp, bleShown = ble.connected();
+  static uint32_t powerReadAt = 0;
+  if (!powerReadAt || millis() - powerReadAt >= 1000) {
+    powerReadAt = millis() | 1;
+    int sum = 0;
+    for (int i = 0; i < 32; i++) sum += analogReadMilliVolts(PIN_BATTERY);
+    if (page == PAGE_SETTINGS && flow == FLOW_BATTERY) dirty = true;  // the times and the voltage
+    if (power.read(sum / 16, millis())) {
+      symbols = true;
+      if (power.percent >= 0) ble.setBattery(power.percent);
+    }
+  }
+  static bool wifiShown = false;
+  if ((net.state() == NET_ONLINE) != wifiShown) wifiShown = !wifiShown, symbols = true;
+  if (symbols) clockUnderReady = false, dirty = true;
   if (computer != linkUp || phone != phoneUp || ble.takeChange()) dirty = true;
   linkUp = computer;
   phoneUp = phone;
@@ -2296,16 +2621,16 @@ void loop() {
       steps = 0;  // nothing to turn on the keyboard
       lastActivity = millis();
     } else if (page == PAGE_SETTINGS && listFlow()) {
-      listSelected = constrain(listSelected + steps, 0, max(flowCount() - 1, 0));
+      listSelected = listGlide.turn(listSelected, steps, flowCount());
       memoRevealed = false;
       steps = 0;
       showVolume = showNote = false;
       lastActivity = millis();
       dirty = true;
-    } else if (page == PAGE_SETTINGS && flow == FLOW_SCAN) {
+    } else if (page == PAGE_SETTINGS && (flow == FLOW_SCAN || flow == FLOW_PLACEWAIT)) {
       steps = 0;
     } else if (page == PAGE_SETTINGS) {
-      settingsSelected = constrain(settingsSelected + steps, 0, Ui::SETTING_COUNT - 1);  // the knob goes through the list
+      settingsSelected = settingsGlide.turn(settingsSelected, steps, Ui::SETTING_COUNT);  // the knob goes through the list
       steps = 0;
       showVolume = showNote = false;
       lastActivity = millis();
@@ -2388,13 +2713,14 @@ void loop() {
     if (fabsf(goal - memoRevealNow) < 0.02f) memoRevealNow = goal;
     if (!panel) dirty = true;
   }
-  if (page == PAGE_MEMO && memoView == MV_LIST && memoScroll != memoSelected) {
-    memoScroll += (memoSelected - memoScroll) * 0.35f;
-    if (fabsf(memoSelected - memoScroll) < 0.01f) memoScroll = memoSelected;
-    if (!panel) dirty = true;
-  }
+  if (page == PAGE_MEMO && memoView == MV_LIST && memoGlide.step(memoScroll, memoSelected, 24, millis()) && !panel) dirty = true;
   if (page != PAGE_SCROLL && pcKeys) pcKeys = false, typed[0] = 0;  // leaving the touchpad closes its keyboard
   lastPage = page;
+  if (flow == FLOW_PLACEWAIT && (net.placesDone() || millis() - placeAskedAt > 25000)) {
+    flow = FLOW_PLACES;
+    listSelected = 0, listScroll = 0;
+    dirty = true;
+  }
   if (flow == FLOW_SCAN && net.scanDone()) {
     flow = FLOW_LIST;
     listSelected = 0;
@@ -2404,7 +2730,7 @@ void loop() {
   if (panel && !sliding && !ringing && millis() - lastActivity > PANEL_CLOSE_MS) slideTo(panel == PANEL_QUICK ? 1 : -1);
 
   static uint32_t lastTouch = 0;
-  if (millis() - lastTouch >= 15) {
+  if (millis() - lastTouch >= (page == PAGE_SCROLL && !panel && !sliding ? 15 : 5)) {  // the touchpad's moves are not to pile up over Bluetooth
     lastTouch = millis();
     pollTouch();
   }
@@ -2414,17 +2740,27 @@ void loop() {
   static uint32_t netCheckedAt = 0;
   if (millis() - netCheckedAt > 1000) {  // what the knob's own WiFi knows fills in whatever the PC is not sending
     netCheckedAt = millis();
+    if (usageKnown.show(epochNow(), usage)) {
+      clockUnderReady = false;
+      if (page == PAGE_HOME && !forecastView && !timerView && !showVolume) dirty = true;
+    }
+    if (!usageSaved && (!usageSavedAt || !haveData || millis() - usageSavedAt > 10 * 60000)) {  // seldom: the memory wears
+      settings.putBytes("usageLast", &usageKnown, sizeof usageKnown);
+      usageSaved = true, usageSavedAt = millis() | 1;
+    }
     net.take(netWeather);
-    if (!haveData) {
-      Clock fresh = wall;
-      if (net.wallTime(fresh)) {
-        if (strcmp(fresh.time, wall.time) || strcmp(fresh.ampm, wall.ampm)) dirty |= page == PAGE_HOME && !showVolume;
-        strlcpy(wall.time, fresh.time, sizeof wall.time);
-        strlcpy(wall.ampm, fresh.ampm, sizeof wall.ampm);
-        strlcpy(wall.date, fresh.date, sizeof wall.date);
-        strlcpy(wall.day, fresh.day, sizeof wall.day);
-        strlcpy(wall.city, fresh.city, sizeof wall.city);
-      }
+    if (scanFor && net.scanDone()) {
+      scanFor = 0;
+      for (int i = 0; i < net.foundCount(); i++) hostf("NET %d %d\t%s", net.foundAt(i).bars, net.foundAt(i).locked, net.foundAt(i).ssid);
+      hostf("NET end");
+    }
+    Clock own = wall;
+    if ((net.ownTime() || !haveData) && net.wallTime(own, haveData ? host24 : net.is24Hour())) {
+      if (haveData) strlcpy(own.city, wall.city, sizeof own.city);
+      if (strcmp(own.time, wall.time) || strcmp(own.ampm, wall.ampm) || strcmp(own.day, wall.day) || strcmp(own.city, wall.city)) dirty |= (page == PAGE_HOME || page == PAGE_STATS) && !showVolume;
+      wall = own;
+    }
+    if (!haveData || !hostWeather || net.ownWeather()) {
       if (net.weatherReady() && (strcmp(wall.temp, netWeather.temp) || strcmp(wall.sky, netWeather.sky) || strcmp(wall.wind, netWeather.wind) || wall.icon != netWeather.icon)) {
         strlcpy(wall.temp, netWeather.temp, sizeof wall.temp);
         strlcpy(wall.sky, netWeather.sky, sizeof wall.sky);
@@ -2460,23 +2796,33 @@ void loop() {
     if (millis() - animatedAt >= 80) animatedAt = millis(), dirty = true;
   }
   diceStep();
-  if (listScroll != listSelected) {  // the networks glide the same way
-    static uint32_t listGlideMs = 0;
-    const uint32_t now = millis();
-    const float dt = listGlideMs ? min((now - listGlideMs) / 1000.0f, 0.05f) : 0.016f;
-    listGlideMs = now;
-    listScroll += (listSelected - listScroll) * (1 - expf(-dt * 16));
-    if (fabsf(listSelected - listScroll) < 0.01f) listScroll = listSelected, listGlideMs = 0;
-    if (page == PAGE_SETTINGS && listFlow() && !panel) dirty = true;
+  if (listGlide.step(listScroll, listSelected, 24, millis()) && page == PAGE_SETTINGS && listFlow() && !panel) dirty = true;
+  if (settingsGlide.step(settingsScroll, settingsSelected, 24, millis()) && page == PAGE_SETTINGS && !panel) dirty = true;
+  static Flow flowWas = FLOW_NONE;
+  static bool onSettings = false;
+  if (flow != flowWas && onSettings && page == PAGE_SETTINGS && (flow == FLOW_NONE || listFlow())) listLift = flow == FLOW_NONE ? -1 : 1, liftGlide = Glide();
+  flowWas = flow, onSettings = page == PAGE_SETTINGS;
+  if (page != PAGE_SETTINGS || sliding) listLift = 0;
+  if (listLift != 0 && liftGlide.step(listLift, 0, 20, millis())) dirty = true;
+  if (!showVolume || volumeRing < 0 || volume < 0) volumeRing = volume, volumeGlide = Glide();
+  else if (volumeGlide.step(volumeRing, volume, 30, millis())) dirty = true;
+  const bool clockShown = page == PAGE_HOME && !forecastView && !timerView && !panel && !sliding && !showVolume && !showNote && !ringing;
+  static char timeWas[8] = "";
+  if (strcmp(timeWas, wall.time)) {
+    if (clockShown && timeWas[0] && wall.time[0]) strlcpy(rollFrom, timeWas, sizeof rollFrom), rollAt = millis() | 1;
+    strlcpy(timeWas, wall.time, sizeof timeWas);
   }
-  if (settingsScroll != settingsSelected) {  // glides to the chosen one
-    static uint32_t glideMs = 0;
-    const uint32_t now = millis();
-    const float dt = glideMs ? min((now - glideMs) / 1000.0f, 0.05f) : 0.016f;
-    glideMs = now;
-    settingsScroll += (settingsSelected - settingsScroll) * (1 - expf(-dt * 16));
-    if (fabsf(settingsSelected - settingsScroll) < 0.01f) settingsScroll = settingsSelected, glideMs = 0;
-    if (page == PAGE_SETTINGS && !panel) dirty = true;
+  static uint32_t fadedAt = 0;
+  const float usageLive = usageKnown.live(epochNow()) ? 1 : 0;
+  if (usage.live != usageLive && millis() - fadedAt >= 30) {  // the colours fade to grey, or come back
+    fadedAt = millis();
+    usage.live = usageLive ? fminf(1, usage.live + 0.05f) : fmaxf(0, usage.live - 0.05f);
+    clockUnderReady = false;
+    if (clockShown) dirty = true;
+  }
+  if (rollAt) {
+    if (!clockShown || millis() - rollAt > Ui::ROLL_MS) rollAt = 0;
+    dirty = true;
   }
   if (timerRunning) {
     static int shown = -1;
@@ -2513,11 +2859,15 @@ void loop() {
     dirty = true;
   } else if (sliding) {
     static float drawnAt = 0;
-    if (!slideHeld) slideX += (slideTarget - slideX) * (1 - expf(-dt * 18));
-    if (!slideHeld && fabsf(slideTarget - slideX) < 2) {
+    static uint32_t slideShownUs = 0;
+    const float before = slideX;
+    if (!slideHeld) springStep(slideX, slideSpeed, slideTarget, 28, dt);
+    const bool past = slideTarget ? fabsf(slideX) >= SCREEN : before * slideX < 0;  // a hard flick gets there at speed
+    if (!slideHeld && (past || (fabsf(slideTarget - slideX) < 1 && fabsf(slideSpeed) < 60))) {
       slideFinish();
-    } else if (slideX != drawnAt) {
+    } else if (slideX != drawnAt && micros() - slideShownUs > 15000) {  // the display shows about 60 a second
       drawnAt = slideX;
+      slideShownUs = micros();
       slideDraw();
     }
   }

@@ -6,7 +6,7 @@
 set -eo pipefail
 [ -z "$1" ] || FILE=$(realpath -e "$1")
 cd "$(dirname "$0")/.."
-port() { ls /dev/serial/by-id/*Espressif* 2>/dev/null | head -1; }
+port() { ls /dev/serial/by-id/*Espressif* 2>/dev/null | head -1 || true; }  # nothing while the knob is between two modes
 [ -x .venv/bin/python ] || python3 -m venv .venv
 [ -x .venv/bin/esptool ] || .venv/bin/pip install -q 'esptool>=5,<6' pyserial
 if [ -n "$FILE" ]; then
@@ -28,7 +28,8 @@ P=$(port)
 if [[ $P == *Desk_Knob* ]]; then
   # Opening our firmware's port at 1200 baud restarts it into flashing mode.
   .venv/bin/python -c "import serial,sys; serial.Serial(sys.argv[1], 1200).close()" "$P" 2>/dev/null || true
-  for _ in {1..20}; do sleep 0.5; P=$(port); [[ $P == *JTAG* && -w $P ]] && break; done
+  for _ in {1..200}; do sleep 0.5; P=$(port); [[ $P == *JTAG* && -w $P ]] && break; done
+  [[ $P == *JTAG* ]] || { echo "The knob did not go into flashing mode. Unplug it, plug it back in, and run this again."; exit 1; }
 fi
 .venv/bin/esptool --port "$P" --chip esp32s3 write-flash "${PARTS[@]}" 2>&1 | grep -E 'verified|rror|Hard reset'
 for _ in {1..20}; do sleep 0.5; [[ $(port) == *Desk_Knob* ]] && { echo "knob is back"; exit 0; }; done

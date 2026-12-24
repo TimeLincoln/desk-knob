@@ -3,6 +3,7 @@
 // Draws every screen the way the knob does, on the PC, with made-up data: a strip of 360 x 360 pictures as a PPM on stdout.
 // Run from the top folder (it reads art/sd/weather). tools/make_docs.py builds it and picks the screens for docs/pages.png.
 #include "../src/ui.h"
+#include "../src/power.h"
 static std::vector<std::string> names;
 static std::vector<uint16_t> artA, artB;
 static void makeArt(std::vector<uint16_t> &v, int w, int h, int seed) {
@@ -31,10 +32,15 @@ static void loadWeatherArt() {
     fclose(f);
   }
 }
-int main() {
+int main(int argc, char **) {
   loadWeatherArt();
   std::vector<uint16_t> f(SCREEN * SCREEN);
-  Ui ui(f.data());
+  // "record": the way the knob draws, each screen over the one before, only what changed
+  const bool record = argc > 1;
+  static Recorder recorder;
+  recorder.begin(malloc(Recorder::size()));
+  Tiles held;
+  long drawn = 0, mostOps = 0;
   Clock c;
   strcpy(c.time, "10:48"); strcpy(c.ampm, "PM"); strcpy(c.date, "WED, DEC"); strcpy(c.day, "23");
   strcpy(c.temp, "-12°"); strcpy(c.sky, "Partly cloudy"); strcpy(c.range, "H 101°  L -12°"); c.icon = ICON_PARTLY_DAY; strcpy(c.city, "San Francisco"); strcpy(c.wind, "12 mph SW");
@@ -51,15 +57,33 @@ int main() {
   const int lit[DICE] = {0, 0, 0, 0, 0, 90}, litSpin[DICE] = {0, 0, 0, 90, 0, 0}, none[DICE] = {}; const int blank[DICE] = {};
   struct Shot { const char *name; int kind; };
   const Shot shots[] = {
-    {"Clock", 0}, {"Memo ready", 90}, {"Clock, no usage", 103}, {"n1", 104}, {"n2", 105}, {"n3", 106}, {"v0", 100}, {"v1", 101}, {"v2", 102}, {"s0", 98}, {"s1", 99}, {"l0", 95}, {"p0", 96}, {"p1", 97}, {"m1", 91}, {"m2", 92}, {"m3", 93}, {"m4", 94}, {"Live", 84}, {"LiveScrub", 85}, {"Long", 82}, {"LongScrub", 83}, {"Cold", 80}, {"Hot", 81}, {"Clock, timer running", 1}, {"Clock, limit nearly used", 2}, {"Menu (swipe up)", 3}, {"Menu, other slice", 4},
+    {"Clock", 0}, {"sym1", 200}, {"sym2", 201}, {"sym3", 202}, {"bat1", 203}, {"bat2", 204}, {"bat3", 205}, {"bat4", 206}, {"Memo ready", 90}, {"Clock, no usage", 103}, {"n1", 104}, {"n2", 105}, {"n3", 106}, {"v0", 100}, {"v1", 101}, {"v2", 102}, {"s0", 98}, {"s1", 99}, {"l0", 95}, {"p0", 96}, {"p1", 97}, {"m1", 91}, {"m2", 92}, {"m3", 93}, {"m4", 94}, {"Live", 84}, {"LiveScrub", 85}, {"Long", 82}, {"LongScrub", 83}, {"Cold", 80}, {"Hot", 81}, {"Clock, timer running", 1}, {"Clock, limit nearly used", 2}, {"Menu (swipe up)", 3}, {"Menu, other slice", 4},
     {"Swipe down", 5}, {"Brightness", 6}, {"Forecast", 7}, {"Timer", 8}, {"Now playing", 9}, {"Nothing playing", 10},
-    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26},
-  };
+    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}};
+  // (200 up: the clock's link symbols and the battery setting)
   const int N = sizeof shots / sizeof *shots;
   std::vector<uint8_t> out((size_t)SCREEN * N * SCREEN * 3);
   for (int n = 0; n < N; n++) {
+    Ui ui = record ? Ui(recorder) : Ui(f.data());
     switch (shots[n].kind) {
       case 0: ui.clock(c, -1, 0, false, &u); break;
+      case 200: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, false, true); break;
+      case 201: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, true, true); ui.topLine(3, ""); break;
+      case 202: ui.clock(c, -1, 0, false, nullptr); ui.linkSymbols(true, true, false, false, false); break;
+      case 203: ui.settings(8, "Home", "Automatic", true, false, true, true, "USB", true, false, "Off", "Last seen 72%", 72, true); break;
+      case 212: case 213: case 214: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(shots[n].kind != 212, false, false, shots[n].kind == 214, true, false); if (shots[n].kind == 214) ui.topLine(3, ""); break;
+      case 210: case 211: { Usage v = u; v.live = shots[n].kind == 210 ? 0 : 0.5f; ui.clock(c, -1, 0, false, &v); break; }
+      case 207: case 208: ui.rollFrom = "9:59"; ui.rollMs = shots[n].kind == 207 ? 130 : 260; { Clock k = c; strcpy(k.time, "10:00"); ui.clock(k, -1, 0, false, &u); } break;
+      case 209: { ui.lift = 0.5f; MenuRow rows[3] = {{"Wi-Fi", "On", MI_WIFI, MK_SWITCH_ON}, {"Connected", "Home", MI_NONE, MK_FORGET}, {"Join a network", "", MI_NONE, MK_PLAIN}}; ui.menu(0, "Wi-Fi", rows, 3); break; }
+      case 205: case 206: {
+        Power p;
+        for (int i = 0; i < 9000; i++) p.read(4000 - i / 60, i * 1000);
+        if (shots[n].kind == 206) p.read(4600, 9000000);
+        MenuRow rows[Power::ROWS]; char values[Power::ROWS][32];
+        for (int i = 0; i < Power::ROWS; i++) p.value(i, values[i], 32), rows[i] = {Power::name(i), values[i], MI_NONE, MK_PLAIN};
+        ui.menu(shots[n].kind == 205 ? 5 : 1, "Battery", rows, Power::ROWS); break;
+      }
+      case 204: ui.settings(8, "Home", "Automatic", true, false, true, true, "USB", true, false, "Off", "72%", 72, false); break;
       case 1: ui.clock(c, 272, 300, true, &u); break;
       case 18: ui.clock(c, 70, 300, true, &u); break;
       case 20: { Clock k = c; k.icon = ICON_SUN; strcpy(k.sky, "Sunny"); ui.clock(k, -1, 0, false, &u); break; }
@@ -137,10 +161,20 @@ int main() {
       case 16: ui.ringing("Take the pizza out of the oven"); break;
       case 17: ui.volume(45, false, "Déjà Vu (Extended Club Mix) 2026", "Some Artist"); break;
     }
+    if (record) {
+      Area areas[AREAS_MAX];
+      const int changed = changedAreas(recorder.tiles, held, areas, 1 + n % TILES);
+      Ui screen(f.data());
+      for (int i = changed - 1; i >= 0; i--) screen.play(recorder, areas[i]), drawn += areas[i].w * areas[i].h;  // in any order
+      held = recorder.tiles;
+      if (recorder.count > mostOps) mostOps = recorder.count;
+      if (recorder.full) return fprintf(stderr, "%s: too much for the record\n", shots[n].name), 1;
+    }
     for (int y = 0; y < SCREEN; y++) for (int x = 0; x < SCREEN; x++) {
       uint16_t p = f[y * SCREEN + x]; uint8_t *o = &out[(y * SCREEN * N + n * SCREEN + x) * 3];
       o[0] = (p >> 11) << 3; o[1] = ((p >> 5) & 63) << 2; o[2] = (p & 31) << 3;
     }
   }
+  if (record) fprintf(stderr, "recorded: at most %ld shapes, %ld%% of the pixels drawn\n", mostOps, drawn * 100 / (N * (long)SCREEN * SCREEN));
   printf("P6 %d %d 255\n", SCREEN * N, SCREEN); fwrite(out.data(), 1, out.size(), stdout);
 }

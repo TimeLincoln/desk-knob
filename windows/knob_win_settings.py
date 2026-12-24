@@ -46,12 +46,55 @@ class Settings(tk.Tk):
         self.title("Desk Knob")
         self.geometry("460x560")
         self.config_data = knob_config.load()
+        self.device, self.flags, self.shown = knob_config.device(), {}, {}
         tabs = ttk.Notebook(self)
         tabs.pack(fill="both", expand=True, padx=8, pady=8)
-        for name, build in (("Weather", self.weather_tab), ("Timer and alarms", self.alarms_tab), ("Voice memos", self.memos_tab), ("Knob", self.knob_tab), ("Updates", self.updates_tab)):
+        for name, build in (("Weather", self.weather_tab), ("Timer and alarms", self.alarms_tab), ("Voice memos", self.memos_tab), ("Knob", self.knob_tab), ("Wi-Fi", self.wifi_tab), ("Bluetooth", self.bluetooth_tab), ("Updates", self.updates_tab)):
             frame = ttk.Frame(tabs, padding=12)
             tabs.add(frame, text=name)
             build(frame)
+        self.poll_device()
+
+    # The knob holds the settings. This window shows its last report and asks it for changes; it answers with a new report.
+    def flag(self, f, text, name):
+        value = self.flags[name] = tk.BooleanVar()
+        ttk.Checkbutton(f, text=text, variable=value, command=lambda: self.tell(f"set {name}\t{int(value.get())}")).pack(anchor="w", pady=2)
+
+    def poll_device(self):
+        tell_program("device")
+        now = knob_config.device()
+        if now != self.device or not self.shown:
+            self.device = now
+            self.show_device()
+        self.after(1500, self.poll_device)
+
+    def fill(self, box, name, lines):
+        """Replace a list only when it changed, so the choice in it stays."""
+        if self.shown.get(name) != lines:
+            self.shown[name] = lines
+            box.delete(0, "end")
+            box.insert("end", *lines)
+
+    def show_device(self):
+        d, wifi, bt = self.device, self.device.get("wifi") or {}, self.device.get("bluetooth") or {}
+        values = {**d["settings"], "wifi": str(int(wifi.get("on", False))), "bt": str(int(bt.get("on", False))), "pairing": str(int(bt.get("pairing", 0) > 0))}
+        for name, value in self.flags.items():
+            value.set(values.get(name) == "1")
+        self.units.set("celsius" if values.get("fahrenheit") == "0" else "fahrenheit")
+        self.target.set("phone" if bt.get("phone") else "computer")
+        place = knob_config.with_device(self.config_data, d["settings"]).get("place", "")
+        if self.shown.get("place") != place:
+            self.shown["place"] = place
+            self.place.set(place)
+        self.link.set("Connected. These settings are kept in the knob." if d["connected"] and d["settings"] else "The knob is not connected over USB.")
+        state = {1: "no network chosen", 2: "connecting to", 3: "connected to", 4: "can't connect to"}.get(wifi.get("state"), "off") if wifi.get("on") else "off"
+        self.wifi_text.set(f"Wi-Fi: {state} {wifi.get('name', '') if wifi.get('on') else ''}".strip())
+        self.networks = d.get("networks") or []
+        self.fill(self.network_list, "networks", [f"{'▂▄▆'[:n['bars']]}  {n['name']}{'' if n['locked'] else '  (open)'}" for n in self.networks])
+        self.bt_text.set(f"Bluetooth: {'connected to ' + bt['peer'] if bt.get('peer') else 'on' if bt.get('on') else 'off'}"
+                         + (f", visible for {bt['pairing']} s. Accept on the knob." if bt.get("pairing") else ""))
+        self.bonds = bt.get("devices", [])
+        self.fill(self.bond_list, "bonds", [b["name"] or b["address"] for b in self.bonds])
 
     def save(self, edit):
         self.config_data = knob_config.change(edit)
@@ -59,23 +102,22 @@ class Settings(tk.Tk):
     # Weather and clock
     def weather_tab(self, f):
         ttk.Label(f, text="Weather comes from open-meteo.com, which is sent the city you pick.", wraplength=400).pack(anchor="w")
-        self.place = tk.StringVar(value=self.config_data.get("place", ""))
+        self.place = tk.StringVar()
         row = ttk.Frame(f)
         row.pack(fill="x", pady=8)
         entry = ttk.Entry(row, textvariable=self.place)
         entry.pack(side="left", fill="x", expand=True)
         entry.bind("<Return>", lambda _: self.search())
         ttk.Button(row, text="Search", command=self.search).pack(side="left", padx=(6, 0))
+        ttk.Button(row, text="Automatic", command=lambda: self.tell("set place\t")).pack(side="left", padx=(6, 0))
         self.results = tk.Listbox(f, height=5)
         self.results.pack(fill="x")
         self.results.bind("<<ListboxSelect>>", self.pick)
         self.found = []
-        self.units = tk.StringVar(value=self.config_data.get("units", "fahrenheit"))
+        self.units = tk.StringVar(value="fahrenheit")
         ttk.Radiobutton(f, text="Fahrenheit and mph", variable=self.units, value="fahrenheit", command=self.set_units).pack(anchor="w", pady=(12, 0))
         ttk.Radiobutton(f, text="Celsius and kph", variable=self.units, value="celsius", command=self.set_units).pack(anchor="w")
-        self.full_day = tk.BooleanVar(value=self.config_data.get("clock", 12) == 24)
-        ttk.Checkbutton(f, text="24-hour clock", variable=self.full_day, command=lambda: self.save(
-            lambda c: c.update(clock=24 if self.full_day.get() else 12))).pack(anchor="w", pady=(12, 0))
+        self.flag(f, "24-hour clock", "time24")
 
     def search(self):
         name = self.place.get().strip()
@@ -107,10 +149,10 @@ class Settings(tk.Tk):
             return
         text, lat, lon = self.found[pick[0]]
         self.place.set(text)
-        self.save(lambda c: c.update(place=text, latitude=lat, longitude=lon))
+        self.tell(f"set place\t{knob_config.place_value(text, lat, lon)}")
 
     def set_units(self):
-        self.save(lambda c: c.update(units=self.units.get()))
+        self.tell(f"set fahrenheit\t{int(self.units.get() == 'fahrenheit')}")
 
     # Timer and alarms
     def alarms_tab(self, f):
@@ -262,7 +304,7 @@ class Settings(tk.Tk):
         if not m:
             return name
         when = datetime.datetime(*map(int, m.groups()))
-        clock = when.strftime("%H:%M") if self.config_data.get("clock", 12) == 24 else when.strftime("%I:%M %p").lstrip("0")
+        clock = when.strftime("%H:%M") if self.device["settings"].get("time24") == "1" else when.strftime("%I:%M %p").lstrip("0")
         return f"{when.strftime('%a %b')} {when.day}, {when.year}  {clock}"
 
     def selected_memo(self):
@@ -313,22 +355,70 @@ class Settings(tk.Tk):
 
     # The knob itself
     def knob_tab(self, f):
-        ttk.Label(f, text="Knob Wi-Fi", font=("", 10, "bold")).pack(anchor="w")
-        ttk.Label(f, text="Lets the knob show the clock and weather on its own, on any computer. The password is kept on the knob and sent to nobody else.",
-                  wraplength=400).pack(anchor="w", pady=4)
+        self.link = tk.StringVar()
+        ttk.Label(f, textvariable=self.link, wraplength=400).pack(anchor="w", pady=(0, 8))
+        self.flag(f, "USB port on top", "usbtop")
+        self.flag(f, "Claude usage on the clock", "usage")
+        ttk.Label(f, text="Desktop notifications are not supported on Windows.").pack(anchor="w", pady=12)
+
+    def wifi_tab(self, f):
+        self.wifi_text, self.networks = tk.StringVar(), []
+        ttk.Label(f, textvariable=self.wifi_text, wraplength=400).pack(anchor="w")
+        self.flag(f, "Wi-Fi on", "wifi")
+        ttk.Label(f, text="Gives the knob its own time and weather. The password is kept on the knob and sent to nobody else.", wraplength=400).pack(anchor="w", pady=4)
+        self.network_list = tk.Listbox(f, height=8, exportselection=False)
+        self.network_list.pack(fill="x", pady=4)
+        self.network_list.bind("<<ListboxSelect>>", self.pick_network)
         self.ssid, self.password = tk.StringVar(), tk.StringVar()
-        ttk.Entry(f, textvariable=self.ssid).pack(fill="x", pady=2)
-        ttk.Entry(f, textvariable=self.password, show="•").pack(fill="x", pady=2)
+        for text, value, show in (("Network", self.ssid, ""), ("Password", self.password, "•")):
+            row = ttk.Frame(f)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=text, width=10).pack(side="left")
+            ttk.Entry(row, textvariable=value, show=show).pack(side="left", fill="x", expand=True)
         row = ttk.Frame(f)
-        row.pack(anchor="w", pady=4)
-        ttk.Button(row, text="Send to knob", command=self.send_wifi).pack(side="left")
-        ttk.Button(row, text="Forget", command=lambda: self.tell("wifi-forget")).pack(side="left", padx=6)
-        ttk.Separator(f).pack(fill="x", pady=12)
-        self.usb_top = tk.BooleanVar(value=self.config_data.get("usb_on_top", True))
-        ttk.Checkbutton(f, text="USB port on top (the knob also has this in its own Settings)", variable=self.usb_top, command=lambda: self.save(
-            lambda c: c.update(usb_on_top=self.usb_top.get()))).pack(anchor="w")
-        ttk.Separator(f).pack(fill="x", pady=12)
-        ttk.Label(f, text="Desktop notifications are not supported on Windows.").pack(anchor="w")
+        row.pack(anchor="w", pady=6)
+        ttk.Button(row, text="Join", command=self.send_wifi).pack(side="left")
+        ttk.Button(row, text="Look for networks", command=lambda: self.tell("set scan\t1")).pack(side="left", padx=6)
+        ttk.Button(row, text="Forget", command=self.forget_wifi).pack(side="left")
+
+    def pick_network(self, _):
+        pick = self.network_list.curselection()
+        if pick and pick[0] < len(self.networks):
+            self.ssid.set(self.networks[pick[0]]["name"])
+
+    def forget_wifi(self):
+        if messagebox.askyesno("Forget", "Make the knob forget its network and password?"):
+            self.tell("wifi-forget")
+
+    def bluetooth_tab(self, f):
+        self.bt_text, self.bonds, self.target = tk.StringVar(), [], tk.StringVar(value="computer")
+        ttk.Label(f, textvariable=self.bt_text, wraplength=400).pack(anchor="w")
+        self.flag(f, "Bluetooth on", "bt")
+        self.flag(f, "Pairing mode (visible for two minutes)", "pairing")
+        self.flag(f, "Prefer Bluetooth when USB is connected too", "btfirst")
+        ttk.Label(f, text="Connects to").pack(anchor="w", pady=(10, 0))
+        for value, text in (("computer", "A computer"), ("phone", "A phone")):
+            ttk.Radiobutton(f, text=text, variable=self.target, value=value, command=self.change_target).pack(anchor="w")
+        ttk.Label(f, text="Paired devices").pack(anchor="w", pady=(10, 0))
+        self.bond_list = tk.Listbox(f, height=5, exportselection=False)
+        self.bond_list.pack(fill="x", pady=4)
+        ttk.Button(f, text="Forget the chosen one", command=self.forget_bond).pack(anchor="w")
+
+    def change_target(self):
+        now = "phone" if (self.device.get("bluetooth") or {}).get("phone") else "computer"
+        if self.target.get() == now:
+            return
+        if messagebox.askyesno("Restart the knob?", "To change this, the knob restarts and removes its paired devices. Go on?"):
+            self.tell(f"set btphone\t{int(self.target.get() == 'phone')}")
+        else:
+            self.target.set(now)
+
+    def forget_bond(self):
+        pick = self.bond_list.curselection()
+        if pick and pick[0] < len(self.bonds):
+            bond = self.bonds[pick[0]]
+            if messagebox.askyesno("Forget", f"Forget {bond['name'] or bond['address']}? It has to be paired again to use the knob."):
+                self.tell(f"set unbond\t{bond['address']}")
 
     # Updates: look on GitHub for a newer release, and install it when asked
     def updates_tab(self, f):
@@ -398,6 +488,7 @@ class Settings(tk.Tk):
         name, password = self.ssid.get().strip(), self.password.get()
         if name and "\t" not in name + password:
             self.tell(f"wifi {name}\t{password}")
+            self.password.set("")
 
 
 if __name__ == "__main__":

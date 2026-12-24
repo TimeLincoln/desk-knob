@@ -8,6 +8,7 @@
 #include <string.h>
 #include "font.h"
 #include "font_narrow.h"
+#include "canvas.h"
 
 // The weather pictures: small animated bitmaps, loaded from the SD card into memory when the knob starts (src/main.cpp, loadWeather).
 // Colour is RGB565 and alpha 8 bit, frames one after another, WEATHER_ART pixels square. See tools/make_weather.py.
@@ -83,9 +84,10 @@ struct Day {  // forecast, as text from the PC
 };
 constexpr int FORECAST_DAYS = 3;
 
-struct Usage {  // Claude limits; reset and note are text from the PC
+struct Usage {  // Claude limits; the resets are text (usage.h)
   int fiveHour = -1, sevenDay = -1;
-  char fiveReset[28] = "", sevenReset[28] = "", note[28] = "";
+  char fiveReset[28] = "", sevenReset[28] = "";
+  float live = 1;  // 0: old numbers, drawn in grey; between the two while the colours fade
 };
 
 // A notification. Its app is shown by its icon: a 32 x 32 mask (how much of each pixel is the picture) in the app's colour; one that came
@@ -108,6 +110,17 @@ constexpr uint16_t MINT = rgb(156, 213, 147), SKY_BLUE = rgb(157, 203, 251), RED
 class Ui {
  public:
   explicit Ui(uint16_t *frame) : fb(frame) {}
+  explicit Ui(Recorder &r) : fb(nullptr), rec(&r) { r.clear(); }  // notes what is drawn instead of drawing it
+
+  // Plays a record back into the frame, only inside the area.
+  void play(const Recorder &r, const Area &a) {
+    left = a.x, top = a.y, right = a.x + a.w, bottom = a.y + a.h;
+    for (int i = 0; i < r.count; i++) {
+      const Recorder::Op &op = r.ops[i];
+      if (op.x0 < right && op.x1 >= left && op.y0 < bottom && op.y1 >= top) op.run(op.data, *this);
+    }
+    left = top = 0, right = bottom = SCREEN;
+  }
 
   // CPU and RAM as two rings round the edge, like the Claude limits, the network speeds in the middle.
   void stats(const Stats &s) {
@@ -160,10 +173,10 @@ class Ui {
   }
 
   // The volume, of the PC or (headphones) of the knob's own headphone output; an icon says which.
-  void volume(int percent, bool muted, const char *title, const char *artist, bool headphones = false) {
+  void volume(int percent, bool muted, const char *title, const char *artist, bool headphones = false, float ring = -1) {  // ring: where the ring is while it glides to percent
     clear();
     const uint16_t color = muted ? GREY : LAVENDER;
-    dial(percent, color);
+    dial(ring < 0 ? percent : ring, color);
     char n[8];
     snprintf(n, sizeof n, "%d", percent);
     const bool media = title[0] != 0;
@@ -179,6 +192,28 @@ class Ui {
   // The clock. timerLeft: seconds on a started timer, or -1 for none; the button beside the weather opens the timer.
 
   // usage: the Claude limits as bars round the edge, or null for none.
+  // The time while it changes: each new digit comes up from below as the old one rises away, the last digit first.
+  const char *rollFrom = "";
+  int rollMs = -1;  // since the change
+  static constexpr int ROLL_ONE = 380, ROLL_NEXT = 60, ROLL_MS = ROLL_ONE + 4 * ROLL_NEXT;
+  void rolling(const Font &f, float x, int base, const char *now, float k) {
+    const int n = strlen(now), before = strlen(rollFrom);
+    for (int i = 0; i < n; i++) {
+      const int at = before - n + i, late = n - 1 - i;  // both are lined up at the right
+      const char to[2] = {now[i], 0}, from[2] = {at >= 0 ? rollFrom[at] : ' ', 0};
+      const float w = width(f, to) * k;
+      if (to[0] == from[0]) {
+        textScaled(f, lroundf(x), base, to, WHITE, k);
+      } else {
+        const float t = fminf(1, fmaxf(0, (rollMs - late * ROLL_NEXT) / (float)ROLL_ONE)), away = (1 - t) * (1 - t) * (1 - t), rise = 0.32f * 72 * k;
+        const int old = 255 * fmaxf(0, 1 - 2 * (1 - away)), fresh = 255 * fmaxf(0, 1 - 1.6f * away);
+        if (old > 4 && from[0] != ' ') textScaled(f, lroundf(x + (w - width(f, from) * k) / 2), base - lroundf(rise * (1 - away)), from, mix(0, WHITE, old), k);
+        if (fresh > 4) textScaled(f, lroundf(x), base + lroundf(rise * away), to, mix(0, WHITE, fresh), k);
+      }
+      x += w;
+    }
+  }
+
   void clock(const Clock &c, int timerLeft = -1, int timerTotal = 0, bool timerRunning = false, const Usage *usage = nullptr) {
     clear();
     if (usage) usageBars(*usage);
@@ -195,7 +230,8 @@ class Ui {
     } else {
       const int w = lroundf(width(kClock, c.time) * G), suffix = c.ampm[0] ? 4 + width(kTiny, c.ampm) : 0, base = usage ? 178 : 177;
       x = (SCREEN - w - suffix) / 2;
-      textScaled(kClock, x, base, c.time, WHITE, G);
+      if (rollMs >= 0 && rollMs < ROLL_MS) rolling(kClock, x, base, c.time, G);
+      else textScaled(kClock, x, base, c.time, WHITE, G);
       text(kTiny, x + w + 4, base, c.ampm, GREY);
     }
     if (!c.temp[0]) return;
@@ -281,6 +317,7 @@ class Ui {
   void usageBars(const Usage &u) {
     struct Bar { int percent; float radius; uint16_t color; const char *label, *reset; };
     const Bar bars[] = {{u.fiveHour, 172, CORAL, "5h", u.fiveReset}, {u.sevenDay, 164, rgb(176, 156, 236), "7d", u.sevenReset}};
+    auto shade = [&](const Bar &b) { return mix(GREY, b.percent >= 90 ? RED : b.color, (int)(255 * u.live)); };
     const char *labels[2], *rests[2];
     char tags[2][12];  // the name and how much of the limit is used: "5h 62%"
     uint16_t colors[2];
@@ -290,7 +327,7 @@ class Ui {
       snprintf(tags[n], sizeof tags[n], "%s %d%%", b.label, b.percent > 100 ? 100 : b.percent);
       labels[n] = tags[n];
       rests[n] = !strncmp(b.reset, "resets in ", 10) ? b.reset + 10 : !strncmp(b.reset, "resets ", 7) ? b.reset + 7 : b.reset;
-      colors[n++] = b.percent >= 90 ? RED : b.color;
+      colors[n++] = shade(b);
     }
     // the widest each can be (the widest digit in every place), so the labels stay put as the times count down
     // (only the digits a time can really have: under 5 hours and 60 minutes, under 7 days and 24 hours)
@@ -313,9 +350,9 @@ class Ui {
     for (const Bar &b : bars) {
       if (b.percent < 0) continue;
       arc(180, 180, b.radius, 5, 180 + halfGap, 360 - 2 * halfGap, TRACK);
-      if (b.percent > 0) arc(180, 180, b.radius, 5, 180 + halfGap, (360 - 2 * halfGap) * (b.percent > 100 ? 100 : b.percent) / 100.0f, b.percent >= 90 ? RED : b.color);
+      if (b.percent > 0) arc(180, 180, b.radius, 5, 180 + halfGap, (360 - 2 * halfGap) * (b.percent > 100 ? 100 : b.percent) / 100.0f, shade(b));
     }
-    edgeLabels(labels, rests, colors, n, reserve, tagWidest);
+    edgeLabels(labels, rests, colors, n, reserve, tagWidest, mix(GREY, WHITE, (int)(255 * u.live)));
   }
 
   // The widest of the digits from lo to hi in the small font.
@@ -343,7 +380,7 @@ class Ui {
   }
 
   // reserve, if given, is what each one is spaced for (their widest case), so they stay where they are as the numbers change.
-  void edgeLabels(const char *const *labels, const char *const *rests, const uint16_t *colors, int n, const char *const *reserve = nullptr, const char *const *labelReserve = nullptr) {
+  void edgeLabels(const char *const *labels, const char *const *rests, const uint16_t *colors, int n, const char *const *reserve = nullptr, const char *const *labelReserve = nullptr, uint16_t restInk = WHITE) {
     const int gap = n > 2 ? 10 : EDGE_GAP;
     int slots[3] = {0, 0, 0}, labelWidths[3] = {0, 0, 0}, total = 0;
     for (int i = 0; i < n; i++) {
@@ -359,7 +396,7 @@ class Ui {
       const float r = 175;
       arcText(kTiny, r, (at + width(kTiny, labels[i]) / 2.0f) / r, labels[i], colors[i]);
       // right-justified in its slot: the end stays put and a longer value grows towards the name
-      arcText(kTiny, r, (at + slots[i] - width(kTiny, rests[i]) / 2.0f) / r, rests[i], WHITE);
+      arcText(kTiny, r, (at + slots[i] - width(kTiny, rests[i]) / 2.0f) / r, rests[i], restInk);
       at += slots[i] + gap;
     }
   }
@@ -383,11 +420,22 @@ class Ui {
   static bool weatherDarkText(int kind) { return kind != ICON_MOON && kind != ICON_PARTLY_NIGHT; }
 
   // A cap of the dial: the part of a circle round the middle (radius) below top, corners rounded.
-  void complication(int top, float radius, float corner, uint16_t color) {
-    for (int y = top - 1; y < SCREEN; y++) {
-      for (int x = 0; x < SCREEN; x++) {
-        const float dx = x + 0.5f - SCREEN / 2.0f, dy = y + 0.5f - SCREEN / 2.0f;
-        const float a = sqrtf(dx * dx + dy * dy) - radius + corner, b = top - (y + 0.5f) + corner;
+  void complication(int from, float radius, float corner, uint16_t color) {
+    if (rec) return rec->add(180 - (int)radius - 2, from - 1, 180 + (int)radius + 2, 180 + (int)radius + 2, hashOf(1, from, radius, corner, color), [=](Ui &u) { u.complication(from, radius, corner, color); });
+    for (int y = most(from - 1, top); y < bottom; y++) {
+      const float dy = y + 0.5f - SCREEN / 2.0f, b = from - (y + 0.5f) + corner;
+      const float sure = b <= 0 ? radius - 1 : b <= corner - 0.5f ? radius - corner : 0;  // every pixel this near the middle is solid
+      const float half2 = sure * sure - dy * dy;
+      const int half = sure > 0 && half2 > 4 ? (int)sqrtf(half2) - 1 : 0;
+      for (int x = left; x < right; x++) {
+        if (half && x == most(left, SCREEN / 2 - half)) {
+          const int end = least(right, SCREEN / 2 + half);
+          for (; x < end; x++) fb[y * SCREEN + x] = color;
+          if (x >= right) break;
+        }
+        const float dx = x + 0.5f - SCREEN / 2.0f, d2 = dx * dx + dy * dy;
+        if (d2 > (radius + 1) * (radius + 1)) continue;
+        const float a = sqrtf(d2) - radius + corner;
         const float d = sqrtf(fmaxf(a, 0) * fmaxf(a, 0) + fmaxf(b, 0) * fmaxf(b, 0)) + fminf(fmaxf(a, b), 0) - corner;
         const float coverage = 0.5f - d;
         if (coverage <= 0) continue;
@@ -515,13 +563,7 @@ class Ui {
       disc(cx, cy, r, CHIP);
       const float k = r / 24.0f;  // the Android robot's head: a dome with two eyes and two aerials
       const uint16_t droid = rgb(164, 198, 57);
-      for (int y = (int)(-14 * k); y <= 0; y++) {  // the dome: the top half of a disc
-        const int half = (int)sqrtf(fmaxf(0.0f, 196.0f * k * k - (float)y * y));
-        for (int x = -half; x <= half; x++) {
-          const int px = cx + x, py = cy + lroundf(9 * k) + y;
-          if (px >= 0 && py >= 0 && px < SCREEN && py < SCREEN) fb[py * SCREEN + px] = droid;
-        }
-      }
+      dome(cx, cy + lroundf(9 * k), 14 * k, droid);
       disc(cx - 5.5f * k, cy + 4 * k, 2 * k, CHIP);
       disc(cx + 5.5f * k, cy + 4 * k, 2 * k, CHIP);
       stroke(cx - 7 * k, cy - 3 * k, cx - 11 * k, cy - 10 * k, 1.8f * k, droid);
@@ -529,6 +571,20 @@ class Ui {
       return;
     }
     disc(cx, cy, r, mix(0, n.color, 150));
+    noteGlyph(n.icon, cx, cy, r);
+  }
+
+  void dome(int cx, int cy, float radius, uint16_t color) {  // the top half of a disc
+    if (rec) return rec->add(cx - (int)radius - 1, cy - (int)radius - 1, cx + (int)radius + 1, cy, hashOf(2, cx, cy, radius, color), [=](Ui &u) { u.dome(cx, cy, radius, color); });
+    for (int y = (int)-radius; y <= 0; y++) {
+      const int half = (int)sqrtf(fmaxf(0.0f, radius * radius - (float)y * y));
+      if (cy + y < top || cy + y >= bottom) continue;
+      for (int x = most(left, cx - half); x <= cx + half && x < right; x++) fb[(cy + y) * SCREEN + x] = color;
+    }
+  }
+
+  void noteGlyph(const uint8_t *mask, int cx, int cy, int r) {
+    if (rec) return rec->add(cx - r, cy - r, cx + r, cy + r, hashBytes(hashOf(3, cx, cy, r), mask, NOTE_ICON * NOTE_ICON), [=](Ui &u) { u.noteGlyph(mask, cx, cy, r); });
     const float size = r * 1.3f, scale = NOTE_ICON / size;  // the glyph fills about two thirds of the badge
     const int x0 = lroundf(cx - size / 2), y0 = lroundf(cy - size / 2), side = (int)ceilf(size);
     for (int j = 0; j < side; j++) {
@@ -536,10 +592,10 @@ class Ui {
         const float fx = (i + 0.5f) * scale - 0.5f, fy = (j + 0.5f) * scale - 0.5f;
         const int ix = (int)floorf(fx), iy = (int)floorf(fy);
         const float tx = fx - ix, ty = fy - iy;
-        auto at = [&](int a, int b) { return a < 0 || b < 0 || a >= NOTE_ICON || b >= NOTE_ICON ? 0 : (int)n.icon[b * NOTE_ICON + a]; };
+        auto at = [&](int a, int b) { return a < 0 || b < 0 || a >= NOTE_ICON || b >= NOTE_ICON ? 0 : (int)mask[b * NOTE_ICON + a]; };
         const float a = (at(ix, iy) * (1 - tx) + at(ix + 1, iy) * tx) * (1 - ty) + (at(ix, iy + 1) * (1 - tx) + at(ix + 1, iy + 1) * tx) * ty;
         const int px = x0 + i, py = y0 + j;
-        if (a < 1 || px < 0 || py < 0 || px >= SCREEN || py >= SCREEN) continue;
+        if (a < 1 || px < left || py < top || px >= right || py >= bottom) continue;
         uint16_t &p = fb[py * SCREEN + px];
         p = mix(p, WHITE, (int)a);
       }
@@ -568,7 +624,10 @@ class Ui {
 
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
   // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
-  static constexpr int SETTING_COUNT = 8, SETTING_STEP = 62;
+  static constexpr int SETTING_COUNT = 9, SETTING_STEP = 62;
+  // A list that opens rises into its place (lift from 1 to 0), and one that is gone back to comes down (from -1); the outer rows from further.
+  float lift = 0;
+  int rowMiddle(int i, float selected) const { return 180 + lroundf((i - selected) * SETTING_STEP + lift * 44 * (1 + 0.3f * fabsf(i - selected))); }
   // What the knob is connected to, small at the top: a dot (lit when there is a link) and the name of it.
   void linkLine(int baseline, const char *label, bool up) {
     (void)baseline;
@@ -580,23 +639,25 @@ class Ui {
     arcTextTop(kTiny, RADIUS, (first + 2 * DOT + GAP + width(kTiny, label) / 2.0f) / RADIUS, label, up ? WHITE : GREY);
   }
 
-  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, bool linkUp = false, bool bluetoothFirst = false, const char *bluetooth = "Not paired") {
+  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, bool linkUp = false, bool bluetoothFirst = false, const char *bluetooth = "Not paired",
+                const char *battery = "", int percent = -1, bool external = false) {
     clear();
     if (link) linkLine(30, link, linkUp);
-    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Preferred link", "Bluetooth"};
-    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", bluetoothFirst ? "Bluetooth first" : "USB first", bluetooth};
+    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Preferred link", "Bluetooth", "Battery"};
+    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", bluetoothFirst ? "Bluetooth first" : "USB first", bluetooth, battery};
     for (int i = 0; i < SETTING_COUNT; i++) {
       const float away = fabsf(i - selected);
       if (away > 2.4f) continue;
       auto between = [&](float at0, float at1, float at2) {
         return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1);
       };
-      const int w = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf((i - selected) * SETTING_STEP);
+      const int w = between(296, 256, 180), h = between(60, 50, 42), cy = rowMiddle(i, selected);
       const bool middle = away < 0.5f;
       const uint16_t fill = away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
       box((SCREEN - w) / 2, cy - h / 2, w, h, h / 2, fill);
       const uint16_t ink = away < 0.3f ? INK : away < 1.5f ? WHITE : GREY;
-      settingIcon(i, (SCREEN - w) / 2 + h / 2 + 6, cy, h / 50.0f, ink);
+      if (i == SETTING_BATTERY) batteryIcon((SCREEN - w) / 2 + h / 2 + 6, cy, h / 50.0f, percent, external, ink, fill);
+      else settingIcon(i, (SCREEN - w) / 2 + h / 2 + 6, cy, h / 50.0f, ink);
       if (middle) {  // the name over its value
         centered(kTiny, cy - 4, names[i], away < 0.3f ? rgb(70, 72, 80) : GREY);
         fitted(kSmall, cy + 20, values[i], w - 2 * h - 10, away < 0.3f ? INK : WHITE);
@@ -617,7 +678,7 @@ class Ui {
       auto between = [&](float at0, float at1, float at2) {
         return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1);
       };
-      const int w = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf((i - selected) * SETTING_STEP);
+      const int w = between(296, 256, 180), h = between(60, 50, 42), cy = rowMiddle(i, selected);
       const bool middle = away < 0.5f;
       const uint16_t fill = away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
       const uint16_t ink = away < 0.3f ? INK : away < 1.5f ? WHITE : GREY;
@@ -773,9 +834,33 @@ class Ui {
     // the wedges, in one pass over the lower half; the same nine in both layers
     int keyOf[KEY_GROUPS];  // the key in each wedge when a group is open, or -1
     for (int s = 0; s < KEY_GROUPS; s++) keyOf[s] = group < 0 ? s : keyAtSlot(group, s);
+    WedgeFills fills;
+    for (int k = 0; k < KEY_GROUPS; k++) fills.at[k] = k == hot && keyOf[k] >= 0 ? LAVENDER : keyOf[k] < 0 ? mix(CARD, 0, 150) : CARD;  // empty wedges are dim
+    wedges(fills);
+    for (int s = 0; s < KEY_GROUPS; s++) {
+      if (keyOf[s] < 0) continue;
+      float fx, fy;
+      keySlotCentre(s, fx, fy);
+      const int cx = lroundf(fx), cy = lroundf(fy);
+      const uint16_t ink = s == hot ? INK : WHITE;
+      if (group < 0) {
+        char name[8];
+        keyName(s, name);
+        centeredAt(kSmall, cx, cy + 2, name, ink);
+        const char *hint = KEY_SETS[s] + strlen(name);  // the digit and symbols behind it, much smaller
+        textScaled(kTiny, cx - (int)(width(kTiny, hint) * 0.62f / 2), cy + 19, hint, s == hot ? INK : GREY, 0.62f);
+      } else {
+        glyphCentred(kMedium, cx, cy, keyChar(group, keyOf[s], mode), ink);
+      }
+    }
+  }
+
+  struct WedgeFills { uint16_t at[KEY_GROUPS]; };
+  void wedges(const WedgeFills &fills) {
+    if (rec) return rec->add(180 - (int)KEY_OUTER, 180, 180 + (int)KEY_OUTER, 180 + (int)KEY_OUTER, hashOf(4, fills), [=](Ui &u) { u.wedges(fills); });
     constexpr float GAP = 1.6f, ROUND = 11;
-    for (int y = 180; y <= 180 + (int)KEY_OUTER; y++) {
-      for (int x = 180 - (int)KEY_OUTER; x <= 180 + (int)KEY_OUTER; x++) {
+    for (int y = most(180, top); y <= 180 + (int)KEY_OUTER && y < bottom; y++) {
+      for (int x = most(180 - (int)KEY_OUTER, left); x <= 180 + (int)KEY_OUTER && x < right; x++) {
         const float dx = x + 0.5f - 180, dy = y + 0.5f - 180, radius = sqrtf(dx * dx + dy * dy);
         if (radius < KEY_INNER - 1 || radius > KEY_OUTER + 1) continue;
         float angle = atan2f(dx, -dy) * 57.29578f;
@@ -792,25 +877,9 @@ class Ui {
         const float side = fminf(into, toNext) - GAP - ROUND, rim = fminf(radius - r0, r1 - radius) - ROUND;
         const float inside = side < 0 && rim < 0 ? ROUND - sqrtf(side * side + rim * rim) : fminf(side, rim) + ROUND;
         const float coverage = inside + 0.5f;
-        const uint16_t fill = slot == hot && keyOf[slot] >= 0 ? LAVENDER : keyOf[slot] < 0 ? mix(CARD, 0, 150) : CARD;  // empty wedges are dim
+        const uint16_t fill = fills.at[slot];
         if (coverage >= 1) fb[y * SCREEN + x] = fill;
         else if (coverage > 0) fb[y * SCREEN + x] = mix(fb[y * SCREEN + x], fill, (int)(coverage * 255));
-      }
-    }
-    for (int s = 0; s < KEY_GROUPS; s++) {
-      if (keyOf[s] < 0) continue;
-      float fx, fy;
-      keySlotCentre(s, fx, fy);
-      const int cx = lroundf(fx), cy = lroundf(fy);
-      const uint16_t ink = s == hot ? INK : WHITE;
-      if (group < 0) {
-        char name[8];
-        keyName(s, name);
-        centeredAt(kSmall, cx, cy + 2, name, ink);
-        const char *hint = KEY_SETS[s] + strlen(name);  // the digit and symbols behind it, much smaller
-        textScaled(kTiny, cx - (int)(width(kTiny, hint) * 0.62f / 2), cy + 19, hint, s == hot ? INK : GREY, 0.62f);
-      } else {
-        glyphCentred(kMedium, cx, cy, keyChar(group, keyOf[s], mode), ink);
       }
     }
   }
@@ -857,17 +926,25 @@ class Ui {
   // The photo that was just taken, filling the round screen (pixels: SCREEN x SCREEN, RGB565). A preview only: a swipe sends it away.
   void photo(const uint16_t *pixels, bool note = false) {
     clear();
-    for (int y = 0; y < SCREEN; y++) {
-      const float dy = y - 180 + 0.5f, span = sqrtf(fmaxf(0.0f, 176.0f * 176.0f - dy * dy));
-      const int x0 = lroundf(180 - span), x1 = lroundf(180 + span);
-      for (int x = x0; x < x1; x++) fb[y * SCREEN + x] = pixels[y * SCREEN + x];
-    }
+    photoPixels(pixels);
     if (note) {  // a short, darker strip behind the hint, so it shows on any picture
-      for (int y = 296; y < SCREEN; y++)
-        for (int x = 0; x < SCREEN; x++)
-          if (fb[y * SCREEN + x]) fb[y * SCREEN + x] = mix(fb[y * SCREEN + x], 0, 150);
+      darken(296);
       centered(kTiny, 330, "swipe to close", WHITE);
     }
+  }
+  void photoPixels(const uint16_t *pixels) {
+    if (rec) return rec->add(0, 0, SCREEN - 1, SCREEN - 1, hashBytes(5, pixels, SCREEN * SCREEN * 2), [=](Ui &u) { u.photoPixels(pixels); });
+    for (int y = top; y < bottom; y++) {
+      const float dy = y - 180 + 0.5f, span = sqrtf(fmaxf(0.0f, 176.0f * 176.0f - dy * dy));
+      const int x0 = lroundf(180 - span), x1 = lroundf(180 + span);
+      for (int x = most(x0, left); x < x1 && x < right; x++) fb[y * SCREEN + x] = pixels[y * SCREEN + x];
+    }
+  }
+  void darken(int from) {
+    if (rec) return rec->add(0, from, SCREEN - 1, SCREEN - 1, hashOf(6, from), [=](Ui &u) { u.darken(from); });
+    for (int y = most(from, top); y < bottom; y++)
+      for (int x = left; x < right; x++)
+        if (fb[y * SCREEN + x]) fb[y * SCREEN + x] = mix(fb[y * SCREEN + x], 0, 150);
   }
 
   // The Bluetooth rune: a spine with two arrowheads on the right.
@@ -903,7 +980,7 @@ class Ui {
       const float away = fabsf(i - selected);
       if (away > 2.4f) continue;
       auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
-      const int full = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf((i - selected) * SETTING_STEP);
+      const int full = between(296, 256, 180), h = between(60, 50, 42), cy = rowMiddle(i, selected);
       const bool middle = away < 0.5f, forget = rows[i].kind == MK_FORGET, dim = rows[i].kind == MK_DIM;
       const float slide = middle && forget ? reveal : 0;
       const int under = (SCREEN - full) / 2, x0 = under - lroundf(slide * MEMO_DELETE_ROOM);
@@ -942,8 +1019,66 @@ class Ui {
     }
   }
 
+  static constexpr int SETTING_BATTERY = 8;
+  void batteryIcon(int x, int y, float s, int percent, bool external, uint16_t ink, uint16_t behind) {
+    const int w = lroundf(26 * s), h = lroundf(15 * s), left = x - w / 2 - 1, top = y - h / 2;
+    box(left, top, w, h, 4 * s, ink);
+    box(left + 2, top + 2, w - 4, h - 4, 2.5f * s, behind);
+    stroke(left + w + 2, y - 2 * s, left + w + 2, y + 2 * s, 1.2f * s, ink);
+    if (external) bolt(left + w / 2, y, 0.8f * s, ink);
+    else if (percent > 0) box(left + 4, top + 4, 1 + (w - 9) * percent / 100, h - 8, 1, ink);
+  }
+
+  void bolt(float x, float y, float k, uint16_t color) {
+    stroke(x + 2.2f * k, y - 7 * k, x - 3 * k, y + 0.8f * k, 1.1f * k, color);
+    stroke(x - 3 * k, y + 0.8f * k, x + 3 * k, y - 0.8f * k, 1.1f * k, color);
+    stroke(x + 3 * k, y - 0.8f * k, x - 2.2f * k, y + 7 * k, 1.1f * k, color);
+  }
+
+  void usbTrident(float x, float y, float k, uint16_t color) {
+    const float w = 0.8f * k;
+    stroke(x, y - 5 * k, x, y + 6 * k, w, color);
+    disc(x, y + 6.5f * k, 2 * k, color);
+    stroke(x, y - 8 * k, x - 2 * k, y - 5 * k, w, color);  // the arrow
+    stroke(x, y - 8 * k, x + 2 * k, y - 5 * k, w, color);
+    stroke(x - 2 * k, y - 5 * k, x + 2 * k, y - 5 * k, w, color);
+    stroke(x, y + 3.5f * k, x - 4 * k, y + 0.5f * k, w, color);  // left, ending in a dot
+    stroke(x - 4 * k, y + 0.5f * k, x - 4 * k, y - 1.5f * k, w, color);
+    disc(x - 4 * k, y - 2 * k, 1.5f * k, color);
+    stroke(x, y + 1 * k, x + 4 * k, y - 1.5f * k, w, color);  // right, ending in a square
+    stroke(x + 4 * k, y - 1.5f * k, x + 4 * k, y - 3 * k, w, color);
+    stroke(x + 3.4f * k, y - 3.8f * k, x + 4.6f * k, y - 3.8f * k, 0.9f * k, color);
+  }
+
+  // Very small, above the clock's date: on a cable, connected over USB, connected over Bluetooth. Round the notification count if there is one.
+  void noWifi(float x, float y, float k, uint16_t color) {  // the Wi-Fi sign, crossed out
+    const float foot = y + 5.5f * k;
+    arc(x, foot, 11 * k, 1.9f * k, 315, 90, color);
+    arc(x, foot, 6.3f * k, 1.9f * k, 315, 90, color);
+    disc(x, foot - 0.6f * k, 1.7f * k, color);
+    stroke(x - 5.6f * k, y - 7 * k, x + 7.4f * k, y + 6 * k, 1.0f * k, 0);  // a gap beside the stroke, so it stands out
+    stroke(x - 6.5f * k, y - 6 * k, x + 6.5f * k, y + 7 * k, 0.9f * k, color);
+  }
+  void linkSymbols(bool external, bool usb, bool bluetooth, bool badge, bool usageBarsShown, bool wifi = true) {
+    const bool none = !usb && !bluetooth && !wifi;  // in the place of the USB sign
+    const bool on[3] = {external, usb || none, bluetooth};
+    constexpr int STEP = 20;
+    const int y = usageBarsShown ? 38 : 32, count = on[0] + on[1] + on[2];
+    int x = 180 - (count - 1) * STEP / 2, right = 210;
+    for (int i = 0; i < 3; i++) {
+      if (!on[i]) continue;
+      int at = x;
+      x += STEP;
+      if (badge) at = i == 0 ? 150 : right, right += i == 0 ? 0 : STEP;
+      if (i == 0) bolt(at, y, 0.95f, CREAM);
+      else if (i == 1 && none) noWifi(at, y, 1.0f, CORAL);
+      else if (i == 1) usbTrident(at, y, 0.95f, GREY);
+      else bluetoothRune(at, y, 0.55f, SKY_BLUE);
+    }
+  }
+
   void settingIcon(int which, int x, int y, float s, uint16_t color) {
-    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf0c1, 0};
+    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf0c1, 0, 0};
     if (!codes[which]) {  // the Bluetooth rune: a spine with two arrowheads on the right
       bluetoothRune(x, y, 0.8f * s, color);
       return;
@@ -1015,7 +1150,7 @@ class Ui {
       const float away = fabsf(i - selected);
       if (away > 2.4f) continue;
       auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
-      const int full = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf((i - selected) * SETTING_STEP);
+      const int full = between(296, 256, 180), h = between(60, 50, 42), cy = rowMiddle(i, selected);
       const bool middle = away < 0.5f;
       const float slide = middle ? reveal : 0;  // swiped sideways: the pill gives way to a delete button
       const int w = full, under = (SCREEN - full) / 2, x0 = under - lroundf(slide * MEMO_DELETE_ROOM);
@@ -1138,12 +1273,24 @@ class Ui {
     std::vector<Run> &runs = runsFor[n];
     std::vector<Edge> &edges = edgesFor[n];
     if (runs.empty()) shapeSlices(runs, edges, n);
-    for (const Run &run : runs) {
-      uint16_t *p = fb + run.y * SCREEN + run.x;
-      const uint16_t fill = fills[run.slice];
-      for (int i = 0; i < run.length; i++) p[i] = fill;
+    if (rec) {
+      struct { uint16_t at[13]; } kept = {};
+      memcpy(kept.at, fills, n * sizeof *fills);
+      return rec->add(180 - SLICE_OUTER - 1, 180 - SLICE_OUTER - 1, 180 + SLICE_OUTER, 180 + SLICE_OUTER, hashOf(8, n, kept), [=](Ui &u) { u.slices(kept.at, n); });
     }
-    for (const Edge &e : edges) fb[e.at] = mix(fb[e.at], fills[e.slice], e.coverage);
+    for (const Run &run : runs) {
+      if (run.y < top) continue;
+      if (run.y >= bottom) break;
+      uint16_t *p = fb + run.y * SCREEN;
+      const uint16_t fill = fills[run.slice];
+      const int end = least(run.x + run.length, right);
+      for (int i = most(run.x, left); i < end; i++) p[i] = fill;
+    }
+    for (const Edge &e : edges) {
+      const int y = e.at / SCREEN, x = e.at % SCREEN;
+      if (y >= bottom) break;
+      if (y >= top && x >= left && x < right) fb[e.at] = mix(fb[e.at], fills[e.slice], e.coverage);
+    }
   }
 
   template <class Runs, class Edges>
@@ -1418,8 +1565,9 @@ class Ui {
 
   // A cover image with rounded corners.
   void blit(const Art &a, int x, int y, float radius) {
-    for (int j = 0; j < a.h; j++) {
-      for (int i = 0; i < a.w; i++) {
+    if (rec) return rec->add(x, y, x + a.w - 1, y + a.h - 1, hashBytes(hashOf(9, x, y, radius, a.w, a.h), a.pixels, a.w * a.h * 2), [=](Ui &u) { u.blit(a, x, y, radius); });
+    for (int j = most(0, top - y); j < a.h && y + j < bottom; j++) {
+      for (int i = most(0, left - x); i < a.w && x + i < right; i++) {
         const float dx = fmaxf(radius - i - 0.5f, i + 0.5f - (a.w - radius)), dy = fmaxf(radius - j - 0.5f, j + 0.5f - (a.h - radius));
         const float coverage = dx > 0 && dy > 0 ? fminf(fmaxf(radius + 0.5f - sqrtf(dx * dx + dy * dy), 0), 1) : 1;
         if (coverage <= 0) continue;
@@ -1590,10 +1738,23 @@ class Ui {
   }
 
   // Drawing primitives.
-  void clear() { memset(fb, 0, SCREEN * SCREEN * sizeof(uint16_t)); }
+  void clear() {
+    if (rec) return rec->add(0, 0, SCREEN - 1, SCREEN - 1, 7, [](Ui &u) { u.clear(); });
+    for (int y = top; y < bottom; y++) memset(fb + y * SCREEN + left, 0, (right - left) * sizeof(uint16_t));
+  }
 
  private:
   uint16_t *fb;
+  Recorder *rec = nullptr;
+  int left = 0, top = 0, right = SCREEN, bottom = SCREEN;  // where drawing is allowed; right and bottom are the first not
+  static int most(int a, int b) { return a > b ? a : b; }
+  static int least(int a, int b) { return a < b ? a : b; }
+  static int down(float v) { return (int)(v + 1024) - 1024; }  // rounded down; much quicker than floorf here
+  // How far from the middle of its foot a letter reaches, whichever way it is turned.
+  static int letterReach(const Glyph *g) {
+    const float across = fmaxf(fabsf(g->ox - g->advance / 2.0f), fabsf(g->ox + g->w - g->advance / 2.0f)), high = fmaxf(fabsf((float)g->oy), fabsf((float)g->oy + g->h));
+    return (int)sqrtf(across * across + high * high) + 3;
+  }
 
  public:
 
@@ -1607,6 +1768,7 @@ class Ui {
   // Arc clockwise from startDeg (0 = 12 o'clock), with round ends.
   void arc(float cx, float cy, float radius, float thick, float startDeg, float sweepDeg, uint16_t color) {
     if (sweepDeg <= 0) return;
+    if (rec) return rec->addRing(cx, cy, radius, thick / 2, startDeg, sweepDeg, color, [=](Ui &u) { u.arc(cx, cy, radius, thick, startDeg, sweepDeg, color); });
     const float half = thick / 2, outer = radius + half + 1, inner = radius - half - 1;
     auto end = [&](float deg, float &x, float &y) {
       x = cx + radius * sinf(deg / 57.29578f);
@@ -1617,13 +1779,18 @@ class Ui {
     float x0, y0, x1, y1;
     end(startDeg, x0, y0);
     end(startDeg + sweepDeg, x1, y1);
-    int top = fmaxf(0, cy - outer), bottom = fminf(SCREEN - 1, cy + outer);
-    for (int y = top; y <= bottom; y++) {
+    const float sx = x0 - cx, sy = y0 - cy, ex = x1 - cx, ey = y1 - cy;  // towards the two ends
+    auto covers = [&](float dx, float dy) {  // between the ends, clockwise
+      const bool afterStart = sx * dy - sy * dx >= 0, beforeEnd = dx * ey - dy * ex >= 0;
+      return sweepDeg <= 180 ? afterStart && beforeEnd : afterStart || beforeEnd;
+    };
+    const int first = most(fmaxf(0, cy - outer), top), last = least(fminf(SCREEN - 1, cy + outer), bottom - 1);
+    for (int y = first; y <= last; y++) {
       const float dy = y - cy;
       const float reach = sqrtf(fmaxf(0, outer * outer - dy * dy));
       const float hole = fabsf(dy) < inner ? sqrtf(inner * inner - dy * dy) : 0;
-      const int right = fminf(SCREEN - 1, cx + reach + 1);
-      for (int x = fmaxf(0, cx - reach); x <= right; x++) {
+      const int end = least(fminf(SCREEN - 1, cx + reach + 1), right - 1);
+      for (int x = most(fmaxf(0, cx - reach), left); x <= end; x++) {
         float dx = x - cx, d2 = dx * dx + dy * dy;
         if (hole > 2 && dx > -hole + 1 && dx < hole - 1) {  // jump over the inside
           x = (int)(cx + hole - 1);
@@ -1632,10 +1799,12 @@ class Ui {
         if (d2 > outer * outer || d2 < inner * inner) continue;
         const bool inside = d2 > solidInner && d2 < solidOuter;  // no square root needed
         float distance = inside ? 0 : fabsf(sqrtf(d2) - radius);
+        if (inside && sweepDeg >= 360) {
+          fb[y * SCREEN + x] = color;
+          continue;
+        }
         if (sweepDeg < 360) {
-          float deg = atan2f(dx, -dy) * 57.29578f - startDeg;
-          while (deg < 0) deg += 360;
-          if (deg > sweepDeg) distance = fminf(hypotf(x - x0, y - y0), hypotf(x - x1, y - y1));
+          if (!covers(dx, dy)) distance = fminf(hypotf(x - x0, y - y0), hypotf(x - x1, y - y1));
         }
         blend(x, y, color, half + 0.5f - distance);
       }
@@ -1643,7 +1812,7 @@ class Ui {
   }
 
   void blend(int x, int y, uint16_t color, float coverage) {
-    if (coverage <= 0 || x < 0 || y < 0 || x >= SCREEN || y >= SCREEN) return;
+    if (coverage <= 0 || x < left || y < top || x >= right || y >= bottom) return;
     uint16_t &px = fb[y * SCREEN + x];
     px = coverage >= 1 ? color : mix(px, color, (int)(coverage * 255));
   }
@@ -1652,13 +1821,14 @@ class Ui {
 
   // Rounded rectangle, inside the screen.
   void box(int x, int y, int w, int h, float radius, uint16_t color) {
+    if (rec) return rec->add(x, y, x + w - 1, y + h - 1, hashOf(10, x, y, w, h, radius, color), [=](Ui &u) { u.box(x, y, w, h, radius, color); });
     const int corner = (int)ceilf(radius);
     for (int j = 0; j < h; j++) {
-      if (y + j < 0 || y + j >= SCREEN) continue;  // a box may slide partly off the screen
+      if (y + j < top || y + j >= bottom) continue;  // a box may slide partly off the screen
       uint16_t *row = fb + (y + j) * SCREEN + x;
       const float dy = fmaxf(radius - j - 0.5f, j + 0.5f - (h - radius));
       const int inset = dy > 0 ? corner : 0;
-      const int from = inset > -x ? inset : -x, to = w - inset < SCREEN - x ? w - inset : SCREEN - x;
+      const int from = most(inset, left - x), to = least(w - inset, right - x);
       for (int i = from; i < to; i++) row[i] = color;
       for (int i = 0; i < inset; i++) {  // both corners of this row
         const float dx = radius - i - 0.5f;
@@ -1676,7 +1846,7 @@ class Ui {
   }
 
   // Volume dial: open at the bottom, with a handle at the level.
-  void dial(int percent, uint16_t color) {
+  void dial(float percent, uint16_t color) {
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
     float at = 270.0f * percent / 100, a = (225 + at) / 57.29578f;
@@ -1713,15 +1883,36 @@ class Ui {
     return w;
   }
 
-  void text(const Font &f, int x, int baseline, const char *s, uint16_t color) {
+  // The box round what a text draws at k times its size, from where it starts; false if that is nothing.
+  static bool textBounds(const Font &f, const char *s, float k, int &x0, int &y0, int &x1, int &y1) {
+    float pen = 0, l = 1e9f, t = 1e9f, r = -1e9f, b = -1e9f;
     while (*s) {
       const Glyph *g = find(f, next(s));
       if (!g) continue;
-      for (int j = 0; j < g->h; j++) {
+      if (g->w && g->h) l = fminf(l, pen + g->ox * k), r = fmaxf(r, pen + (g->ox + g->w) * k), t = fminf(t, g->oy * k), b = fmaxf(b, (g->oy + g->h) * k);
+      pen += g->advance * k;
+    }
+    x0 = (int)floorf(l) - 2, y0 = (int)floorf(t) - 2, x1 = (int)ceilf(r) + 2, y1 = (int)ceilf(b) + 2;
+    return r > l;
+  }
+
+  void text(const Font &f, int x, int baseline, const char *s, uint16_t color) {
+    if (rec) {
+      const char *kept = rec->keep(s);
+      const Font *font = &f;
+      int x0, y0, x1, y1;
+      if (kept && textBounds(f, s, 1, x0, y0, x1, y1)) rec->add(x + x0, baseline + y0, x + x1, baseline + y1, hashOf(11, font, x, baseline, s, color), [=](Ui &u) { u.text(*font, x, baseline, kept, color); });
+      return;
+    }
+    while (*s) {
+      const Glyph *g = find(f, next(s));
+      if (!g) continue;
+      const int above = baseline + g->oy;
+      for (int j = most(0, top - above); j < g->h && above + j < bottom && x + g->ox < right && x + g->ox + g->w > left; j++) {
         for (int i = 0; i < g->w; i++) {
           int px = x + g->ox + i, py = baseline + g->oy + j;
           int a = f.data[g->offset + j * g->w + i];
-          if (!a || px < 0 || py < 0 || px >= SCREEN || py >= SCREEN) continue;
+          if (!a || px < left || px >= right) continue;
           uint16_t &p = fb[py * SCREEN + px];
           p = mix(p, color, a);
         }
@@ -1733,22 +1924,40 @@ class Ui {
   // Text along the bottom of a circle round the middle of the screen, reading left to right with the tops of the letters
   // towards the middle. centre = where its middle is, in radians from straight down, to the right; radius is of the baseline.
   void arcText(const Font &f, float radius, float centre, const char *s, uint16_t color) {
+    if (rec) {
+      const char *kept = rec->keep(s);
+      const Font *font = &f;
+      int x0 = SCREEN, y0 = SCREEN, x1 = -1, y1 = -1;
+      float along = -width(f, s) / 2.0f;
+      for (const char *c = s; *c;) {
+        const Glyph *g = find(f, next(c));
+        if (!g) continue;
+        const float u = centre + (along + g->advance / 2.0f) / radius, gx = 180 + radius * sinf(u), gy = 180 + radius * cosf(u);
+        const int reach = letterReach(g);
+        x0 = least(x0, (int)gx - reach), x1 = most(x1, (int)gx + reach), y0 = least(y0, (int)gy - reach), y1 = most(y1, (int)gy + reach);
+        along += g->advance;
+      }
+      if (kept) rec->add(x0, y0, x1, y1, hashOf(12, font, radius, centre, s, color), [=](Ui &u) { u.arcText(*font, radius, centre, kept, color); });
+      return;
+    }
     float start = -width(f, s) / 2.0f;
     while (*s) {
       const Glyph *g = find(f, next(s));
       if (!g) continue;
       const float u = centre + (start + g->advance / 2.0f) / radius, su = sinf(u), cu = cosf(u);
       const float gx = 180 + radius * su, gy = 180 + radius * cu;
-      const int reach = g->advance + g->h + 2;
+      const int reach = letterReach(g);
       auto alpha = [&](int i, int j) { return i < 0 || j < 0 || i >= g->w || j >= g->h ? 0 : (int)f.data[g->offset + j * g->w + i]; };
-      for (int py = (int)gy - reach; py <= (int)gy + reach; py++) {
-        for (int px = (int)gx - reach; px <= (int)gx + reach; px++) {
-          if (px < 0 || py < 0 || px >= SCREEN || py >= SCREEN) continue;
+      for (int py = most((int)gy - reach, top); py <= (int)gy + reach && py < bottom; py++) {
+        for (int px = most((int)gx - reach, left); px <= (int)gx + reach && px < right; px++) {
           const float dx = px + 0.5f - gx, dy = py + 0.5f - gy;  // turned into the letter's own directions
           const float fx = dx * cu - dy * su + g->advance / 2.0f - g->ox - 0.5f, fy = dx * su + dy * cu - g->oy - 0.5f;
-          const int i = (int)floorf(fx), j = (int)floorf(fy);
+          if (fx <= -1 || fy <= -1 || fx >= g->w || fy >= g->h) continue;
+          const int i = down(fx), j = down(fy);
+          const int u0 = alpha(i, j), u1 = alpha(i + 1, j), d0 = alpha(i, j + 1), d1 = alpha(i + 1, j + 1);
+          if (!(u0 | u1 | d0 | d1)) continue;
           const float tx = fx - i, ty = fy - j;
-          const float a = (alpha(i, j) * (1 - tx) + alpha(i + 1, j) * tx) * (1 - ty) + (alpha(i, j + 1) * (1 - tx) + alpha(i + 1, j + 1) * tx) * ty;
+          const float a = (u0 * (1 - tx) + u1 * tx) * (1 - ty) + (d0 * (1 - tx) + d1 * tx) * ty;
           if (a < 1) continue;
           uint16_t &p = fb[py * SCREEN + px];
           p = mix(p, color, (int)a);
@@ -1761,22 +1970,40 @@ class Ui {
   // Text along the top edge, reading left to right, its letters standing on a circle of this radius and pointing outwards; centre is the
   // angle of its middle in radians, 0 at the top and clockwise.
   void arcTextTop(const Font &f, float radius, float centre, const char *s, uint16_t color) {
+    if (rec) {
+      const char *kept = rec->keep(s);
+      const Font *font = &f;
+      int x0 = SCREEN, y0 = SCREEN, x1 = -1, y1 = -1;
+      float along = -width(f, s) / 2.0f;
+      for (const char *c = s; *c;) {
+        const Glyph *g = find(f, next(c));
+        if (!g) continue;
+        const float u = centre + (along + g->advance / 2.0f) / radius, gx = 180 + radius * sinf(u), gy = 180 - radius * cosf(u);
+        const int reach = letterReach(g);
+        x0 = least(x0, (int)gx - reach), x1 = most(x1, (int)gx + reach), y0 = least(y0, (int)gy - reach), y1 = most(y1, (int)gy + reach);
+        along += g->advance;
+      }
+      if (kept) rec->add(x0, y0, x1, y1, hashOf(12 + 1, font, radius, centre, s, color), [=](Ui &u) { u.arcTextTop(*font, radius, centre, kept, color); });
+      return;
+    }
     float start = -width(f, s) / 2.0f;
     while (*s) {
       const Glyph *g = find(f, next(s));
       if (!g) continue;
       const float u = centre + (start + g->advance / 2.0f) / radius, su = sinf(u), cu = cosf(u);
       const float gx = 180 + radius * su, gy = 180 - radius * cu;
-      const int reach = g->advance + g->h + 2;
+      const int reach = letterReach(g);
       auto alpha = [&](int i, int j) { return i < 0 || j < 0 || i >= g->w || j >= g->h ? 0 : (int)f.data[g->offset + j * g->w + i]; };
-      for (int py = (int)gy - reach; py <= (int)gy + reach; py++) {
-        for (int px = (int)gx - reach; px <= (int)gx + reach; px++) {
-          if (px < 0 || py < 0 || px >= SCREEN || py >= SCREEN) continue;
+      for (int py = most((int)gy - reach, top); py <= (int)gy + reach && py < bottom; py++) {
+        for (int px = most((int)gx - reach, left); px <= (int)gx + reach && px < right; px++) {
           const float dx = px + 0.5f - gx, dy = py + 0.5f - gy;
           const float fx = dx * cu + dy * su + g->advance / 2.0f - g->ox - 0.5f, fy = -dx * su + dy * cu - g->oy - 0.5f;
-          const int i = (int)floorf(fx), j = (int)floorf(fy);
+          if (fx <= -1 || fy <= -1 || fx >= g->w || fy >= g->h) continue;
+          const int i = down(fx), j = down(fy);
+          const int u0 = alpha(i, j), u1 = alpha(i + 1, j), d0 = alpha(i, j + 1), d1 = alpha(i + 1, j + 1);
+          if (!(u0 | u1 | d0 | d1)) continue;
           const float tx = fx - i, ty = fy - j;
-          const float a = (alpha(i, j) * (1 - tx) + alpha(i + 1, j) * tx) * (1 - ty) + (alpha(i, j + 1) * (1 - tx) + alpha(i + 1, j + 1) * tx) * ty;
+          const float a = (u0 * (1 - tx) + u1 * tx) * (1 - ty) + (d0 * (1 - tx) + d1 * tx) * ty;
           if (a < 1) continue;
           uint16_t &p = fb[py * SCREEN + px];
           p = mix(p, color, (int)a);
@@ -1788,22 +2015,41 @@ class Ui {
 
   // text() drawn at k times its size (smaller, in practice): each pixel looked up between four of the glyph's.
   void textScaled(const Font &f, int x, int baseline, const char *s, uint16_t color, float k) {
+    if (rec) {
+      const char *kept = rec->keep(s);
+      const Font *font = &f;
+      int x0, y0, x1, y1;
+      if (kept && textBounds(f, s, k, x0, y0, x1, y1)) rec->add(x + x0, baseline + y0, x + x1, baseline + y1, hashOf(14, font, x, baseline, s, color, k), [=](Ui &u) { u.textScaled(*font, x, baseline, kept, color, k); });
+      return;
+    }
     float pen = x;
     while (*s) {
       const Glyph *g = find(f, next(s));
       if (!g) continue;
-      const float left = pen + g->ox * k, top = baseline + g->oy * k;
-      auto alpha = [&](int i, int j) { return i < 0 || j < 0 || i >= g->w || j >= g->h ? 0 : (int)f.data[g->offset + j * g->w + i]; };
-      for (int py = (int)top - 1; py <= (int)(top + g->h * k) + 1; py++) {
-        for (int px = (int)left - 1; px <= (int)(left + g->w * k) + 1; px++) {
-          if (px < 0 || py < 0 || px >= SCREEN || py >= SCREEN) continue;
-          const float fx = (px + 0.5f - left) / k - 0.5f, fy = (py + 0.5f - top) / k - 0.5f;
-          const int i = (int)floorf(fx), j = (int)floorf(fy);
-          const float tx = fx - i, ty = fy - j;
-          const float a = (alpha(i, j) * (1 - tx) + alpha(i + 1, j) * tx) * (1 - ty) + (alpha(i, j + 1) * (1 - tx) + alpha(i + 1, j + 1) * tx) * ty;
-          if (a < 1) continue;
+      const float gl = pen + g->ox * k, gt = baseline + g->oy * k;
+      const uint8_t *data = f.data + g->offset;
+      const float step = 1 / k;
+      for (int py = most((int)gt - 1, top); py <= (int)(gt + g->h * k) + 1 && py < bottom; py++) {
+        const float fy = (py + 0.5f - gt) * step - 0.5f;
+        const int j = (int)floorf(fy);
+        if (j < -1 || j >= g->h) continue;
+        const uint8_t *up = j >= 0 ? data + j * g->w : nullptr, *down = j + 1 < g->h ? data + (j + 1) * g->w : nullptr;
+        const int ty = (int)((fy - j) * 256);
+        for (int px = most((int)gl - 1, left); px <= (int)(gl + g->w * k) + 1 && px < right; px++) {
+          const float fx = (px + 0.5f - gl) * step - 0.5f;
+          const int i = (int)(fx + 2) - 2;  // rounded down
+          if (i < -1 || i >= g->w) continue;
+          const bool l = i >= 0, r = i + 1 < g->w;
+          const int u0 = up && l ? up[i] : 0, u1 = up && r ? up[i + 1] : 0, d0 = down && l ? down[i] : 0, d1 = down && r ? down[i + 1] : 0;
+          if (!(u0 | u1 | d0 | d1)) continue;
           uint16_t &p = fb[py * SCREEN + px];
-          p = mix(p, color, (int)a);
+          if ((u0 & u1 & d0 & d1) == 255) {
+            p = color;
+            continue;
+          }
+          const int tx = (int)((fx - i) * 256);
+          const int a = ((u0 * (256 - tx) + u1 * tx) * (256 - ty) + (d0 * (256 - tx) + d1 * tx) * ty) >> 16;
+          if (a) p = mix(p, color, a);
         }
       }
       pen += g->advance * k;
@@ -1867,12 +2113,13 @@ class Ui {
 
   // Line with round ends; a dot when both ends are the same point.
   void stroke(float x0, float y0, float x1, float y1, float radius, uint16_t color) {
+    if (rec) return rec->add((int)floorf(fminf(x0, x1) - radius - 1), (int)floorf(fminf(y0, y1) - radius - 1), (int)ceilf(fmaxf(x0, x1) + radius + 1), (int)ceilf(fmaxf(y0, y1) + radius + 1), hashOf(15, x0, y0, x1, y1, radius, color), [=](Ui &u) { u.stroke(x0, y0, x1, y1, radius, color); });
     float dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy;
     const float edge2 = (radius + 0.5f) * (radius + 0.5f), solid2 = radius > 0.5f ? (radius - 0.5f) * (radius - 0.5f) : -1;
-    int left = (int)(fminf(x0, x1) - radius - 1), right = (int)(fmaxf(x0, x1) + radius + 2);
-    int top = (int)(fminf(y0, y1) - radius - 1), bottom = (int)(fmaxf(y0, y1) + radius + 2);
-    for (int y = top < 0 ? 0 : top; y <= bottom && y < SCREEN; y++) {
-      for (int x = left < 0 ? 0 : left; x <= right && x < SCREEN; x++) {
+    const int xa = most((int)(fminf(x0, x1) - radius - 1), left), xb = least((int)(fmaxf(x0, x1) + radius + 2), right - 1);
+    const int ya = most((int)(fminf(y0, y1) - radius - 1), top), yb = least((int)(fmaxf(y0, y1) + radius + 2), bottom - 1);
+    for (int y = ya; y <= yb; y++) {
+      for (int x = xa; x <= xb; x++) {
         float t = len2 > 0 ? fmaxf(0, fminf(1, ((x - x0) * dx + (y - y0) * dy) / len2)) : 0;
         float ex = x - x0 - t * dx, ey = y - y0 - t * dy;
         float d2 = ex * ex + ey * ey;
@@ -1917,26 +2164,31 @@ class Ui {
       if (s > s1) s = s1;
     }
     const int frame = art.loopMs ? (int)((animMs % art.loopMs) * art.frames / art.loopMs) : 0;
-    const uint16_t *color = art.color + frame * N * N;
-    const uint8_t *alpha = art.alpha + frame * N * N;
-    const float f = 1.1f * s, half = N / 2.0f * f;
-    cx -= art.shiftX * f, cy -= art.shiftY * f;  // centred by the picture itself, not its frame
+    const float f = 1.1f * s;
+    iconPicture(art.color + frame * N * N, art.alpha + frame * N * N, cx - art.shiftX * f, cy - art.shiftY * f, f, dark);  // centred by the picture itself, not its frame
+  }
+
+  void iconPicture(const uint16_t *color, const uint8_t *alpha, float cx, float cy, float f, bool dark) {
+    const int N = WEATHER_ART;
+    const float half = N / 2.0f * f;
+    if (rec) return rec->add((int)floorf(cx - half), (int)floorf(cy - half), (int)ceilf(cx + half), (int)ceilf(cy + half), hashOf(16, color, cx, cy, f, dark), [=](Ui &u) { u.iconPicture(color, alpha, cx, cy, f, dark); });
     const uint16_t silhouette = rgb(18, 16, 26);
     const bool soft = f < 0.9f;  // a smaller picture takes four samples a pixel
-    for (int y = (int)floorf(cy - half); y <= (int)ceilf(cy + half); y++) {
-      for (int x = (int)floorf(cx - half); x <= (int)ceilf(cx + half); x++) {
-        if (x < 0 || y < 0 || x >= SCREEN || y >= SCREEN) continue;
+    for (int y = most((int)floorf(cy - half), top); y <= (int)ceilf(cy + half) && y < bottom; y++) {
+      for (int x = most((int)floorf(cx - half), left); x <= (int)ceilf(cx + half) && x < right; x++) {
         float r = 0, g = 0, b = 0, a = 0;
         const int taps = soft ? 4 : 1;
         for (int t = 0; t < taps; t++) {
           const float sx = (x + (soft ? 0.25f + 0.5f * (t & 1) : 0.5f) - cx) / f + N / 2.0f - 0.5f, sy = (y + (soft ? 0.25f + 0.5f * (t >> 1) : 0.5f) - cy) / f + N / 2.0f - 0.5f;
-          const int x0 = (int)floorf(sx), y0 = (int)floorf(sy);
+          const int x0 = down(sx), y0 = down(sy);
           const float fx = sx - x0, fy = sy - y0;
           for (int j = 0; j < 2; j++) {
             for (int i = 0; i < 2; i++) {
               const int px = x0 + i, py = y0 + j;
               if (px < 0 || py < 0 || px >= N || py >= N) continue;
-              const float w = (i ? fx : 1 - fx) * (j ? fy : 1 - fy), pa = alpha[py * N + px] * w;
+              const int there = alpha[py * N + px];
+              if (!there) continue;
+              const float w = (i ? fx : 1 - fx) * (j ? fy : 1 - fy), pa = there * w;
               const uint16_t c = color[py * N + px];
               r += ((c >> 11) << 3) * pa, g += (((c >> 5) & 63) << 2) * pa, b += ((c & 31) << 3) * pa, a += pa;
             }

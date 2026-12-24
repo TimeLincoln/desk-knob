@@ -1,16 +1,13 @@
 """Settings shared by the PC program and the settings app.
 
-~/.config/desk-knob.json (on Windows %APPDATA%\\desk-knob.json):
-  latitude, longitude, place   where the weather is for
-  units                        "fahrenheit" or "celsius"
-  clock                        12 or 24
-  notifications                show desktop notifications
-  hidden_pages                 names from PAGES
-  launcher_only_pages          names from PAGES: in the app list, not in the swipe order
-  usb_on_top                   which way up the knob sits (default true)
-  page_order                   names from PAGES, in swipe order
+The knob holds the settings; the PC only reads them from it and asks it to change them (docs/settings.md). The program keeps the last
+report in CACHE/device.json for the settings app: {connected, settings, wifi, bluetooth, networks, scans}.
+
+~/.config/desk-knob.json (on Windows %APPDATA%\\desk-knob.json) holds what only the PC uses:
   alarms                       [{time: "07:30", label, days: [0-6, Monday = 0], enabled}];
                                no days = rings once
+Older versions kept clock, units, place, latitude, longitude, notifications and usb_on_top there too. They are given to a knob that
+never had its own, once, and used with a knob whose firmware does not report its settings.
 """
 import json
 import os
@@ -27,9 +24,8 @@ else:
     CONFIG = os.path.expanduser("~/.config/desk-knob.json")
     SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "desk-knob.sock")
     CACHE = os.path.expanduser("~/.cache/desk-knob")
+DEVICE = os.path.join(CACHE, "device.json")
 CONTROL_PORT = 47731  # Windows only, on 127.0.0.1
-PAGES = ["volume", "stats", "claude", "scroll", "media", "dice"]  # numbered as Page in src/ui.h
-# ("volume" is the home page: the name is kept so saved settings stay valid)
 
 
 def load():
@@ -62,28 +58,50 @@ def change(edit):
     return config
 
 
-def page_order(config):
-    """All pages in swipe order; ones the saved order does not know go last."""
-    saved = [p for p in dict.fromkeys(config.get("page_order", [])) if p in PAGES]
-    return saved + [p for p in PAGES if p not in saved]
+def device():
+    """The knob's last report, or what stands for none."""
+    try:
+        with open(DEVICE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"connected": False, "settings": {}}
 
 
-def page_digits(config):
-    """The pages as the knob takes them: one character each ("0" + its number), in order, "-" after the app-list-only ones."""
-    shown = [(p, page_place(config, p)) for p in page_order(config)]
-    return "".join(chr(48 + PAGES.index(p)) + ("-" if place == "list" else "") for p, place in shown if place != "hidden")
+def with_device(config, settings):
+    """The PC's settings with the knob's own over them, under the names the program uses."""
+    if not settings:
+        return config
+    c = {k: v for k, v in config.items() if k not in ("place", "latitude", "longitude")}
+    c["clock"] = 24 if settings.get("time24") == "1" else 12
+    c["units"] = "celsius" if settings.get("fahrenheit") == "0" else "fahrenheit"
+    c["notifications"] = settings.get("notify") != "0"
+    c["usb_on_top"] = settings.get("usbtop") != "0"
+    place = settings.get("place", "").split(" ", 2)
+    if len(place) == 3:
+        try:
+            c.update(latitude=float(place[0]), longitude=float(place[1]), place=place[2])
+        except ValueError:
+            pass
+    return c
 
 
-def page_place(config, page):
-    """Where a page can be reached: "swipe" (and the app list), "list" only, or "hidden"."""
-    if page in config.get("hidden_pages", []):
-        return "hidden"
-    return "list" if page in config.get("launcher_only_pages", []) else "swipe"
+def place_value(name, latitude, longitude):
+    """A place as the knob keeps it (it has room for 63 bytes, the name for 31)."""
+    return f"{latitude:.2f} {longitude:.2f} " + " ".join(name.split(",")[0].split()).encode()[:31].decode(errors="ignore")
 
 
-def set_page_place(config, page, place):
-    for key, value in (("hidden_pages", "hidden"), ("launcher_only_pages", "list")):
-        config[key] = [p for p in config.get(key, []) if p != page] + ([page] if place == value else [])
+def legacy_settings(config):
+    """What an older version saved on the PC, under the knob's names."""
+    old = {}
+    if "clock" in config:
+        old["time24"] = str(int(config["clock"] == 24))
+    if "units" in config:
+        old["fahrenheit"] = str(int(config["units"] != "celsius"))
+    if "notifications" in config:
+        old["notify"] = str(int(bool(config["notifications"])))
+    if config.get("place") and "latitude" in config and "longitude" in config:
+        old["place"] = place_value(config["place"], config["latitude"], config["longitude"])
+    return old
 
 
 def fetch_json(host, path, **query):

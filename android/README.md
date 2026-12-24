@@ -30,6 +30,8 @@ when a knob is paired.
 - Photos: a new photo from any camera app is sent as `PHOTO <n>` + a 360x360 centre-cropped JPEG (under 60000 bytes, rotation applied).
 - `CAMOPEN` (shutter pressed): replies `CAMREADY` if the camera app is already in the foreground (needs "Usage access"), else launches it and replies `CAMLAUNCHED` (needs "Display over other apps"; without it an "Open camera" notification is shown to tap). The photo review on the knob is a preview only; nothing is deleted on the phone.
 - Notifications: each new phone notification goes to the knob as an `N` line (needs notification access), preceded by an `NI` line with the app's small icon as a 32x32 alpha mask and RGB565 colour (omitted when the icon is unusable).
+- Wi-Fi and Bluetooth of the knob: while connected, the app shows them and can turn Wi-Fi on or off, look for, join and forget networks,
+  start pairing mode and forget paired devices. They are kept on the knob (`docs/settings.md`).
 - Now playing: `M` and `J` lines from the active media session, and `MEDIA play|next|previous` and `SEEK <s>` from the knob control it.
 
 Not tested against real hardware yet.

@@ -76,7 +76,10 @@ class KnobLink private constructor(context: Context) {
     var scanning by mutableStateOf(false)
         private set
 
-    /** Called on the main thread for each complete line from the knob. */
+    /** The knob's Wi-Fi and Bluetooth settings. */
+    val settings = KnobSettings { send(it) }
+
+    /** Called on the main thread for each complete line from the knob that is not about its settings. */
     var onLine: ((String) -> Unit)? = null
     /** Called on the main thread when the link becomes usable (true, after HELLO) or is lost (false). */
     var onReadyChange: ((Boolean) -> Unit)? = null
@@ -263,6 +266,7 @@ class KnobLink private constructor(context: Context) {
         ch = null
         val wasUp = ready
         ready = false
+        settings.clear()
         if (wasUp) onReadyChange?.invoke(false)
         queue.clear(); cur = null; off = 0; inflight = false
         rx.reset()
@@ -385,7 +389,7 @@ class KnobLink private constructor(context: Context) {
             if (b == '\n'.code.toByte()) {
                 val line = rx.toString("UTF-8").trim()
                 rx.reset()
-                if (line.isNotEmpty()) onLine?.invoke(line)
+                if (line.isNotEmpty() && !settings.onLine(line)) onLine?.invoke(line)
             } else if (b != '\r'.code.toByte()) {
                 rx.write(b.toInt())
             }

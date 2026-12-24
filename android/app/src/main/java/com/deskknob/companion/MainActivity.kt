@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,7 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
     private lateinit var link: KnobLink
+    private var inFront by mutableStateOf(false)
     private var tick by mutableIntStateOf(0) // bumped on resume so the checklist re-reads the system state
 
     private fun granted(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
@@ -62,7 +64,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         tick++
+        inFront = true
         KnobService.start(this)
+    }
+
+    override fun onPause() {
+        inFront = false
+        super.onPause()
     }
 
     @Composable
@@ -93,6 +101,8 @@ class MainActivity : ComponentActivity() {
                 if (btOk()) link.startPairing() else perms.launch(KnobLink.neededPermissions())
             }, enabled = !link.scanning) { Text(if (link.paired) "Add another knob" else "Add the knob") }
             if (link.paired) OutlinedButton(onClick = { KnobService.stop(this@MainActivity); link.forget() }) { Text("Forget the knob") }
+
+            if (link.ready) SettingsSection(link.settings, inFront)
 
             Text("Permissions", fontSize = 18.sp, modifier = Modifier.padding(top = 12.dp))
             Text("The app only relays between the phone and the knob. It keeps working with the app closed.", fontSize = 13.sp, color = Color.Gray)

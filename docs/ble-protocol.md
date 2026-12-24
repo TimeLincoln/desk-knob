@@ -37,6 +37,9 @@ with GATT and opens the service above. The knob only talks to bonded devices.
 The shutter is not a protocol line: the knob sends a Bluetooth HID volume-up key to the phone's own camera app and runs its own timer.
 Nothing else is sent for the camera.
 
+The settings, Wi-Fi and Bluetooth lines (`CFG`, `SET`, `WIFI`, `NET`) are in [settings.md](settings.md); an app that does not use them ignores
+the `CFG` and `NET` lines it gets.
+
 The `N`, `M` and `J` lines are the same as on the knob's USB serial port (see `host/knob_stats.py`).
 
 ## Notes from the app

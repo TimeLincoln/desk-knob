@@ -21,10 +21,6 @@ import knob_update  # noqa: E402
 from knob_version import VERSION  # noqa: E402
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-PLACES = {"swipe": "Swipe and app list", "list": "App list only", "hidden": "Hidden"}
-PAGE_TITLES = {"volume": "Clock, weather and volume", "stats": "PC stats",
-               "claude": "Claude usage", "scroll": "Scroll wheel",
-               "media": "Now playing", "dice": "Dice"}
 
 
 def days_text(days):
@@ -42,6 +38,8 @@ class Window(Adw.PreferencesWindow):
                          search_enabled=False)
         self.config = knob_config.load()
         self.alarm_rows = []
+        self.device, self.switches, self.showing, self.polls, self.running = knob_config.device(), {}, False, 0, True
+        self.place_shown = self.clock_shown = None
 
         clocks = Adw.PreferencesPage(title="Alarms & timer", icon_name="alarm-symbolic")
         clocks.add(self.timer_group())
@@ -57,16 +55,22 @@ class Window(Adw.PreferencesWindow):
         self.add(self.memos_page())
 
         display = Adw.PreferencesPage(title="Display", icon_name="video-display-symbolic")
-        display.add(self.wifi_group())
-        display.add(self.weather_group())
-        display.add(self.pages_group())
-        display.add(self.notifications_group())
-        display.add(self.screen_group())
+        self.device_groups = [self.weather_group(), self.notifications_group(), self.screen_group()]
+        display.add(self.connection_group())
+        for group in self.device_groups:
+            display.add(group)
         self.add(display)
+        links = Adw.PreferencesPage(title="Connections", icon_name="network-wireless-symbolic")
+        for group in (self.wifi_group(), self.bluetooth_group()):
+            links.add(group)
+            self.device_groups.append(group)
+        self.add(links)
 
         self.display = display
 
         self.add(self.updates_page())
+        self.poll_device()
+        GLib.timeout_add(1000, self.poll_device)
 
     def save(self, edit):
         self.config = knob_config.change(edit)
@@ -126,7 +130,7 @@ class Window(Adw.PreferencesWindow):
         if not m:
             return name
         when = datetime.datetime(*map(int, m.groups()))
-        clock = when.strftime("%H:%M") if self.config.get("clock", 12) == 24 else when.strftime("%I:%M %p").lstrip("0")
+        clock = when.strftime("%H:%M") if self.clock24() else when.strftime("%I:%M %p").lstrip("0")
         return f"{when.strftime('%a %b')} {when.day}, {when.year} · {clock}"
 
     def show_memos(self, memos):
@@ -280,35 +284,211 @@ class Window(Adw.PreferencesWindow):
 
     def screen_group(self):
         group = Adw.PreferencesGroup(title="Screen")
-        row = Adw.SwitchRow(title="USB port on top", subtitle="Turn off if the knob sits with its USB port at the bottom",
-                            active=self.config.get("usb_on_top", True))
-        row.connect("notify::active", lambda r, _: self.save(lambda c: c.update(usb_on_top=r.get_active())))
+        row = Adw.SwitchRow(title="USB port on top", subtitle="Turn off if the knob sits with its USB port at the bottom")
+        self.follow(row, "usbtop")
         group.add(row)
-        self.usb_row = row
+        usage = Adw.SwitchRow(title="Claude usage on the clock")
+        self.follow(usage, "usage")
+        group.add(usage)
         return group
 
-    # The knob's own Wi-Fi: it keeps the network, finds its location from its IP address and fetches the weather itself.
+    # The knob holds the settings. This window shows its last report and asks it for changes; it answers with a new report.
+    def clock24(self):
+        return knob_config.with_device(self.config, self.device["settings"]).get("clock", 12) == 24
+
+    def place_name(self):
+        return knob_config.with_device(self.config, self.device["settings"]).get("place", "").split(",")[0]
+
+    def follow(self, row, name):
+        """A switch for one of the knob's settings."""
+        self.switches[name] = row
+        row.connect("notify::active", lambda r, _: self.showing or self.set_device(name, int(r.get_active())))
+
+    def set_device(self, name, value):
+        return self.ask_memos(f"set {name}\t{value}")
+
+    def connection_group(self):
+        group = Adw.PreferencesGroup(description="These settings are kept in the knob, so they are the same on every computer.")
+        self.link_row = Adw.ActionRow(title="Desk Knob")
+        group.add(self.link_row)
+        return group
+
+    def poll_device(self):
+        """Every second: read the last report; every other second, ask for a new one."""
+        self.polls += 1
+        if self.polls % 2:
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                    s.sendto(b"device", knob_config.SOCKET)
+                self.running = True
+            except OSError:
+                self.running = False
+        now = knob_config.device() if self.running else {"connected": False, "settings": {}}
+        if now != self.device or self.polls == 1:
+            self.device = now
+            self.show_device()
+        return True
+
+    def show_device(self):
+        d, wifi, bt = self.device, self.device.get("wifi") or {}, self.device.get("bluetooth") or {}
+        known = d["connected"] and bool(d["settings"])
+        self.showing = True
+        for name, row in self.switches.items():
+            row.set_active(d["settings"].get(name) == "1")
+        self.wifi_switch.set_active(wifi.get("on", False))
+        self.bt_switch.set_active(bt.get("on", False))
+        self.bt_pairing.set_active(bt.get("pairing", 0) > 0)
+        self.bt_target.set_selected(int(bt.get("phone", False)))
+        self.showing = False
+        for group in self.device_groups:
+            group.set_sensitive(known)
+        self.link_row.set_subtitle("Connected" if known else "Connected, but its firmware is too old to share its settings" if d["connected"]
+                                   else "The knob program is not running" if not self.running else "Not connected over USB")
+        place = self.place_name()
+        if place != self.place_shown:
+            self.place_shown = place
+            self.city.set_text(place)
+        auto = known and not d["settings"].get("place")
+        self.auto_button.set_visible(not auto)
+        self.auto_row.set_subtitle(f"In use: {GLib.markup_escape_text(d['settings'].get('found') or 'looking')}" if auto else "From the internet address of the knob's Wi-Fi")
+        clock = self.clock24()
+        if clock != self.clock_shown:
+            self.clock_shown = clock
+            self.show_alarms()
+        # Wi-Fi
+        self.wifi_switch.set_subtitle({1: "No network chosen", 2: "Connecting", 3: "Connected", 4: "Can't connect"}.get(wifi.get("state"), "Off") if wifi.get("on") else "Off")
+        rows = (wifi.get("on"), wifi.get("name"), wifi.get("state"), str(d.get("networks")))
+        if rows != self.wifi_shown:
+            self.wifi_shown = rows
+            self.show_networks(wifi, d.get("networks") or [])
+        self.bt_switch.set_subtitle(f"Connected to {bt['peer']}" if bt.get("peer") else "Not connected" if bt.get("on") else "Off")
+        left = bt.get("pairing", 0)
+        self.bt_pairing.set_subtitle(f"Visible for {left // 60}:{left % 60:02}. Check the six digits and accept on the knob." if left else "Lets a new computer or phone find the knob")
+        self.bt_pairing.set_sensitive(bt.get("on", False))
+        if bt.get("devices", []) != self.bt_shown:
+            self.bt_shown = bt.get("devices", [])
+            self.show_bonds()
+
+    def replace_rows(self, group, old, new):
+        for row in old:
+            group.remove(row)
+        for row in new:
+            group.add(row)
+        return new
+
+    @staticmethod
+    def button(label, action, style=None):
+        b = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=[style] if style else [])
+        b.connect("clicked", lambda _: action())
+        return b
+
+    def confirm(self, heading, body, verb, action):
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("go", verb)
+        dialog.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.connect("response", lambda _, response: response == "go" and action())
+        dialog.present(self)
+
+    # Wi-Fi: the knob keeps the network and its password; the password is never read back
     def wifi_group(self):
-        group = Adw.PreferencesGroup(title="Knob Wi-Fi", description="Lets the knob show the clock and weather on its own, on any computer. The password is kept on the knob and sent to nobody else.")
-        self.wifi_name = Adw.EntryRow(title="Network name")
-        self.wifi_pass = Adw.PasswordEntryRow(title="Password")
-        send = Gtk.Button(label="Send to knob", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
-        send.connect("clicked", self.send_wifi)
-        forget = Gtk.Button(label="Forget", valign=Gtk.Align.CENTER)
-        forget.connect("clicked", lambda _: self.tell_knob("wifi-forget", "Told the knob to forget its network"))
-        self.wifi_pass.add_suffix(send)
-        self.wifi_name.add_suffix(forget)
-        group.add(self.wifi_name)
-        group.add(self.wifi_pass)
+        group = Adw.PreferencesGroup(title="Wi-Fi", description="Gives the knob its own time and weather. The password is kept on the knob and sent to nobody else.")
+        scan = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Look for networks", css_classes=["flat"], valign=Gtk.Align.CENTER)
+        scan.connect("clicked", lambda _: self.scan_wifi())
+        group.set_header_suffix(scan)
+        self.wifi_switch = Adw.SwitchRow(title="Wi-Fi")
+        self.wifi_switch.connect("notify::active", lambda r, _: self.showing or self.set_device("wifi", int(r.get_active())))
+        group.add(self.wifi_switch)
+        self.wifi_grp, self.wifi_rows, self.wifi_shown = group, [], None
         return group
 
-    def send_wifi(self, _):
-        name, password = self.wifi_name.get_text(), self.wifi_pass.get_text()
-        if not name or "\t" in name + password:
-            self.toast("Enter the network name first")
+    def show_networks(self, wifi, networks):
+        rows = []
+        if wifi.get("on"):
+            if wifi.get("name"):
+                row = Adw.ActionRow(title=GLib.markup_escape_text(wifi["name"]), icon_name="emblem-ok-symbolic" if wifi.get("state") == 3 else "network-wireless-symbolic",
+                                    subtitle="Connected" if wifi.get("state") == 3 else "Saved on the knob")
+                row.add_suffix(self.button("Forget", lambda: self.confirm("Forget this network?", f"The knob will forget “{wifi['name']}” and its password.", "Forget",
+                                                                          lambda: self.tell_knob("wifi-forget", "The knob forgot its network"))))
+                rows.append(row)
+            for n in networks:
+                if n["name"] == wifi.get("name"):
+                    continue
+                row = Adw.ActionRow(title=GLib.markup_escape_text(n["name"]), subtitle=("Password" if n["locked"] else "Open") + (", weak" if n["bars"] == 1 else ""),
+                                    icon_name=["network-wireless-signal-weak-symbolic", "network-wireless-signal-ok-symbolic", "network-wireless-signal-excellent-symbolic"][n["bars"] - 1])
+                row.add_suffix(self.button("Join", lambda n=n: self.join_wifi(n)))
+                rows.append(row)
+        other = Adw.ActionRow(title="Other network", subtitle="Type its name")
+        other.add_suffix(self.button("Join", lambda: self.join_wifi(None)))
+        self.wifi_rows = self.replace_rows(self.wifi_grp, self.wifi_rows, rows + [other])
+
+    def scan_wifi(self):
+        before = self.device.get("scans", 0)
+        if not self.set_device("scan", 1):
             return
-        self.tell_knob(f"wifi {name}\t{password}", "Sent to the knob")
-        self.wifi_pass.set_text("")
+        self.toast("Looking for networks")
+        self.wait_for(lambda: knob_config.device().get("scans", 0) != before,
+                      lambda found: self.toast("The knob did not answer") if not found else None, seconds=20)
+
+    def join_wifi(self, network):
+        if network and not network["locked"]:
+            return self.tell_knob(f"wifi {network['name']}\t", "Sent to the knob")
+        dialog = Adw.AlertDialog(heading=f"Join “{network['name']}”" if network else "Join a network")
+        box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        name, password = Adw.EntryRow(title="Network name"), Adw.PasswordEntryRow(title="Password")
+        if not network:
+            box.append(name)
+        box.append(password)
+        dialog.set_extra_child(box)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("join", "Join")
+        dialog.set_response_appearance("join", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("join")
+
+        def done(_, response):
+            wanted = network["name"] if network else name.get_text()
+            if response != "join":
+                return
+            if not wanted or "\t" in wanted + password.get_text() or len(wanted.encode()) > 32 or len(password.get_text().encode()) > 63:
+                return self.toast("That name or password can't be used")
+            self.tell_knob(f"wifi {wanted}\t{password.get_text()}", "Sent to the knob")
+        dialog.connect("response", done)
+        dialog.present(self)
+
+    # Bluetooth
+    def bluetooth_group(self):
+        group = Adw.PreferencesGroup(title="Bluetooth")
+        self.bt_switch = Adw.SwitchRow(title="Bluetooth")
+        self.bt_switch.connect("notify::active", lambda r, _: self.showing or self.set_device("bt", int(r.get_active())))
+        self.bt_pairing = Adw.SwitchRow(title="Pairing mode")
+        self.bt_pairing.connect("notify::active", lambda r, _: self.showing or self.set_device("pairing", int(r.get_active())))
+        self.bt_target = Adw.ComboRow(title="Connects to", subtitle="Changing this restarts the knob and removes its paired devices", model=Gtk.StringList.new(["Computer", "Phone"]))
+        self.bt_target.connect("notify::selected", self.change_target)
+        first = Adw.SwitchRow(title="Prefer Bluetooth", subtitle="When USB is connected too")
+        self.follow(first, "btfirst")
+        for row in (self.bt_switch, self.bt_pairing, self.bt_target, first):
+            group.add(row)
+        self.bt_grp, self.bt_rows, self.bt_shown = group, [], []
+        return group
+
+    def change_target(self, row, _):
+        if self.showing:
+            return
+        wanted = row.get_selected()
+        self.showing = True
+        row.set_selected(int((self.device.get("bluetooth") or {}).get("phone", False)))  # as it is, until the knob says otherwise
+        self.showing = False
+        self.confirm("Restart the knob?", f"To connect to a {('computer', 'phone')[wanted]}, the knob restarts and removes its paired devices.", "Restart",
+                     lambda: self.set_device("btphone", wanted))
+
+    def show_bonds(self):
+        rows = []
+        for d in self.bt_shown:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(d["name"] or d["address"]), subtitle="Connected" if d["connected"] else "Paired", icon_name="bluetooth-symbolic")
+            row.add_suffix(self.button("Forget", lambda d=d: self.confirm("Forget this device?", f"“{d['name'] or d['address']}” has to be paired again to use the knob.", "Forget",
+                                                                          lambda: self.set_device("unbond", d["address"]))))
+            rows.append(row)
+        self.bt_rows = self.replace_rows(self.bt_grp, self.bt_rows, rows)
 
     def tell_knob(self, command, done):
         try:
@@ -360,7 +540,7 @@ class Window(Adw.PreferencesWindow):
 
     def time_text(self, time):
         hour, minute = map(int, time.split(":"))
-        if self.config.get("clock", 12) == 24:
+        if self.clock24():
             return time
         return f"{hour % 12 or 12}:{minute:02} {'AM' if hour < 12 else 'PM'}"
 
@@ -431,22 +611,21 @@ class Window(Adw.PreferencesWindow):
     # Weather and clock
     def weather_group(self):
         group = Adw.PreferencesGroup(title="Clock and weather", description="Weather comes from open-meteo.com, which is sent the city you pick.")
-        self.city = Adw.EntryRow(title="City (press Enter to search)", text=self.config.get("place", ""))
+        self.city = Adw.EntryRow(title="City (press Enter to search)", text=self.place_name())
         self.city.set_show_apply_button(True)
         self.city.connect("apply", self.search_city)
         group.add(self.city)
+        self.auto_row = Adw.ActionRow(title="Find the place automatically")
+        self.auto_button = self.button("Use", lambda: self.set_device("place", "") and self.toast("The knob finds its place by itself"))
+        self.auto_row.add_suffix(self.auto_button)
+        group.add(self.auto_row)
         self.weather_grp, self.place_rows = group, []
 
-        fahrenheit = Adw.SwitchRow(title="Fahrenheit", active=self.config.get("units", "fahrenheit") == "fahrenheit")
-        fahrenheit.connect("notify::active", lambda r, _: self.save(
-            lambda c: c.update(units="fahrenheit" if r.get_active() else "celsius")))
+        fahrenheit = Adw.SwitchRow(title="Fahrenheit", subtitle="Off: Celsius")
+        self.follow(fahrenheit, "fahrenheit")
         group.add(fahrenheit)
-        full_day = Adw.SwitchRow(title="24-hour clock", active=self.config.get("clock", 12) == 24)
-
-        def set_clock(r, _):
-            self.save(lambda c: c.update(clock=24 if r.get_active() else 12))
-            self.show_alarms()
-        full_day.connect("notify::active", set_clock)
+        full_day = Adw.SwitchRow(title="24-hour clock", active=self.clock24())
+        self.follow(full_day, "time24")
         group.add(full_day)
         return group
 
@@ -454,7 +633,8 @@ class Window(Adw.PreferencesWindow):
         name = row.get_text().strip()
         self.clear_places()
         if not name:
-            self.save(lambda c: [c.pop(k, None) for k in ("place", "latitude", "longitude")])
+            self.set_device("place", "")
+            self.toast("The knob finds its place by itself")
             return
 
         def work():
@@ -481,58 +661,18 @@ class Window(Adw.PreferencesWindow):
 
     def pick_place(self, place):
         text, latitude, longitude = place
-        self.save(lambda c: c.update(place=text, latitude=latitude, longitude=longitude))
         self.clear_places()
-        self.city.set_text(text)
-        self.toast("Weather location saved")
-
-    # Pages
-    def pages_group(self):
-        group = Adw.PreferencesGroup(title="Pages on the knob", description="In the order you swipe through them, also used by the app list (swipe up on the knob). The first swipe page shows when the knob starts.")
-        self.pages_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
-        group.add(self.pages_list)
-        self.show_pages()
-        return group
-
-    def show_pages(self):
-        self.pages_list.remove_all()
-        order = knob_config.page_order(self.config)
-        for i, name in enumerate(order):
-            row = Adw.ComboRow(title=PAGE_TITLES[name], model=Gtk.StringList.new(list(PLACES.values())))
-            row.set_selected(list(PLACES).index(knob_config.page_place(self.config, name)))
-            row.connect("notify::selected", self.set_page, name)
-            buttons = Gtk.Box(valign=Gtk.Align.CENTER)
-            for icon, tip, step, usable in (("go-up-symbolic", "Move up", -1, i > 0),
-                                            ("go-down-symbolic", "Move down", 1, i < len(order) - 1)):
-                button = Gtk.Button(icon_name=icon, tooltip_text=tip, sensitive=usable, css_classes=["flat"])
-                button.connect("clicked", lambda _, n=name, s=step: self.move_page(n, s))
-                buttons.append(button)
-            row.add_prefix(buttons)
-            self.pages_list.append(row)
-
-    def move_page(self, name, step):
-        order = knob_config.page_order(self.config)
-        i = order.index(name)
-        if 0 <= i + step < len(order):
-            order[i], order[i + step] = order[i + step], order[i]
-            self.save(lambda c: c.update(page_order=order))
-            GLib.idle_add(self.show_pages)
+        if self.set_device("place", knob_config.place_value(text, latitude, longitude)):
+            self.city.set_text(text.split(",")[0])
+            self.toast("Weather location sent to the knob")
 
     def notifications_group(self):
         group = Adw.PreferencesGroup(title="Notifications")
         popups = Adw.SwitchRow(title="Show desktop notifications", subtitle="Pops them up on the knob with a buzz",
-                               active=self.config.get("notifications", True))
-        popups.connect("notify::active", lambda r, _: self.save(lambda c: c.update(notifications=r.get_active())))
+                               )
+        self.follow(popups, "notify")
         group.add(popups)
         return group
-
-    def set_page(self, row, _, name):
-        place = list(PLACES)[row.get_selected()]
-        if place != "swipe" and all(knob_config.page_place(self.config, p) != "swipe" for p in knob_config.PAGES if p != name):
-            self.toast("At least one page has to stay in the swipe order")
-            row.set_selected(0)
-            return
-        self.save(lambda c: knob_config.set_page_place(c, name, place))
 
 
 class App(Adw.Application):

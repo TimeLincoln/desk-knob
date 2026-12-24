@@ -78,6 +78,7 @@ class BleLink : public NimBLEServerCallbacks {
     snprintf(out, size, "Device %s", text.c_str() + 12);  // no name known: the last bytes of its address
   }
   bool bondIsConnected(int i) const { return up && NimBLEDevice::getBondedAddress(i) == peerAddress; }
+  void bondAddress(int i, char *out, size_t size) const { strlcpy(out, NimBLEDevice::getBondedAddress(i).toString().c_str(), size); }
   void forget(int i) {
     const NimBLEAddress a = NimBLEDevice::getBondedAddress(i);
     const std::string text = a.toString();
@@ -152,6 +153,12 @@ class BleLink : public NimBLEServerCallbacks {
     send(1, r, sizeof r, true, 25);
     memset(r, 0, sizeof r);
     send(1, r, sizeof r, true, 25);
+  }
+
+  // The knob's battery, as the other device shows it.
+  void setBattery(int percent) {
+    battery = percent;
+    if (hid) hid->setBatteryLevel(percent, up);
   }
 
   // The line to the app, the same lines as the USB serial port. Null until something has connected to it.
@@ -233,7 +240,7 @@ class BleLink : public NimBLEServerCallbacks {
   uint32_t forgetUntil = 0;
   bool phone = false, on = false, started = false, up = false, asking = false, changed = false;
   uint32_t pairingUntil = 0, askPin = 0;
-  uint8_t buttons = 0;
+  uint8_t buttons = 0, battery = 100;
   uint16_t peerHandle = 0;
   NimBLEServer *server = nullptr;
   NimBLEAddress peerAddress;
@@ -324,10 +331,10 @@ class BleLink : public NimBLEServerCallbacks {
                                      0x75, 0x10, 0x95, 0x01, 0x81, 0x00, 0xC0};
     if (phone) hid->setReportMap(consumerOnly, sizeof consumerOnly);
     else hid->setReportMap(map, sizeof map);
-    hid->setBatteryLevel(100);
+    hid->setBatteryLevel(battery);
     if (!phone) hid->getInputReport(1), hid->getInputReport(2);
     hid->getInputReport(3);
-    stream.begin(NimBLEUUID("6E400001-B5A3-F393-E0A9-E50E24DCCA9E"), NimBLEUUID("6E400002-B5A3-F393-E0A9-E50E24DCCA9E"), 512, 512);
+    stream.begin(NimBLEUUID("6E400001-B5A3-F393-E0A9-E50E24DCCA9E"), NimBLEUUID("6E400002-B5A3-F393-E0A9-E50E24DCCA9E"), 2048, 512);  // out: room for a whole settings report, what does not fit is lost
     server->start();
     started = true;
     for (int i = 0; i < BLE_BONDS_MAX; i++) {

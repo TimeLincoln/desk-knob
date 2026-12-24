@@ -8,6 +8,7 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
+#include <mbedtls/platform.h>
 #include <time.h>
 #include "ui.h"
 
@@ -26,6 +27,12 @@ struct Found {  // a network seen in a scan
 };
 constexpr int FOUND_MAX = 10;
 
+struct FoundPlace {  // a place that fits what was searched for
+  char name[32] = "", region[48] = "";
+  float latitude = 0, longitude = 0;
+};
+constexpr int PLACES_MAX = 8;
+
 class Net {
  public:
   // Reads what is saved and starts the task.
@@ -36,7 +43,11 @@ class Net {
     enabled = p.getBool("wifiOn", true);
     fahrenheit = p.getBool("fahrenheit", true);
     clock24 = p.getBool("clock24", false);
+    p.getString("place", chosen, sizeof chosen);
     lock = xSemaphoreCreateMutex();
+    // A secure connection wants two blocks of over 16 KB, which the fast memory does not have left: they go in the big one.
+    mbedtls_platform_set_calloc_free([](size_t n, size_t size) -> void * { return heap_caps_calloc_prefer(n, size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); },
+                                     [](void *p) { heap_caps_free(p); });
     xTaskCreate(task, "net", 12288, this, 1, nullptr);
   }
 
@@ -47,8 +58,22 @@ class Net {
   }
   const char *network() const { return ssid; }
   const char *place() const { return where; }
+  // The place the weather is for: "<latitude> <longitude> <name>", or "" to find it from the IP address.
+  const char *chosenPlace() const { return chosen; }
+  bool setPlace(const char *text) {
+    float lat, lon;
+    if (text[0] && (sscanf(text, "%f %f", &lat, &lon) != 2 || fabsf(lat) > 90 || fabsf(lon) > 180)) return false;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    strlcpy(chosen, text, sizeof chosen);
+    xSemaphoreGive(lock);
+    prefs->putString("place", chosen);
+    locate = true;
+    return true;
+  }
   bool weatherReady() const { return haveWeather; }
-  bool timeReady() const { return time(nullptr) > 1700000000; }
+  bool timeReady() const { return zoneKnown && time(nullptr) > 1700000000; }  // the time zone comes with the weather
+  bool ownWeather() const { return state() == NET_ONLINE && haveWeather && millis() - weatherAt < 45 * 60000; }  // likewise; three fetches may fail
+  bool ownTime() const { return state() == NET_ONLINE && timeReady(); }  // this goes before a computer's
 
   // A network and password, from the PC or the keyboard; empty ssid forgets it.
   void setNetwork(const char *s, const char *pw) {
@@ -66,12 +91,30 @@ class Net {
     restart = true;
   }
   bool isEnabled() const { return enabled; }
+  int lastAnswer() const { return answer; }  // of the last web page: 200, or what went wrong
 
   // Looking for networks: ask, then wait until scanDone(); the strongest come first.
   void requestScan() { scanning = 1; scanRequested = true; }
   bool scanDone() const { return scanning == 2; }
   int foundCount() const { return found; }
   const Found &foundAt(int i) const { return list[i]; }
+
+  // Looking for a place by city or postal code (only while online): ask, then wait until placesDone().
+  void searchPlaces(const char *text) {
+    strlcpy(query, text, sizeof query);
+    placesFound = 0, placesError = true;  // until there is an answer
+    placesSearched = false;
+    placesWanted = true;
+  }
+  bool placesDone() const { return placesSearched; }
+  bool placesFailed() const { return placesError; }  // no answer, which is not the same as nothing found
+  int placeCount() const { return placesFound; }
+  const FoundPlace &placeAt(int i) const { return places[i]; }
+  bool choosePlace(int i) {
+    char text[sizeof chosen];
+    snprintf(text, sizeof text, "%.2f %.2f %s", places[i].latitude, places[i].longitude, places[i].name);  // about 1 km is all a forecast needs
+    return setPlace(text);
+  }
   void refresh() { restart = true; locate = true; }  // fetch the location and weather again
 
   bool fahrenheitUnits() const { return fahrenheit; }
@@ -87,7 +130,7 @@ class Net {
   }
 
   // The time and date, as the clock page wants them. False until the clock is set.
-  bool wallTime(Clock &c) const {
+  bool wallTime(Clock &c, bool clock24) const {
     if (!timeReady()) return false;
     const time_t now = time(nullptr);
     struct tm t;
@@ -122,7 +165,7 @@ class Net {
  private:
   Preferences *prefs = nullptr;
   SemaphoreHandle_t lock;
-  char ssid[33] = "", pass[65] = "", where[32] = "";
+  char ssid[33] = "", pass[65] = "", where[32] = "", chosen[64] = "";
   volatile bool enabled = true, restart = false, locate = true, fahrenheit = true, clock24 = false;
   volatile bool fresh = false, haveWeather = false;
   volatile NetState current = NET_CONNECTING;
@@ -130,10 +173,18 @@ class Net {
   Found list[FOUND_MAX];
   volatile int found = 0, scanning = 0;  // scanning: 0 idle, 1 looking, 2 done
   volatile bool scanRequested = false;
+  FoundPlace places[PLACES_MAX];
+  char query[64] = "";
+  volatile int placesFound = 0;
+  volatile bool placesWanted = false, placesSearched = false, placesError = false;
   float latitude = 0, longitude = 0;
-  bool located = false;
+  bool located = false, placeFresh = false;  // there is a place; it is the one asked for
+  uint32_t triedAt = 0;
   uint32_t refreshAt = 0;
+  volatile uint32_t weatherAt = 0;  // when it was last fetched
   int utcOffset = 0;
+  volatile bool zoneKnown = false;
+  volatile int answer = 0;
 
   static void task(void *self) { ((Net *)self)->run(); }
 
@@ -193,14 +244,15 @@ class Net {
         continue;
       }
       current = NET_ONLINE;
-      configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+      configTime(utcOffset, 0, "pool.ntp.org", "time.nist.gov");
       while (!restart && WiFi.status() == WL_CONNECTED) {
-        if (locate || !located) locateByIp();
+        if (locate || ((!located || !placeFresh) && millis() - triedAt > 15000)) findPlace();  // a search that failed is tried again
         if (located && (millis() > refreshAt || !refreshAt)) {
           if (fetchWeather()) refreshAt = millis() + 15 * 60 * 1000;
           else refreshAt = millis() + 2 * 60 * 1000;
         }
-        for (int i = 0; i < 20 && !restart; i++) {
+        for (int i = 0; i < 20 && !restart && !locate; i++) {
+          if (placesWanted) findPlaces();
           if (scanRequested) scan();
           vTaskDelay(pdMS_TO_TICKS(500));
         }
@@ -217,19 +269,61 @@ class Net {
     http.setConnectTimeout(8000);
     http.setTimeout(8000);
     if (!http.begin(client, url)) return "";
-    String body = http.GET() == 200 ? http.getString() : "";
+    answer = http.GET();
+    String body = answer == 200 ? http.getString() : "";
     http.end();
     return body;
   }
 
+  void findPlaces() {
+    placesWanted = false;
+    char url[320] = "https://geocoding-api.open-meteo.com/v1/search?count=8&name=";
+    size_t n = strlen(url);
+    for (const char *c = query; *c && n < sizeof url - 4; c++) {
+      if (isalnum((uint8_t)*c)) url[n++] = *c, url[n] = 0;
+      else n += snprintf(url + n, sizeof url - n, "%%%02X", (uint8_t)*c);
+    }
+    JsonDocument wanted, d;
+    for (const char *key : {"name", "admin1", "country", "country_code", "latitude", "longitude"}) wanted["results"][0][key] = true;
+    placesError = bool(deserializeJson(d, get(url), DeserializationOption::Filter(wanted)));
+    int count = 0;
+    for (JsonObject p : d["results"].as<JsonArray>()) {
+      if (count >= PLACES_MAX) break;
+      FoundPlace &f = places[count++];
+      strlcpy(f.name, p["name"] | "", sizeof f.name);
+      const char *area = p["admin1"] | "", *code = p["country_code"] | "";
+      if (area[0]) snprintf(f.region, sizeof f.region, "%s, %s", area, code);
+      else strlcpy(f.region, p["country"] | code, sizeof f.region);
+      f.latitude = p["latitude"] | 0.0f, f.longitude = p["longitude"] | 0.0f;
+    }
+    placesFound = count;
+    placesSearched = true;
+  }
+
+  void findPlace() {
+    locate = placeFresh = false;
+    triedAt = millis();
+    char text[sizeof chosen];
+    xSemaphoreTake(lock, portMAX_DELAY);
+    strlcpy(text, chosen, sizeof text);
+    xSemaphoreGive(lock);
+    int name = 0;
+    if (sscanf(text, "%f %f %n", &latitude, &longitude, &name) == 2 && name) {
+      strlcpy(where, text + name, sizeof where);
+      located = placeFresh = true;
+      refreshAt = 0;
+      return;
+    }
+    locateByIp();
+  }
+
   void locateByIp() {
-    locate = false;
     JsonDocument d;
     if (deserializeJson(d, get("https://ipwho.is/?fields=success,city,latitude,longitude")) || !(d["success"] | false)) return;
     latitude = d["latitude"] | 0.0f;
     longitude = d["longitude"] | 0.0f;
     strlcpy(where, d["city"] | "", sizeof where);
-    located = true;
+    located = placeFresh = true;
     refreshAt = 0;
   }
 
@@ -281,6 +375,7 @@ class Net {
     if (offset != utcOffset || !timeReady()) {
       utcOffset = offset;
       configTime(offset, 0, "pool.ntp.org", "time.nist.gov");
+      zoneKnown = true;
     }
     NetWeather w;
     const int code = now["weather_code"] | 0;
@@ -311,6 +406,7 @@ class Net {
     xSemaphoreTake(lock, portMAX_DELAY);
     shared = w;
     fresh = true;
+    weatherAt = millis();
     haveWeather = true;
     xSemaphoreGive(lock);
     return true;

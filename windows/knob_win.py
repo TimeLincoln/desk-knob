@@ -31,7 +31,7 @@ for path in (HERE, os.path.join(HERE, "..", "host")):  # installed next to the s
 
 import knob_config  # noqa: E402
 import knob_stats  # noqa: E402
-from knob_stats import Alarms, Cover, Memos, Weather, clean, clock_line, usage_line  # noqa: E402
+from knob_stats import Alarms, Cover, Device, Memos, Weather, clean, clock_line, usage_known_line, usage_line  # noqa: E402
 
 try:
     import psutil
@@ -380,7 +380,7 @@ class Program:
         self.stats, self.network, self.volume, self.media = Stats(), Network(), Volume(), Media()
         self.alarms, self.ringer = Alarms(), Ringer()
         self.cover_sent = None
-        self.memos = Memos(self.send)
+        self.memos, self.device = Memos(self.send), Device(self.send)
         self.control = None
         if not printing:
             self.control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -419,6 +419,7 @@ class Program:
         self.connected = False
         self.cover_sent = None
         self.ringer.stop()
+        self.device.connected(False)
         print("knob disconnected", flush=True)
 
     def connect(self):
@@ -426,6 +427,7 @@ class Program:
             if self.link.open():
                 self.connected, self.last_error, self.cover_sent = True, None, None
                 print("knob connected", flush=True)
+                self.device.connected(True)
         except (serial.SerialException, OSError) as e:
             if str(e) != self.last_error:
                 self.last_error = str(e)
@@ -437,7 +439,7 @@ class Program:
         except (serial.SerialException, OSError):
             return self.disconnected()
         for line in lines:
-            if self.memos.line(line):
+            if self.memos.line(line) or self.device.line(line):
                 pass
             elif line == b"RING":
                 self.ringer.start()
@@ -453,7 +455,7 @@ class Program:
             command = self.control.recv(300).decode(errors="ignore")
         except (BlockingIOError, OSError):
             return
-        if self.memos.command(command):
+        if self.memos.command(command) or self.device.command(command):
             return
         if m := re.fullmatch(r"timer (\d{1,5})", command):
             self.send(f"T {int(m[1])}\n")
@@ -463,13 +465,11 @@ class Program:
             self.send("WIFI\n")
 
     def reload_config(self):
-        stamp = knob_config.stamp()
+        stamp = knob_config.stamp(), self.device.state["settings"]
         if stamp == self.config_stamp:
             return
         self.config_stamp, old = stamp, self.config
-        self.config = knob_config.load()
-        if old.get("usb_on_top", True) != self.config.get("usb_on_top", True):
-            self.send(f"R {int(self.config.get('usb_on_top', True))}\n")  # only when changed here: the knob has its own setting
+        self.config = knob_config.with_device(knob_config.load(), stamp[1])
         if any(old.get(k) != self.config.get(k) for k in ("latitude", "longitude", "units")):
             self.weather.stopped.set()
             self.weather = Weather(self.config)
@@ -488,6 +488,7 @@ class Program:
         self.send(clock_line(self.config))
         self.send(self.weather.line())
         self.send(usage_line(self.config))
+        self.send(usage_known_line())
         self.send(self.volume.line())
 
     def run(self):

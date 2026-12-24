@@ -18,13 +18,24 @@ down for notifications, brightness, vibration and quiet mode. Taps and the ring 
 | **Scroll**: a touchpad and scroll wheel | scroll | tap to click; tap the keyboard button to type on the PC with the knob's wedge keyboard (swipe sideways to leave) |
 | **Dice**: d4, d6, d8, d10, d12, d20 | volume | roll that one; the middle rolls it again |
 | **Voice memo**: hold the button to record, let go to save | volume | the "memos" text at the bottom opens the list; tap a memo to play it, drag it left to show a red delete button and tap that to delete it |
-| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage | scroll the list (or drag it) | change the one in the middle |
+| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage, links, battery | scroll the list (or drag it) | change the one in the middle |
 
 Turning the ring brings up a volume screen with a PC icon; tap it to mute. While a memo plays (or in the memo list) the ring is
 the headphone volume instead, with a headphones icon. Brightness, vibration and the rest are in the swipe-down screen.
 
+Tiny symbols above the clock's date show a cable (bolt), a USB link and a Bluetooth link, or a
+crossed out Wi-Fi sign when there is neither of those nor Wi-Fi. The battery's level can only be read with the cable
+out: while plugged in, Settings shows the last level seen, and the board does not say when charging is done.
+
+Battery in Settings opens its status, charge level, voltage, time on battery, use an hour and time left (the last two after ten minutes on
+battery).
+
+The Claude bars fade to grey when their numbers are over ten minutes old (the PC is off, say, or Claude hasn't been used). The knob keeps
+the last ones it was given, also through a restart; the countdown stops too until there are new ones.
+
 The knob shows the time and weather by itself once it has Wi-Fi (Settings, then Wi-Fi: the keyboard picks a network and types its
-password). The PC program adds the stats, media, volume, Claude usage and alarms.
+password; or the settings app). While it is connected its own time and weather go before the PC's.
+Location in Settings is found from the Wi-Fi address, or searched for by city or ZIP code; it needs Wi-Fi. The PC program adds the stats, media, volume, Claude usage and alarms.
 
 ### Voice memos and the SD card
 
@@ -61,7 +72,8 @@ To update, open the **Updates** page in the settings app and press **Check for u
 expect to fix things on first use. Desktop notifications are not supported on Windows. See [windows/README.md](windows/README.md).
 
 Volume, mute, media keys and the scroll wheel are plain USB, so they work on a computer without the program too.
-Settings from the app are saved on each PC. Brightness, headphone volume, the knob's own settings, Wi-Fi and best scores are saved in the knob.
+The settings are kept in the knob, so they are the same on every computer: the app shows them, with its Wi-Fi and Bluetooth, and asks the
+knob to change them ([docs/settings.md](docs/settings.md)). Only the alarms are saved on each PC, which rings them.
 
 - **PC stats** read Intel and AMD processors, and AMD graphics. Other graphics cards show 0.
 - **Claude usage** needs claude-manager, whose saved usage file it reads. Turn it off in Settings if you don't use it: the clock then
@@ -86,7 +98,8 @@ If the knob isn't found, turn the USB-C plug over. The board has two chips and t
 
 ## Files
 
-- `src/`: the firmware. `ui.h` has all the drawing, `net.h` the Wi-Fi, weather and time.
+- `src/`: the firmware. `ui.h` has all the drawing, `canvas.h` finds what changed, `display.h` sends it to the screen, `motion.h` has the
+  springs, `net.h` the Wi-Fi, weather and time.
 - `host/`: the Linux PC program, its settings app, and the USB permission rule. The messages between PC and knob are listed at
   the top of `knob_stats.py`.
 - `windows/`: the Windows version of the PC program.
@@ -98,6 +111,10 @@ If the knob isn't found, turn the USB-C plug over. The board has two chips and t
 ## Credits and licences
 
 The code is under the [MIT licence](LICENSE).
+
+- Drawing only what changed, the springs and the finger smoothing follow ideas from
+  [HaloWatch](https://github.com/PopaSpinka/HaloWatch), and the rolling digits from it and [figOS](https://github.com/lcoutodemos/figOS).
+  No code of either is used.
 
 - The look follows [figOS](https://github.com/lcoutodemos/figOS). No figOS code is used.
 - The font is Google Sans Flex, under the [SIL Open Font License](fonts/OFL.txt). See also

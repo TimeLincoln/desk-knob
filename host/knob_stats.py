@@ -11,7 +11,8 @@ Lines sent:
   W <temp>\t<sky>\t<high and low>\t<icon>\t<wind>   (empty until known)
   F <day>\t<high>\t<low>\t<chance of rain>\t<icon>, three times   (forecast)
   N <app>\t<title>\t<text>           (a new desktop notification)
-  U <5h %>\t<reset>\t<7d %>\t<reset>\t<note>   (Claude usage)
+  U <5h %>\t<reset>\t<7d %>\t<reset>\t<note>   (Claude usage, for firmware before UL)
+  UL <5h %> <reset> <7d %> <reset> <when reported> <now>   (Claude usage; % -1 if unknown, times in seconds since 1970)
   A <label>                         (an alarm is going off)
   T <seconds>                       (start the timer)
   R <1 = USB port on top, 0 = at the bottom>
@@ -208,6 +209,22 @@ class Weather:
     def line(self):
         fresh = self.lines and time.monotonic() - self.fetched < WEATHER_EXPIRES
         return self.lines if fresh else "W \t\t\t\t\nF " + "\t" * 14 + "\n"
+
+
+def usage_known_line():
+    """Claude limits as numbers: the knob counts down by itself and greys them when they are old. Nothing if there are none to read."""
+    try:
+        with open(CLAUDE_USAGE) as f:
+            d = json.load(f)
+        limits, fields = d.get("rateLimits") or {}, []
+        for key in ("fiveHour", "sevenDay"):
+            limit = limits.get(key)
+            fields += [min(100, max(0, round(limit["usedPercent"]))), int(limit["resetsAt"])] if limit else [-1, 0]
+        if fields[0] < 0 and fields[2] < 0:
+            return None
+        return "UL {} {} {} {} {} {}\n".format(*fields, int(d["capturedAt"] / 1000), int(time.time()))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def usage_line(config):
@@ -577,6 +594,87 @@ class Memos:
         return True
 
 
+class Device:
+    """The knob's own settings, Wi-Fi and Bluetooth, as it reports them. The settings app asks ("device", "set NAME<tab>VALUE") and reads
+    the answer from knob_config.DEVICE."""
+    NAMES = "time24|fahrenheit|usbtop|usage|notify|btfirst|place|wifi|scan|bt|pairing|btphone|unbond"
+
+    def __init__(self, send):
+        self.send = send
+        self.state = {"connected": False, "settings": {}, "wifi": {}, "bluetooth": {}, "networks": [], "scans": 0}
+        self.coming, self.chosen, self.found, self.migrated = None, {}, [], False
+        self.write()
+
+    def write(self):
+        os.makedirs(knob_config.CACHE, exist_ok=True)
+        tmp = knob_config.DEVICE + ".part"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(self.state, f)
+        os.replace(tmp, knob_config.DEVICE)
+
+    def connected(self, up):
+        self.migrated = False
+        self.state["connected"] = up
+        if up:
+            self.send("CFG?\n")
+        else:
+            self.write()
+
+    def command(self, text):
+        """Handle a command from the settings app; False if it is not one of these."""
+        if text == "device":
+            self.send("CFG?\n")
+        elif m := re.fullmatch(rf"set ({self.NAMES})\t([^\t\r\n]{{0,63}})", text):
+            self.send(f"SET {m[1]}\t{m[2]}\n")
+        else:
+            return False
+        return True
+
+    def line(self, line):
+        """Handle a line from the knob; False if it is not about these."""
+        text = line.decode(errors="replace")
+        if text.startswith("NET "):
+            if m := re.fullmatch(r"NET (\d) (\d)\t(.+)", text):
+                self.found.append({"name": m[3], "bars": int(m[1]), "locked": m[2] == "1"})
+            elif text == "NET end":
+                self.state.update(networks=self.found, scans=self.state["scans"] + 1)
+                self.found = []
+                self.write()
+            return True
+        if not text.startswith("CFG "):
+            return False
+        if text == "CFG end":
+            if self.coming and self.coming != {k: self.state[k] for k in self.coming} or not self.migrated:
+                self.state.update(self.coming or {})
+                self.write()
+            self.coming = None
+            self.migrate()
+            return True
+        if self.coming is None:
+            self.coming, self.chosen = {"settings": {}, "wifi": {}, "bluetooth": {"devices": []}}, {}
+        name, *fields = text[4:].split("\t")
+        fields += ["", ""]
+        flags = fields[0].split(" ")
+        if name == "wifi" and len(flags) == 2:
+            self.coming["wifi"] = {"on": flags[0] == "1", "state": int(flags[1]), "name": fields[1]}
+        elif name == "bt" and len(flags) == 3:
+            self.coming["bluetooth"].update(on=flags[0] == "1", phone=flags[1] == "1", pairing=int(flags[2]), peer=fields[1])
+        elif name == "bond" and len(flags) == 2:
+            self.coming["bluetooth"]["devices"].append({"address": flags[0], "connected": flags[1] == "1", "name": fields[1]})
+        else:
+            self.coming["settings"][name], self.chosen[name] = fields[0], fields[1] == "1"
+        return True
+
+    def migrate(self):
+        """Give a knob that never had a setting chosen the one an older version saved on this PC."""
+        if self.migrated:
+            return
+        self.migrated = True
+        for name, value in knob_config.legacy_settings(knob_config.load()).items():
+            if not self.chosen.get(name, True):
+                self.send(f"SET {name}\t{value}\n")
+
+
 class Program:
     def __init__(self, printing):
         self.printing = printing
@@ -587,7 +685,7 @@ class Program:
         self.audio, self.notes = watch_audio(), Notifications()
         self.cover_sent = None  # which picture the knob has
         self.control = None if printing else open_control()
-        self.memos = Memos(self.send)
+        self.memos, self.device = Memos(self.send), Device(self.send)
 
     def send(self, line):
         if line is None:
@@ -628,6 +726,7 @@ class Program:
         self.fd = None
         self.cover_sent = None
         self.ringer.stop()
+        self.device.connected(False)
         print("knob disconnected", flush=True)
 
     def connect(self):
@@ -636,6 +735,7 @@ class Program:
             if self.fd is not None:
                 self.last_error, self.inbox, self.cover_sent = None, b"", None
                 print("knob connected", flush=True)
+                self.device.connected(True)
         except OSError as e:
             if str(e) != self.last_error:
                 self.last_error = str(e)
@@ -653,7 +753,7 @@ class Program:
         *lines, self.inbox = (self.inbox + data).split(b"\n")
         self.inbox = self.inbox[-1000:]
         for line in map(bytes.strip, lines):
-            if self.memos.line(line):
+            if self.memos.line(line) or self.device.line(line):
                 pass
             elif line == b"RING":
                 self.ringer.start()
@@ -667,7 +767,7 @@ class Program:
 
     def read_control(self):
         command = self.control.recv(200).decode(errors="ignore")
-        if self.memos.command(command):
+        if self.memos.command(command) or self.device.command(command):
             return
         m = re.fullmatch(r"timer (\d{1,5})", command)
         if m:
@@ -679,14 +779,11 @@ class Program:
             self.send("WIFI\n")
 
     def reload_config(self):
-        stamp = knob_config.stamp()
+        stamp = knob_config.stamp(), self.device.state["settings"]
         if stamp == self.config_stamp:
             return
         self.config_stamp, old = stamp, self.config
-        self.config = knob_config.load()
-        if old.get("usb_on_top", True) != self.config.get("usb_on_top", True):
-            # The knob has its own orientation setting now, so this is only told when it is changed here, not on every tick
-            self.send(f"R {int(self.config.get('usb_on_top', True))}\n")
+        self.config = knob_config.with_device(knob_config.load(), stamp[1])
         if any(old.get(k) != self.config.get(k) for k in ("latitude", "longitude", "units")):
             self.weather.stopped.set()
             self.weather = Weather(self.config)
@@ -708,6 +805,7 @@ class Program:
         self.send(clock_line(self.config))
         self.send(self.weather.line())
         self.send(usage_line(self.config))
+        self.send(usage_known_line())
         self.send(volume_line())
 
     def run(self):
