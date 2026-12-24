@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "font.h"
+#include "font_narrow.h"
 
 // The weather pictures: small animated bitmaps, loaded from the SD card into memory when the knob starts (src/main.cpp, loadWeather).
 // Colour is RGB565 and alpha 8 bit, frames one after another, WEATHER_ART pixels square. See tools/make_weather.py.
@@ -14,10 +15,11 @@ constexpr int WEATHER_ART = 80;
 struct WeatherArt {
   const uint16_t *color = nullptr;
   const uint8_t *alpha = nullptr;
-  int frames = 1, loopMs = 0, shiftX = 0, shiftY = 0;  // shift: how far the picture is off the middle of its frame
+  int frames = 1, loopMs = 0, shiftX = 0, shiftY = 0, drawnH = 0, drawnW = 0;  // drawnH: the picture's height in its pixels over all frames, found on first use; shift: how far the picture is off the middle of its frame
 };
 inline WeatherArt kWeatherLine[10], kWeatherFlat[10];  // outlines, and coloured and flat; in the order of Icon after ICON_NONE
 
+constexpr float TRIM = 0.25f;  // how much of the empty frame round a weather picture is cut off (0: none, 1: all)
 constexpr int SCREEN = 360;
 
 constexpr int MEMO_DELETE_X = 302, MEMO_DELETE_ROOM = 52;  // the delete layer under a memo: where its trash can is, and how far the memo slides off it
@@ -33,7 +35,14 @@ constexpr int SLICE_INNER = 57, SLICE_OUTER = 160;
 constexpr int TIMER_CANCEL_MAX_X = 164, TIMER_BUTTONS_Y = 212;  // where a tap cancels a started timer
 constexpr int SWIPE_BACK_MOVE = 48;  // pixels sideways, on the forecast, to go back to the clock
 
-enum Page { PAGE_HOME, PAGE_STATS, PAGE_SCROLL, PAGE_MEDIA, PAGE_DICE, PAGE_MEMO, PAGE_SETTINGS, PAGE_COUNT };
+// One row of a settings submenu (Wi-Fi, Bluetooth). kind: a plain row, a switch (off, on), a remembered thing that a swipe can forget, or a row that does nothing now.
+enum MenuIcon { MI_NONE, MI_WIFI, MI_BLUETOOTH, MI_PLUS, MI_PC, MI_PHONE };
+enum MenuKind { MK_PLAIN, MK_SWITCH_OFF, MK_SWITCH_ON, MK_FORGET, MK_DIM };
+struct MenuRow {
+  const char *name, *value;
+  int icon, kind;
+};
+enum Page { PAGE_HOME, PAGE_STATS, PAGE_SCROLL, PAGE_MEDIA, PAGE_DICE, PAGE_MEMO, PAGE_CAMERA, PAGE_SETTINGS, PAGE_COUNT };
 
 struct Stats {
   int cpu = 0, cpuTemp = 0, ram = 0, ramTenthsGb = 0, gpu = 0, gpuTemp = 0;
@@ -47,10 +56,20 @@ struct Art {
 };
 
 // Text as the PC formats it; the weather is empty until it is known.
+// The way the wind comes from, in degrees, from the last word of "12 mph NW" (eight points, so in steps of 45); -1 if there is none.
+inline int windDegrees(const char *wind) {
+  static const char *const points[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+  const char *word = strrchr(wind, ' ');
+  if (!word) return -1;
+  for (int i = 0; i < 8; i++)
+    if (!strcmp(word + 1, points[i])) return i * 45;
+  return -1;
+}
+
 struct Clock {
   char time[8] = "", ampm[4] = "", date[16] = "", day[4] = "", city[32] = "";
   char temp[12] = "", sky[32] = "", range[32] = "", wind[20] = "";  // wind: speed, unit and direction (12 mph NW)
-  int icon = 0;
+  int icon = 0, windDeg = -1;  // windDeg: the way the wind comes from, in degrees (-1: not known)
 };
 
 enum Icon {  // numbers are shared with ICONS in host/knob_stats.py
@@ -69,8 +88,14 @@ struct Usage {  // Claude limits; reset and note are text from the PC
   char fiveReset[28] = "", sevenReset[28] = "", note[28] = "";
 };
 
+// A notification. Its app is shown by its icon: a 32 x 32 mask (how much of each pixel is the picture) in the app's colour; one that came
+// without (the PC's, say) gets a bell.
+constexpr int NOTE_ICON = 32;
 struct Note {
   char app[44] = "", title[104] = "", body[104] = "";
+  uint8_t icon[NOTE_ICON * NOTE_ICON] = {};
+  uint16_t color = 0;
+  bool hasIcon = false;
 };
 constexpr int NOTES_KEPT = 3;
 
@@ -189,24 +214,59 @@ class Ui {
       snprintf(high, sizeof high, "H %.*s", (int)(l - h), h);
       snprintf(low, sizeof low, "L %s", l + 2 + (l[2] == ' '));
     }
-    fitted(kTiny, usage ? 221 : 217, c.sky, usage ? 240 : 268, dim);
-    const float K = usage ? 0.62f : 0.68f, S = usage ? 1.05f : 1.15f;  // the temperature is a proportional number font, scaled down; the icon's scale
+    const float K = usage ? 0.9f : 1.0f, S = usage ? 1.05f : 1.15f;  // the temperature is a proportional number font, scaled down; the icon's scale
     // two sections, the icon in the left one and the temperature in the right one, each centred in its own
-    const float scale = fminf(K, (usage ? 100.0f : 112.0f) / width(kTemp, c.temp));  // three digits and a minus sign shrink to fit
-    const int tempW = lroundf(width(kTemp, c.temp) * scale), row = usage ? 262 : 266;
+    const float scale = fminf(K, (usage ? 96.0f : 120.0f) / width(kTemp, c.temp));  // three digits and a minus sign shrink to fit
+    const int row = usage ? 254 : 258;
+    const float digitsH = 56.0f * scale / 1.0f, top = row + 9 - digitsH, mid = row + 9 - digitsH / 2;  // the digits' height, where they start and their middle
     // the card narrows towards its curved bottom: each section is centred on half the width it has where the content ends
     const float below = row + 24 - SCREEN / 2.0f, half = sqrtf(R * R - below * below);
     const int leftMid = lroundf(SCREEN / 2.0f - half / 2), rightMid = lroundf(SCREEN / 2.0f + half / 2);
     if (c.icon) {
       const uint32_t playing = animMs;
       animMs = 0;  // the clock shows the still first picture of the icon; only the forecast moves
-      icon(c.icon, leftMid, row, S, fill, dark);
+      { const float iconTop = top - 6, iconBottom = row + 4; icon(c.icon, leftMid, (iconTop + iconBottom) / 2, S, fill, dark, false, iconBottom - iconTop, usage ? 84.0f : 108.0f, TRIM); }  // from level with the digits to just above the description
+      {  // the description under the icon in a narrow font the size of the wind's, wrapped at a space when it is too wide for the column; the last line sits on the wind's baseline
+        const float maxW = usage ? 100.0f : 112.0f;
+        char l1[32] = "", l2[32] = "";
+        strlcpy(l1, c.sky, sizeof l1);
+        if (width(kNarrow, l1) > maxW) {
+          int best = -1, bestW = 1 << 30;
+          for (int p = 1; l1[p]; p++)
+            if (l1[p] == ' ') {
+              char a[32], b[32];
+              snprintf(a, sizeof a, "%.*s", p, c.sky), snprintf(b, sizeof b, "%s", c.sky + p + 1);
+              const int w = width(kNarrow, a) > width(kNarrow, b) ? width(kNarrow, a) : width(kNarrow, b);
+              if (w < bestW) bestW = w, best = p;
+            }
+          if (best > 0) snprintf(l1, sizeof l1, "%.*s", best, c.sky), snprintf(l2, sizeof l2, "%s", c.sky + best + 1);
+        }
+        const char *lines[2] = {l2[0] ? l1 : l2, l2[0] ? l2 : l1};
+        for (int n = 0; n < 2; n++)
+          if (lines[n][0]) text(kNarrow, leftMid - width(kNarrow, lines[n]) / 2, row + (n ? 29 : 17), lines[n], dim);
+      }
       animMs = playing;
-      stroke(SCREEN / 2, row - 24, SCREEN / 2, row + 24, 0.8f, mix(fill, ink, 60));
+      stroke(SCREEN / 2, top, SCREEN / 2, row + 30, 0.8f, mix(fill, ink, 60));
     }
     const int tempMid = c.icon ? rightMid : SCREEN / 2;
-    textScaled(kTemp, tempMid - tempW / 2, row + 9, c.temp, ink, scale);
-    if (c.wind[0]) textScaled(kTiny, tempMid - lroundf(width(kTiny, c.wind) * 0.82f / 2), row + 29, c.wind, dim, 0.82f);  // the wind under it, a little smaller
+    char bare[12];  // centre the number alone: the degree sign hangs off its right side and isn't counted
+    strlcpy(bare, c.temp, sizeof bare);
+    const size_t n = strlen(bare);
+    if (n >= 2 && (uint8_t)bare[n - 2] == 0xC2 && (uint8_t)bare[n - 1] == 0xB0) bare[n - 2] = 0;
+    textScaled(kTemp, tempMid - lroundf(width(kTemp, bare) * scale / 2), row + 9, c.temp, ink, scale);
+    if (c.wind[0]) {
+      char speed[20]; strlcpy(speed, c.wind, sizeof speed);
+      if (c.windDeg >= 0) { char *sp = strchr(speed, ' '); if (sp && (sp = strchr(sp + 1, ' '))) *sp = 0; }  // the arrow replaces the letters
+      const bool arrow = c.windDeg >= 0;
+      const int aw = arrow ? 20 : 0, tw = width(kNarrow, speed), left = tempMid - (aw + tw) / 2;
+      text(kNarrow, left, row + 29, speed, dim);
+      if (arrow) {
+        const float th = (c.windDeg + 180) / 57.29578f, ux = sinf(th), uy = -cosf(th), cx = left + tw + 4 + 9.0f, cy = row + 25.0f, L = 7.0f;  // pointing the way the wind blows
+        stroke(cx - ux * L, cy - uy * L, cx + ux * L, cy + uy * L, 1.1f, dim);
+        stroke(cx + ux * L, cy + uy * L, cx + ux * (L - 5) - uy * 3.5f, cy + uy * (L - 5) + ux * 3.5f, 1.1f, dim);
+        stroke(cx + ux * L, cy + uy * L, cx + ux * (L - 5) + uy * 3.5f, cy + uy * (L - 5) - ux * 3.5f, 1.1f, dim);
+      }
+    }
     if (l) {
       const float radius = usage ? 144 : 164, gap = 12;
       const int hw = width(kTiny, high), lw = width(kTiny, low), total = hw + gap + lw;
@@ -449,12 +509,47 @@ class Ui {
     centered(kSmall, 255, "Tap to stop", INK);
   }
 
+  // The app's icon in a round badge of radius r at (cx, cy): its mask in white over its colour (darkened), or a bell in lavender over grey.
+  void appIcon(const Note &n, int cx, int cy, int r) {
+    if (!n.hasIcon) {
+      disc(cx, cy, r, CHIP);
+      const float k = r / 24.0f;  // the Android robot's head: a dome with two eyes and two aerials
+      const uint16_t droid = rgb(164, 198, 57);
+      for (int y = (int)(-14 * k); y <= 0; y++) {  // the dome: the top half of a disc
+        const int half = (int)sqrtf(fmaxf(0.0f, 196.0f * k * k - (float)y * y));
+        for (int x = -half; x <= half; x++) {
+          const int px = cx + x, py = cy + lroundf(9 * k) + y;
+          if (px >= 0 && py >= 0 && px < SCREEN && py < SCREEN) fb[py * SCREEN + px] = droid;
+        }
+      }
+      disc(cx - 5.5f * k, cy + 4 * k, 2 * k, CHIP);
+      disc(cx + 5.5f * k, cy + 4 * k, 2 * k, CHIP);
+      stroke(cx - 7 * k, cy - 3 * k, cx - 11 * k, cy - 10 * k, 1.8f * k, droid);
+      stroke(cx + 7 * k, cy - 3 * k, cx + 11 * k, cy - 10 * k, 1.8f * k, droid);
+      return;
+    }
+    disc(cx, cy, r, mix(0, n.color, 150));
+    const float size = r * 1.3f, scale = NOTE_ICON / size;  // the glyph fills about two thirds of the badge
+    const int x0 = lroundf(cx - size / 2), y0 = lroundf(cy - size / 2), side = (int)ceilf(size);
+    for (int j = 0; j < side; j++) {
+      for (int i = 0; i < side; i++) {
+        const float fx = (i + 0.5f) * scale - 0.5f, fy = (j + 0.5f) * scale - 0.5f;
+        const int ix = (int)floorf(fx), iy = (int)floorf(fy);
+        const float tx = fx - ix, ty = fy - iy;
+        auto at = [&](int a, int b) { return a < 0 || b < 0 || a >= NOTE_ICON || b >= NOTE_ICON ? 0 : (int)n.icon[b * NOTE_ICON + a]; };
+        const float a = (at(ix, iy) * (1 - tx) + at(ix + 1, iy) * tx) * (1 - ty) + (at(ix, iy + 1) * (1 - tx) + at(ix + 1, iy + 1) * tx) * ty;
+        const int px = x0 + i, py = y0 + j;
+        if (a < 1 || px < 0 || py < 0 || px >= SCREEN || py >= SCREEN) continue;
+        uint16_t &p = fb[py * SCREEN + px];
+        p = mix(p, WHITE, (int)a);
+      }
+    }
+  }
+
   void notePopup(const Note &n) {
     clear();
     arc(180, 180, 171, 5, 0, 360, LAVENDER);
-    char app[sizeof n.app + 4];
-    cut(app, kTiny, n.app, 170);
-    pill(86, app, CHIP, LAVENDER);
+    appIcon(n, 180, 80, 30);
     int lines = paragraph(kMedium, 148, 34, n.title, 290, WHITE);
     paragraph(kSmall, 148 + lines * 34 + 6, 28, n.body, 270, GREY);
   }
@@ -473,11 +568,23 @@ class Ui {
 
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
   // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
-  static constexpr int SETTING_COUNT = 6, SETTING_STEP = 62;
-  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage) {
+  static constexpr int SETTING_COUNT = 8, SETTING_STEP = 62;
+  // What the knob is connected to, small at the top: a dot (lit when there is a link) and the name of it.
+  void linkLine(int baseline, const char *label, bool up) {
+    (void)baseline;
+    constexpr int DOT = 4, GAP = 8;
+    constexpr float RADIUS = 160;  // the letters stand on this circle, near the top edge
+    const float total = 2 * DOT + GAP + width(kTiny, label), first = -total / 2;
+    const float a = (first + DOT) / RADIUS;
+    disc(180 + (RADIUS + 5) * sinf(a), 180 - (RADIUS + 5) * cosf(a), DOT, up ? MINT : GREY);
+    arcTextTop(kTiny, RADIUS, (first + 2 * DOT + GAP + width(kTiny, label) / 2.0f) / RADIUS, label, up ? WHITE : GREY);
+  }
+
+  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, bool linkUp = false, bool bluetoothFirst = false, const char *bluetooth = "Not paired") {
     clear();
-    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage"};
-    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden"};
+    if (link) linkLine(30, link, linkUp);
+    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Preferred link", "Bluetooth"};
+    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", bluetoothFirst ? "Bluetooth first" : "USB first", bluetooth};
     for (int i = 0; i < SETTING_COUNT; i++) {
       const float away = fabsf(i - selected);
       if (away > 2.4f) continue;
@@ -517,9 +624,13 @@ class Ui {
       box((SCREEN - w) / 2, cy - h / 2, w, h, h / 2, fill);
       const float s = h / 50.0f;
       const int ix = (SCREEN - w) / 2 + h / 2 + 6;
-      for (int b = 1; b <= 3; b++) arc(ix, cy + 9 * s, 6 * b * s, 2.6f * s, 315, 90, b <= bars[i] ? ink : mix(fill, ink, 70));  // signal strength
-      disc(ix, cy + 9 * s, 2.4f * s, ink);
-      if (locked[i]) {  // a padlock on the right
+      if (bars[i] < 0) {  // the row for a network that is not in the list
+        menuIcon(MI_PLUS, ix, cy, s, ink);
+      } else {
+        for (int b = 1; b <= 3; b++) arc(ix, cy + 9 * s, 6 * b * s, 2.6f * s, 315, 90, b <= bars[i] ? ink : mix(fill, ink, 70));  // signal strength
+        disc(ix, cy + 9 * s, 2.4f * s, ink);
+      }
+      if (bars[i] >= 0 && locked[i]) {  // a padlock on the right
         const int lx = (SCREEN + w) / 2 - h / 2 - 6;
         box(lx - 7 * s, cy - 1 * s, 14 * s, 11 * s, 2.5f * s, ink);
         arc(lx, cy - 1 * s, 4.5f * s, 2 * s, 270, 180, ink);
@@ -714,8 +825,129 @@ class Ui {
   }
 
   // The icon for each setting (Wi-Fi, location, units, clock), sized by s (1 on the middle pill).
+  // The camera remote: a shutter, and the self-timer under it (a tap steps it: off, 3, 10 seconds). countdown > 0: counting down to the picture.
+  struct CameraView {
+    int timer = 0, countdown = 0;
+    bool taken = false;  // the shutter was just pressed
+  };
+  static bool cameraShutterHit(int x, int y) { return hypotf(x - 180, y - 150) < 80; }
+  static bool cameraTimerHit(int x, int y) { return y > 232 && y < 306 && x > 70 && x < 290; }
+
+  void camera(const CameraView &v, int pressed = -1) {
+    clear();
+    arc(180, 180, 172, 4, 0, 360, TRACK);
+    char timer[8];
+    if (v.timer) snprintf(timer, sizeof timer, "%d s", v.timer);
+    else snprintf(timer, sizeof timer, "Off");
+    if (v.countdown > 0) {  // counting down
+      char n[8];
+      snprintf(n, sizeof n, "%d", v.countdown);
+      disc(180, 150, 68, mix(CARD, WHITE, 20));
+      centered(kNumber, 150 + 27, n, WHITE);
+    } else {
+      disc(180, 150, pressed == 4 || v.taken ? 64 : 68, WHITE);
+      disc(180, 150, pressed == 4 || v.taken ? 56 : 61, pressed == 4 || v.taken ? mix(CORAL, 0, 40) : CORAL);
+    }
+    box(76, 240, 208, 54, 27, pressed == 0 ? mix(CARD, LAVENDER, 60) : CARD);
+    iconCentred(0xf017, 112, 267, v.timer ? LAVENDER : WHITE, 0.62f);
+    text(kTiny, 136, 273, "Timer", GREY);
+    text(kTiny, 136 + width(kTiny, "Timer ") + 4, 273, timer, v.timer ? LAVENDER : WHITE);
+  }
+
+  // The photo that was just taken, filling the round screen (pixels: SCREEN x SCREEN, RGB565). A preview only: a swipe sends it away.
+  void photo(const uint16_t *pixels, bool note = false) {
+    clear();
+    for (int y = 0; y < SCREEN; y++) {
+      const float dy = y - 180 + 0.5f, span = sqrtf(fmaxf(0.0f, 176.0f * 176.0f - dy * dy));
+      const int x0 = lroundf(180 - span), x1 = lroundf(180 + span);
+      for (int x = x0; x < x1; x++) fb[y * SCREEN + x] = pixels[y * SCREEN + x];
+    }
+    if (note) {  // a short, darker strip behind the hint, so it shows on any picture
+      for (int y = 296; y < SCREEN; y++)
+        for (int x = 0; x < SCREEN; x++)
+          if (fb[y * SCREEN + x]) fb[y * SCREEN + x] = mix(fb[y * SCREEN + x], 0, 150);
+      centered(kTiny, 330, "swipe to close", WHITE);
+    }
+  }
+
+  // The Bluetooth rune: a spine with two arrowheads on the right.
+  void bluetoothRune(int x, int y, float k, uint16_t color) {
+    const float w = 1.9f * k;
+    stroke(x, y - 12 * k, x, y + 12 * k, w, color);
+    stroke(x - 7 * k, y - 6 * k, x + 7 * k, y + 6 * k, w, color);
+    stroke(x - 7 * k, y + 6 * k, x + 7 * k, y - 6 * k, w, color);
+    stroke(x, y - 12 * k, x + 7 * k, y - 6 * k, w, color);
+    stroke(x, y + 12 * k, x + 7 * k, y + 6 * k, w, color);
+  }
+
+  void menuIcon(int icon, int x, int y, float s, uint16_t color) {
+    const float k = 0.8f * s;
+    if (icon == MI_WIFI) iconCentred(0xf1eb, x, y, color, k);
+    else if (icon == MI_BLUETOOTH) bluetoothRune(x, y, k, color);
+    else if (icon == MI_PC) iconCentred(0xf108, x, y, color, k);
+    else if (icon == MI_PLUS) {
+      stroke(x - 10 * k, y, x + 10 * k, y, 1.9f * k, color);
+      stroke(x, y - 10 * k, x, y + 10 * k, 1.9f * k, color);
+    } else if (icon == MI_PHONE) {
+      box(x - 7 * k, y - 12 * k, 14 * k, 24 * k, 3.5f * k, color);
+      disc(x, y + 8 * k, 1.4f * k, mix(color, 0, 160));
+    }
+  }
+
+  // A scrolling list of pills like Settings, with a title above. The row in the middle shows its name over its value; a switch shows
+  // on the right; a remembered thing slides left to show a red delete button, the same as a voice memo (reveal: how far, 0 to 1).
+  void menu(float selected, const char *title, const MenuRow *rows, int count, float reveal = 0) {
+    clear();
+    centered(kTiny, 30, title, GREY);
+    for (int i = 0; i < count; i++) {
+      const float away = fabsf(i - selected);
+      if (away > 2.4f) continue;
+      auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
+      const int full = between(296, 256, 180), h = between(60, 50, 42), cy = 180 + lroundf((i - selected) * SETTING_STEP);
+      const bool middle = away < 0.5f, forget = rows[i].kind == MK_FORGET, dim = rows[i].kind == MK_DIM;
+      const float slide = middle && forget ? reveal : 0;
+      const int under = (SCREEN - full) / 2, x0 = under - lroundf(slide * MEMO_DELETE_ROOM);
+      const uint16_t fill = away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
+      uint16_t ink = away < 0.3f ? INK : away < 1.5f ? WHITE : GREY;
+      if (dim) ink = mix(fill, ink, 90);
+      if (slide > 0.01f) {
+        box(under, cy - h / 2, full, h, h / 2, rgb(255, 107, 107));
+        iconCentred(0xf1f8, MEMO_DELETE_X, cy, WHITE, 0.62f);
+      }
+      box(x0, cy - h / 2, full, h, h / 2, fill);
+      const bool sw = rows[i].kind == MK_SWITCH_OFF || rows[i].kind == MK_SWITCH_ON;
+      const int left = x0 + h / 2 + 6, right = x0 + full - h / 2 - 4, room = full - (rows[i].icon ? 2 * h : h) - (sw ? 44 : 0) - 6;
+      if (rows[i].icon) menuIcon(rows[i].icon, left, cy, h / 50.0f, ink);
+      if (sw) {  // a switch: a track with a knob at one end
+        const bool on = rows[i].kind == MK_SWITCH_ON;
+        const float k = h / 50.0f;
+        const int tw = lroundf(38 * k), th = lroundf(22 * k), tx = right - tw + 4;
+        box(tx, cy - th / 2, tw, th, th / 2, on ? (middle ? INK : LAVENDER) : mix(fill, ink, 60));
+        disc(on ? tx + tw - th / 2 : tx + th / 2, cy, th / 2 - 3, on ? (middle ? SOFT_GREY : INK) : mix(fill, ink, 150));
+      }
+      const int textX = rows[i].icon ? x0 + full / 2 + (sw ? -10 : 0) : x0 + full / 2 + (sw ? -18 : 0);
+      (void)textX;
+      const int mid = x0 + (rows[i].icon ? h + 6 : h / 2 + 6) + (room) / 2;
+      auto centredAt = [&](const Font &f, int baseline, const char *t, uint16_t c) {
+        char line[136];
+        cut(line, f, t, room);
+        text(f, mid - width(f, line) / 2, baseline, line, c);
+      };
+      if (middle) {
+        centredAt(kTiny, cy - 4, rows[i].name, away < 0.3f ? rgb(70, 72, 80) : GREY);
+        if (rows[i].value && rows[i].value[0]) centredAt(kSmall, cy + 20, rows[i].value, ink);
+      } else {
+        centredAt(kTiny, cy + 6, rows[i].name, ink);
+      }
+    }
+  }
+
   void settingIcon(int which, int x, int y, float s, uint16_t color) {
-    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625};
+    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf0c1, 0};
+    if (!codes[which]) {  // the Bluetooth rune: a spine with two arrowheads on the right
+      bluetoothRune(x, y, 0.8f * s, color);
+      return;
+    }
     iconCentred(codes[which], x, y, color, 0.8f * s);
   }
 
@@ -1211,8 +1443,9 @@ class Ui {
   }
 
   // Swiped down: the notifications, then buttons for brightness, vibrate and quiet.
-  void quickPanel(const Note *list, int unread, bool vibrate, bool quiet) {
+  void quickPanel(const Note *list, int unread, bool vibrate, bool quiet, const char *link = nullptr, bool linkUp = false) {
     clear();
+    if (link) linkLine(30, link, linkUp);
     if (!unread) {
       centered(kSmall, 132, "No notifications", GREY);
     } else {
@@ -1220,10 +1453,9 @@ class Ui {
         const int w = i ? 292 : 260, x = (SCREEN - w) / 2, y = 64 + i * 70;
         char line[136];
         box(x, y, w, 64, 24, CARD);
-        cut(line, kTiny, list[i].app, w - 40);
-        text(kTiny, x + 20, y + 26, line, LAVENDER);
-        cut(line, kSmall, list[i].title, w - 40);
-        text(kSmall, x + 20, y + 51, line, WHITE);
+        appIcon(list[i], x + 36, y + 32, 22);
+        cut(line, kSmall, list[i].title, w - 84);
+        text(kSmall, x + 70, y + 40, line, WHITE);
       }
       char more[24];
       if (unread > 2) snprintf(more, sizeof more, "%d more, tap to clear", unread - 2);
@@ -1274,16 +1506,19 @@ class Ui {
     return y < 232 && y > 48 ? QUICK_NOTES : -1;
   }
 
-  // The pages as slices like the dice, the one the knob is on lit and its name in the middle.
-  void radial(int selected) {
-    static const char *const names[PAGE_COUNT] = {"Home", "PC stats", "Scroll", "Now playing", "Dice", "Voice memo", "Settings"};
+  // The pages that are shown as slices like the dice, the one the knob is on lit and its name in the middle. pages lists the ones shown
+  // (the rest are hidden for now, such as the PC ones with no computer connected); selected is a page, not a slice.
+  void radial(int selected, const int *pages = nullptr, int n = PAGE_COUNT) {
+    static const char *const names[PAGE_COUNT] = {"Home", "PC stats", "Scroll", "Now playing", "Dice", "Voice memo", "Camera", "Settings"};
+    static const int all[PAGE_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};
+    if (!pages) pages = all;
     clear();
     uint16_t fills[PAGE_COUNT];
-    for (int i = 0; i < PAGE_COUNT; i++) fills[i] = mix(CARD, pageColor(i), i == selected ? 70 : 0);
-    slices(fills, PAGE_COUNT);
-    for (int i = 0; i < PAGE_COUNT; i++) {
-      const float a = (i + 0.5f) * 6.28319f / PAGE_COUNT;
-      pageIcon(i, 180 + lroundf(110 * sinf(a)), 180 - lroundf(110 * cosf(a)));
+    for (int i = 0; i < n; i++) fills[i] = mix(CARD, pageColor(pages[i]), pages[i] == selected ? 70 : 0);
+    slices(fills, n);
+    for (int i = 0; i < n; i++) {
+      const float a = (i + 0.5f) * 6.28319f / n;
+      pageIcon(pages[i], 180 + lroundf(110 * sinf(a)), 180 - lroundf(110 * cosf(a)));
     }
     const char *name = names[selected], *space = strchr(name, ' ');
     if (space && width(kSmall, name) > 100) {  // two lines when it will not fit in the middle
@@ -1297,13 +1532,13 @@ class Ui {
     stroke(164, 14, 196, 14, 2, GREY);
   }
 
-  // The page whose slice this is, PAGE_COUNT for the middle, -1 outside.
-  static int radialHit(int x, int y) {
-    return sliceHit(x, y, PAGE_COUNT);
+  // Which slice, of the n shown, clockwise from the top; n for the middle, -1 outside.
+  static int radialHit(int x, int y, int n = PAGE_COUNT) {
+    return sliceHit(x, y, n);
   }
 
   static uint16_t pageColor(int page) {
-    static const uint16_t fills[PAGE_COUNT] = {LAVENDER, MINT, SKY_BLUE, rgb(255, 170, 200), MINT, rgb(255, 140, 140), rgb(255, 196, 140)};
+    static const uint16_t fills[PAGE_COUNT] = {LAVENDER, MINT, SKY_BLUE, rgb(255, 170, 200), MINT, rgb(255, 140, 140), rgb(255, 224, 130), rgb(255, 196, 140)};
     return fills[page];
   }
 
@@ -1337,6 +1572,12 @@ class Ui {
         }
         disc(x, y, 12.5f, INK);
         disc(x, y, 7.5f, fill);
+        break;
+      case PAGE_CAMERA:  // a camera: a body with a lens
+        box(x - 16, y - 10, 32, 24, 6, INK);
+        box(x - 7, y - 15, 14, 8, 3, INK);
+        disc(x, y + 2, 8, fill);
+        disc(x, y + 2, 4.5f, INK);
         break;
       case PAGE_MEDIA:  // a note
         disc(x - 8, y + 11, 6, INK);
@@ -1517,6 +1758,34 @@ class Ui {
     }
   }
 
+  // Text along the top edge, reading left to right, its letters standing on a circle of this radius and pointing outwards; centre is the
+  // angle of its middle in radians, 0 at the top and clockwise.
+  void arcTextTop(const Font &f, float radius, float centre, const char *s, uint16_t color) {
+    float start = -width(f, s) / 2.0f;
+    while (*s) {
+      const Glyph *g = find(f, next(s));
+      if (!g) continue;
+      const float u = centre + (start + g->advance / 2.0f) / radius, su = sinf(u), cu = cosf(u);
+      const float gx = 180 + radius * su, gy = 180 - radius * cu;
+      const int reach = g->advance + g->h + 2;
+      auto alpha = [&](int i, int j) { return i < 0 || j < 0 || i >= g->w || j >= g->h ? 0 : (int)f.data[g->offset + j * g->w + i]; };
+      for (int py = (int)gy - reach; py <= (int)gy + reach; py++) {
+        for (int px = (int)gx - reach; px <= (int)gx + reach; px++) {
+          if (px < 0 || py < 0 || px >= SCREEN || py >= SCREEN) continue;
+          const float dx = px + 0.5f - gx, dy = py + 0.5f - gy;
+          const float fx = dx * cu + dy * su + g->advance / 2.0f - g->ox - 0.5f, fy = -dx * su + dy * cu - g->oy - 0.5f;
+          const int i = (int)floorf(fx), j = (int)floorf(fy);
+          const float tx = fx - i, ty = fy - j;
+          const float a = (alpha(i, j) * (1 - tx) + alpha(i + 1, j) * tx) * (1 - ty) + (alpha(i, j + 1) * (1 - tx) + alpha(i + 1, j + 1) * tx) * ty;
+          if (a < 1) continue;
+          uint16_t &p = fb[py * SCREEN + px];
+          p = mix(p, color, (int)a);
+        }
+      }
+      start += g->advance;
+    }
+  }
+
   // text() drawn at k times its size (smaller, in practice): each pixel looked up between four of the glyph's.
   void textScaled(const Font &f, int x, int baseline, const char *s, uint16_t color, float k) {
     float pen = x;
@@ -1618,12 +1887,36 @@ class Ui {
   // back is not used, dark draws a flat silhouette in ink instead of the colours.
   uint32_t animMs = 0;
   static int iconFrames(int kind) { return kind > 0 && kind <= 10 && kWeatherLine[kind - 1].color ? kWeatherLine[kind - 1].frames : 1; }
-  void icon(int kind, float cx, float cy, float s, uint16_t back, bool dark = false, bool flat = false) {
+  // fitH > 0: scale the picture so what is drawn (not its frame) is that many pixels tall, whichever picture it is
+  void icon(int kind, float cx, float cy, float s, uint16_t back, bool dark = false, bool flat = false, float fitH = 0, float maxW = 0, float trim = 1) {
     (void)back;
     if (kind < 1 || kind > 10) return;
-    const WeatherArt &art = (flat ? kWeatherFlat : kWeatherLine)[kind - 1];  // flat: the coloured set
+    WeatherArt &art = (flat ? kWeatherFlat : kWeatherLine)[kind - 1];  // flat: the coloured set
     if (!art.color) return;  // not loaded (no card)
-    const int N = WEATHER_ART, frame = art.loopMs ? (int)((animMs % art.loopMs) * art.frames / art.loopMs) : 0;
+    const int N = WEATHER_ART;
+    if (!art.drawnH) {
+      int top = N, bottom = -1, left = N, right = -1;
+      for (int fr = 0; fr < art.frames; fr++)
+        for (int y = 0; y < N; y++)
+          for (int x = 0; x < N; x++)
+            if (art.alpha[(fr * N + y) * N + x] > 24) {
+              if (y < top) top = y;
+              if (y > bottom) bottom = y;
+              if (x < left) left = x;
+              if (x > right) right = x;
+            }
+      art.drawnH = bottom >= top ? bottom - top + 1 : N;
+      art.drawnW = right >= left ? right - left + 1 : N;
+    }
+    if (fitH > 0) {
+      // trim: 0 scales by the picture's frame (s as given), 1 scales what is drawn to fitH; between, part of the way. No bigger than fitH tall or maxW wide.
+      float h = fitH;
+      if (maxW > 0 && h * art.drawnW > maxW * art.drawnH) h = maxW * art.drawnH / art.drawnW;
+      const float s1 = h / art.drawnH / 1.1f;
+      s = s + trim * (s1 - s);
+      if (s > s1) s = s1;
+    }
+    const int frame = art.loopMs ? (int)((animMs % art.loopMs) * art.frames / art.loopMs) : 0;
     const uint16_t *color = art.color + frame * N * N;
     const uint8_t *alpha = art.alpha + frame * N * N;
     const float f = 1.1f * s, half = N / 2.0f * f;

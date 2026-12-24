@@ -26,6 +26,8 @@
 #include "USBHIDMouse.h"
 #include "ui.h"
 #include "net.h"
+#include "ble.h"
+#include <JPEGDEC.h>
 
 // Pins from the board schematic.
 constexpr int PIN_KNOB_CW = 8;
@@ -61,6 +63,7 @@ std::atomic<int> knobSteps{0};
 
 Arduino_DataBus *bus =
     new Arduino_ESP32QSPI(PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_D0, PIN_LCD_D1, PIN_LCD_D2, PIN_LCD_D3);
+bool bluetoothFirst = false;  // which link to use when both are there: USB by default
 bool showUsage = true;  // the Claude limits as bars round the clock
 bool usbOnTop = true;  // turns the picture and touch half way round
 Arduino_TFT *lcd = new Arduino_ST77916(bus, PIN_LCD_RST, 0, true, SCREEN, SCREEN, 0, 0, 0, 0,
@@ -85,9 +88,10 @@ bool timerRunning = false;
 bool timerView = false;    // the timer is showing in place of the clock
 bool forecastView = false;  // so is the forecast
 int settingsSelected = 0;  // the setting the knob has chosen
-enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD };  // joining a network from the settings page
+enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD, FLOW_WIFI, FLOW_SECURITY, FLOW_NAME, FLOW_BT, FLOW_PAIRCODE };  // the Wi-Fi menu and joining a network, from the settings page
 Flow flow = FLOW_NONE;
-int listSelected = 0, chosen = 0;
+int listSelected = 0, chosen = 0;  // chosen: the network picked from the list, -1 for one typed in (hidden)
+char hiddenName[33] = "";  // the name typed for a hidden network
 float listScroll = 0;
 char typed[64] = "";
 int keyGroup = -1, keyMode = 0, keyHot = -1;
@@ -107,6 +111,8 @@ uint32_t frameMs = 0;  // how long the last picture took
 bool clockUnderReady = false;  // the clock is drawn in sideFrame[0] for when the forecast or timer is swiped off it
 char clockUnderTime[8] = "";
 uint32_t clockUnderMs = 0;
+bool slideToPage = false;  // the sideways slide is a page change with the ring: the new page is in clockFrame, and is the page once it lands
+int slidePage = 0;
 bool sliding = false, slideHeld = false, slideSideways = false;  // sideways: the forecast or timer being swiped away off the clock
 float slideX = 0, slideTarget = 0;  // offset of what is on screen, right or down
 uint16_t *sideFrame[2] = {};        // the notification panel (what comes in from the top) and the app menu (from the bottom), drawn ahead of time
@@ -119,7 +125,72 @@ uint32_t slideUs = 0;               // how long the last sliding picture took
 
 enum Panel { PANEL_NONE, PANEL_QUICK, PANEL_LAUNCHER } panel = PANEL_NONE;
 bool adjusting = false;  // in the quick panel: the knob is turning the brightness
-int launcherSelected = 0;  // the slice of the radial menu the knob is on
+int launcherSelected = 0;  // the page the radial menu is on
+// What the knob is connected to. USB: the computer has set up its USB side (a plain charger does not do that), kept steady across short
+// gaps. Bluetooth: something is connected to it. With both, the preferred one (a setting) carries the keyboard, mouse and volume.
+// Pages that need a computer are hidden from the menu, and the ring skips them, while there is no link; the camera needs the phone app.
+bool usbUp = false, linkUp = false;  // linkUp: a computer is there (USB, or Bluetooth when the knob is set to be a computer's)
+bool phoneUp = false;  // a phone is connected (Bluetooth set to be a phone's)
+uint32_t linkSeenAt = 0;
+BleLink ble;
+bool appUp = false;  // the phone's companion app is connected over Bluetooth, and has said so
+char phoneName[24] = "";
+// The camera screen: the phone's camera settings as it last said them, the photo it sent, and whether that photo is showing.
+Ui::CameraView cam;  // timer is saved ("camTimer"); the shutter is the volume-up key
+bool cameraReview = false, photoHave = false;
+int cameraPressed = -1;  // the wedge a finger is on
+bool cameraAsking = false;  // the shutter was pressed and the phone has been asked whether its camera is open
+uint32_t cameraAskedAt = 0;
+uint32_t cameraCountEnd = 0, cameraNoteUntil = 0, cameraTakenUntil = 0;  // when a self-timer ends; how long "Photo deleted" shows; the shutter's flash
+constexpr size_t PHOTO_MAX = 61440;
+uint8_t *photoBuf = nullptr;
+uint16_t *photoPixels = nullptr;  // SCREEN x SCREEN, RGB565
+size_t photoLeft = 0, photoGot = 0;
+JPEGDEC jpeg;
+bool useBle() { return ble.connected() && !ble.phoneMode() && (!usbUp || bluetoothFirst); }
+bool canSend() { return useBle() ? true : hid.ready(); }
+const char *linkName() {
+  static char text[40];
+  if (phoneUp && !usbUp) {
+    snprintf(text, sizeof text, "Phone · %s", appUp && phoneName[0] ? phoneName : ble.peer());
+    return text;
+  }
+  if (!linkUp) return "Not connected";
+  if (useBle()) {
+    snprintf(text, sizeof text, "Bluetooth · %s", appUp && phoneName[0] ? phoneName : ble.peer());
+    return text;
+  }
+  return "USB";
+}
+void sendMouse(int dx, int dy, int wheel) {
+  if (useBle()) ble.mouseMove(dx, dy, wheel);
+  else if (hid.ready()) mouse.move(constrain(dx, -127, 127), constrain(dy, -127, 127), constrain(wheel, -127, 127));
+}
+void sendClick() {
+  if (useBle()) ble.mouseClick();
+  else if (hid.ready()) mouse.click(MOUSE_LEFT);
+}
+void sendType(int c) {  // an ASCII character, or the USB keyboard library's KEY_BACKSPACE and KEY_RETURN
+  if (useBle()) ble.type(c == KEY_BACKSPACE ? '\b' : c == KEY_RETURN ? '\n' : (char)c);
+  else sendType(c);
+}
+// A line to whoever is on the other end: the USB serial port, and the phone app over Bluetooth.
+void hostf(const char *format, ...) {
+  char text[160];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(text, sizeof text, format, args);
+  va_end(args);
+  Serial.println(text);
+  if (Stream *line = ble.line()) line->println(text);
+}
+bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS || p == PAGE_SCROLL ? linkUp : true; }
+int shownPages(int *list) {
+  int n = 0;
+  for (int p = 0; p < PAGE_COUNT; p++)
+    if (pageShown(p)) list[n++] = p;
+  return n;
+}
 int brightness = 80;       // percent
 bool vibrate = true, quiet = false;  // quiet = count notifications without showing them
 
@@ -323,14 +394,14 @@ void startRinging(const char *label) {
   ringing = dirty = true;
   ringStart = lastActivity = millis();
   ringBuzz = 0;
-  if (haveData) Serial.println("RING");
+  if (haveData) hostf("RING");
 }
 
 void stopRinging() {
   ringing = false;
   dirty = true;
   lastActivity = millis();
-  if (haveData) Serial.println("STOP");
+  if (haveData) hostf("STOP");
 }
 
 void sendKey(uint16_t usage);
@@ -638,6 +709,30 @@ bool memoArrivalDone = false;  // the card was looked at when the page was chose
 bool revealDragging = false;  // a finger is sliding the memo
 bool memoRevealed = false;  // the middle memo has been swiped to show its delete button
 float memoRevealNow = 0;    // 0 to 1, glides towards that
+bool listFlow() { return flow == FLOW_LIST || flow == FLOW_WIFI || flow == FLOW_SECURITY || flow == FLOW_BT; }  // flows that are a scrolling list (listSelected)
+bool typingFlow() { return flow == FLOW_PASSWORD || flow == FLOW_NAME; }
+int wifiRowIds[3];  // the Wi-Fi menu's rows: 0 the switch, 1 the saved network, 2 join a network
+int wifiRowCount() {
+  int n = 0;
+  wifiRowIds[n++] = 0;
+  if (net.isEnabled()) {
+    if (net.network()[0]) wifiRowIds[n++] = 1;
+    wifiRowIds[n++] = 2;
+  }
+  return n;
+}
+int btRowIds[3 + BLE_BONDS_MAX];  // the Bluetooth menu's rows: 0 the switch, 1 pairing mode, 2 who it connects to, 10 and up the remembered devices
+int btRowCount() {
+  int n = 0;
+  btRowIds[n++] = 0;
+  if (ble.enabled()) {
+    btRowIds[n++] = 1;
+    btRowIds[n++] = 2;
+    for (int i = 0; i < ble.bondCount() && i < BLE_BONDS_MAX; i++) btRowIds[n++] = 10 + i;
+  }
+  return n;
+}
+int flowCount() { return flow == FLOW_LIST ? net.foundCount() + 1 : flow == FLOW_WIFI ? wifiRowCount() : flow == FLOW_BT ? btRowCount() : 2; }  // the last network row is "Hidden network"
 uint32_t hpShownAt = 0, hpSaveAt = 0;  // the volume is kept two seconds after the last change
 int headphoneVolume = 30;  // 0 to 100, kept
 volatile bool playStop = false, playPaused = false, playBusy = false, playFinished = false;
@@ -772,6 +867,10 @@ void startPut(const char *args) {
   putSinceAck = 0;
   Serial.println("PUT: go");
 }
+
+uint8_t pendingIcon[NOTE_ICON * NOTE_ICON];  // an icon that came ahead of its notification
+uint16_t pendingColor = 0;
+bool iconWaiting = false;
 
 void parseLine(char *line) {
   if (line[0] == 'S' && line[1] == 'D' && (!line[2] || line[2] == ' ')) return sdReport(line[2] ? line + 3 : "/");
@@ -936,12 +1035,38 @@ void parseLine(char *line) {
     lcd->setRotation(usbOnTop ? 2 : 0);
     lastActivity = millis();
     dirty = true;
+  } else if (line[0] == 'N' && line[1] == 'I' && line[2] == ' ') {  // "NI <rgb565 as 4 hex digits> <32 x 32 mask, base 64>": the icon for the next N
+    unsigned color;
+    if (sscanf(line + 3, "%4x", &color) != 1 || strlen(line) < 8) return;
+    size_t got = 0;
+    uint32_t bits = 0;
+    int have = 0;
+    for (const char *c = line + 8; *c && got < sizeof pendingIcon; c++) {
+      const int v = *c >= 'A' && *c <= 'Z' ? *c - 'A' : *c >= 'a' && *c <= 'z' ? *c - 'a' + 26 : *c >= '0' && *c <= '9' ? *c - '0' + 52 : *c == '+' ? 62 : *c == '/' ? 63 : -1;
+      if (v < 0) continue;
+      bits = bits << 6 | v;
+      have += 6;
+      if (have >= 8) {
+        have -= 8;
+        pendingIcon[got++] = bits >> have & 0xFF;
+      }
+    }
+    pendingColor = color;
+    iconWaiting = got == sizeof pendingIcon;
   } else if (line[0] == 'N' && line[1] == ' ') {
     memmove(notes + 1, notes, sizeof(Note) * (NOTES_KEPT - 1));
     char *rest = line + 2;
     takeField(rest, notes[0].app, sizeof notes[0].app);
     takeField(rest, notes[0].title, sizeof notes[0].title);
     takeField(rest, notes[0].body, sizeof notes[0].body);
+    if (iconWaiting) {  // the phone sent the app's icon just before
+      memcpy(notes[0].icon, pendingIcon, sizeof pendingIcon);
+      notes[0].color = pendingColor;
+      notes[0].hasIcon = true;
+      iconWaiting = false;
+    } else {
+      notes[0].hasIcon = false;
+    }
     unread++;
     if (!quiet) {
       lastActivity = noteShownAt = millis();
@@ -971,6 +1096,88 @@ void parseLine(char *line) {
   if (!haveData) dirty = true;
   haveData = true;
   lastData = millis();
+}
+
+// The camera is open: start the timer, or take the picture.
+void cameraShutterGo();
+// The shutter: the volume-up key, which a phone's camera takes as the shutter.
+void cameraShoot() {
+  ble.consumer(CONSUMER_CONTROL_VOLUME_INCREMENT);
+  cameraTakenUntil = millis() + 400;
+}
+
+void cameraShutterGo() {
+  if (cam.timer) cameraCountEnd = millis() + cam.timer * 1000;
+  else cameraShoot();
+}
+
+int photoDraw(JPEGDRAW *d) {
+  for (int y = 0; y < d->iHeight; y++) {
+    const int yy = d->y + y;
+    if (yy < 0 || yy >= SCREEN) continue;
+    for (int x = 0; x < d->iWidth && d->x + x < SCREEN; x++) photoPixels[yy * SCREEN + d->x + x] = d->pPixels[y * d->iWidth + x];
+  }
+  return 1;
+}
+
+bool photoDecode(size_t length) {
+  if (!photoPixels || !jpeg.openRAM(photoBuf, length, photoDraw)) return false;
+  jpeg.setPixelType(RGB565_LITTLE_ENDIAN);
+  memset(photoPixels, 0, SCREEN * SCREEN * 2);
+  const bool ok = jpeg.decode(0, 0, 0);
+  jpeg.close();
+  return ok;
+}
+
+// Lines from the phone app over Bluetooth (the same lines as USB, and these).
+void bleLine(char *line) {
+  if (!strncmp(line, "HELLO ", 6)) {
+    strlcpy(phoneName, line + 6, sizeof phoneName);
+    ble.nameConnected(phoneName);
+    appUp = true;
+    dirty = true;
+  } else if (!strcmp(line, "CAMREADY") || !strcmp(line, "CAMLAUNCHED")) {  // the phone's answer to a shutter press
+    if (cameraAsking) {
+      cameraAsking = false;
+      if (!strcmp(line, "CAMREADY")) cameraShutterGo();
+      dirty = true;
+    }
+  } else if (!strncmp(line, "PHOTO ", 6)) {
+    const long n = atol(line + 6);
+    if (n > 0 && n <= (long)PHOTO_MAX && photoBuf) photoLeft = n, photoGot = 0;
+  } else {
+    parseLine(line);
+  }
+}
+
+void readBle() {
+  Stream *s = ble.line();
+  if (!s) return;
+  static char line[1500];
+  static size_t len = 0;
+  while (s->available()) {
+    if (photoLeft) {  // the picture: bytes, not lines
+      const size_t want = min(photoLeft, (size_t)s->available());
+      const size_t got = s->readBytes((char *)photoBuf + photoGot, want);
+      photoGot += got;
+      photoLeft -= got;
+      if (!photoLeft) {
+        photoHave = photoDecode(photoGot);
+        cameraCountEnd = 0;
+        if (photoHave && page == PAGE_CAMERA) cameraReview = true;
+        dirty = true;
+      }
+      continue;
+    }
+    const char c = s->read();
+    if (c == '\n') {
+      line[len] = 0;
+      bleLine(line);
+      len = 0;
+    } else if (c != '\r' && len < sizeof line - 1) {
+      line[len++] = c;
+    }
+  }
 }
 
 void readSerial() {
@@ -1011,6 +1218,13 @@ void drawPage(uint16_t *into, int p) {
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
   else if (p == PAGE_HOME && forecastView) ui.forecast(wall, forecast);
   else if (p == PAGE_DICE) drawDice(ui);
+  else if (p == PAGE_CAMERA && cameraReview && photoHave) ui.photo(photoPixels, true);
+  else if (p == PAGE_CAMERA) {
+    Ui::CameraView v = cam;
+    if (cameraCountEnd) v.countdown = max(1, (int)((cameraCountEnd - millis() + 999) / 1000));
+    v.taken = millis() < cameraTakenUntil;
+    ui.camera(v, cameraPressed);
+  }
   else if (p == PAGE_SCROLL && pcKeys) {
     ui.noEye = true;
     ui.keyboard("Typing on the PC", typed, false, keyGroup, keyMode, keyHot, "Enter");
@@ -1024,15 +1238,62 @@ void drawPage(uint16_t *into, int p) {
     ui.memoPlayer(memoTitles[playingIndex], playSamples / MEMO_RATE, playTotal / MEMO_RATE, !playPaused, millis() - hpShownAt < 1500 ? headphoneVolume : 0);
   } else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, memoLevel, memoCount, memoFreeMinutes, memoNote, millis() - hpShownAt < 1500 ? headphoneVolume : 0, (const float *)memoBands);
   else if (p == PAGE_SETTINGS && flow == FLOW_SCAN) ui.message("Looking for networks");
-  else if (p == PAGE_SETTINGS && flow == FLOW_LIST) {
-    const char *names[FOUND_MAX];
-    int bars[FOUND_MAX];
-    bool locked[FOUND_MAX];
-    for (int i = 0; i < net.foundCount(); i++) names[i] = net.foundAt(i).ssid, bars[i] = net.foundAt(i).bars, locked[i] = net.foundAt(i).locked;
-    ui.wifiList(listScroll, names, bars, locked, net.foundCount());
+  else if (p == PAGE_SETTINGS && flow == FLOW_WIFI) {
+    const bool on = net.isEnabled();
+    const NetState st = net.state();
+    MenuRow rows[3];
+    const int n = wifiRowCount();
+    for (int i = 0; i < n; i++) {
+      if (wifiRowIds[i] == 0) rows[i] = {"Wi-Fi", on ? "On" : "Off", MI_WIFI, on ? MK_SWITCH_ON : MK_SWITCH_OFF};
+      else if (wifiRowIds[i] == 1) rows[i] = {st == NET_ONLINE ? "Connected" : st == NET_CONNECTING ? "Connecting" : st == NET_FAILED ? "Can't connect" : "Saved network", net.network(), MI_WIFI, MK_FORGET};
+      else rows[i] = {"Join a network", "", MI_PLUS, MK_PLAIN};
+    }
+    ui.menu(listScroll, "Wi-Fi", rows, n, memoRevealNow);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_BT) {
+    const bool on = ble.enabled();
+    MenuRow rows[3 + BLE_BONDS_MAX];
+    static char names[BLE_BONDS_MAX][24], pairing[16];
+    const int n = btRowCount();
+    snprintf(pairing, sizeof pairing, "Visible %d:%02d", ble.pairingSecondsLeft() / 60, ble.pairingSecondsLeft() % 60);
+    for (int i = 0; i < n; i++) {
+      const int id = btRowIds[i];
+      if (id == 0) rows[i] = {"Bluetooth", on ? "On" : "Off", MI_BLUETOOTH, on ? MK_SWITCH_ON : MK_SWITCH_OFF};
+      else if (id == 1) rows[i] = {"Pairing mode", ble.pairing() ? pairing : "Off", MI_NONE, ble.pairing() ? MK_SWITCH_ON : MK_SWITCH_OFF};
+      else if (id == 2) rows[i] = {"Connects to", ble.phoneMode() ? "Phone" : "Computer", ble.phoneMode() ? MI_PHONE : MI_PC, MK_PLAIN};
+      else {
+        ble.bondLabel(id - 10, names[id - 10], sizeof names[0]);
+        rows[i] = {names[id - 10], ble.bondIsConnected(id - 10) ? "Connected" : "Remembered", MI_PHONE, MK_FORGET};
+      }
+    }
+    ui.menu(listScroll, "Bluetooth", rows, n, memoRevealNow);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_PAIRCODE) {
+    uint32_t pin = 0;
+    ble.confirmWanted(pin);
+    char code[12], title[40];
+    snprintf(code, sizeof code, "%03u %03u", (unsigned)(pin / 1000 % 1000), (unsigned)(pin % 1000));
+    snprintf(title, sizeof title, "Pair with %s?", ble.peer());
+    ui.clear();
+    ui.centered(kTiny, 100, title, GREY);
+    ui.centered(kNumber, 200, code, WHITE);
+    ui.centered(kTiny, 250, "Same code on the other device?", GREY);
+    ui.centered(kTiny, 274, "Tap to pair", GREY);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_SECURITY) {
+    const MenuRow rows[2] = {{"Password", "", MI_NONE, MK_PLAIN}, {"Open", "no password", MI_NONE, MK_PLAIN}};
+    ui.menu(listScroll, "Security of the network", rows, 2);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_LIST) {
+    const char *names[FOUND_MAX + 1];
+    int bars[FOUND_MAX + 1];
+    bool locked[FOUND_MAX + 1];
+    const int found = net.foundCount();
+    for (int i = 0; i < found; i++) names[i] = net.foundAt(i).ssid, bars[i] = net.foundAt(i).bars, locked[i] = net.foundAt(i).locked;
+    names[found] = "Hidden network", bars[found] = -1, locked[found] = false;
+    ui.wifiList(listScroll, names, bars, locked, found + 1);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_NAME) {
+    ui.noEye = true;  // a network's name is not a secret
+    ui.keyboard("Network name", typed, false, keyGroup, keyMode, keyHot, "Next");
   } else if (p == PAGE_SETTINGS && flow == FLOW_PASSWORD) {
     char title[48];
-    snprintf(title, sizeof title, "Password for %s", net.foundAt(chosen).ssid);
+    snprintf(title, sizeof title, "Password for %s", chosen >= 0 ? net.foundAt(chosen).ssid : hiddenName);
     ui.keyboard(title, typed, !keyShow, keyGroup, keyMode, keyHot);
   } else if (p == PAGE_SETTINGS) {
     const NetState s = net.state();
@@ -1041,13 +1302,13 @@ void drawPage(uint16_t *into, int p) {
     if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
-    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage);
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkUp, bluetoothFirst, !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired");
   } else if (!haveData && !(p == PAGE_HOME && net.timeReady())) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
     ui.scrub(title, artist, mediaSeconds(), mediaLength, mediaCanSeek, &art, mediaLive);
   } else if (p == PAGE_MEDIA) ui.media(title, artist, mediaPlaying, mediaSeconds(), mediaLength, mediaCanSeek, mediaLive);
-  else if (p == PAGE_HOME) ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr);
+  else if (p == PAGE_HOME) wall.windDeg = windDegrees(wall.wind), ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr);
   else ui.stats(stats);
   ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS);
 }
@@ -1055,8 +1316,12 @@ void drawPage(uint16_t *into, int p) {
 void drawPanel(uint16_t *into, Panel which) {
   Ui ui(into);
   if (which == PANEL_QUICK && adjusting) ui.adjust("Brightness", brightness, true, CREAM);
-  else if (which == PANEL_QUICK) ui.quickPanel(notes, unread, vibrate, quiet);
-  else ui.radial(launcherSelected);
+  else if (which == PANEL_QUICK) ui.quickPanel(notes, unread, vibrate, quiet, linkName(), linkUp);
+  else {
+    int list[PAGE_COUNT];
+    const int n = shownPages(list);
+    ui.radial(launcherSelected, list, n);
+  }
 }
 
 void draw() {
@@ -1093,10 +1358,10 @@ uint32_t mix(uint32_t h, const char *s) {
 // the page, drawn once when the panel opens.
 uint32_t sideWant(int side) {
   if (panel) return side == (panel == PANEL_QUICK ? 1 : 0) ? 0x80000000u | panelSerial : 0;
-  if (side) return 0x40000000u | page << 8 | 1;
+  if (side) return 0x40000000u | page << 8 | linkUp << 4 | 1;
   uint32_t h = 2166136261u;
   h = (h ^ (uint32_t)unread) * 16777619u;
-  h = (h ^ (vibrate | quiet << 1 | adjusting << 2)) * 16777619u;
+  h = (h ^ (vibrate | quiet << 1 | adjusting << 2 | linkUp << 3)) * 16777619u;
   if (adjusting) h = (h ^ (uint32_t)brightness) * 16777619u;
   for (int i = 0; i < 2 && i < unread && i < NOTES_KEPT; i++) h = mix(mix(h, notes[i].app), notes[i].title);
   return h | 1;
@@ -1129,6 +1394,13 @@ void slideBeginSideways() {
 
 // The clock, drawn without the forecast or timer on top of it.
 void drawClockUnder(uint16_t *into) {
+  if (page == PAGE_CAMERA) {  // under the photo: the camera
+    const bool review = cameraReview;
+    cameraReview = false;
+    drawPage(into, PAGE_CAMERA);
+    cameraReview = review;
+    return;
+  }
   const bool forecast = forecastView, timer = timerView;
   forecastView = timerView = false;
   drawPage(into, PAGE_HOME);
@@ -1151,7 +1423,8 @@ void slideTo(int step) {
 
 void slideFinish() {
   if (slideSideways) {
-    if (slideTarget != 0) forecastView = timerView = false;  // away: the clock is what is left
+    if (slideTarget != 0) forecastView = timerView = cameraReview = false;  // away: the clock (or the camera) is what is left
+    if (slideToPage) page = slidePage, slideToPage = false, clockUnderReady = false;
     slideSideways = false;
     sliding = false;
     dirty = true;
@@ -1233,6 +1506,7 @@ void updateBacklight() {
 }
 
 void sendKey(uint16_t usage) {
+  if (useBle()) return ble.consumer(usage);
   if (!hid.ready()) return;
   consumer.press(usage);
   consumer.release();
@@ -1303,15 +1577,46 @@ bool readTouch(bool &down, int &x, int &y) {
   return true;
 }
 
+// The ring on a top level screen with no computer connected turns the pages: the next one (or the one before) slides in from the side.
+bool ringTurnsPages() {
+  if (linkUp || panel || sliding || ringing) return false;
+  if (page == PAGE_HOME) return !timerView && !forecastView;
+  if (page == PAGE_DICE) return true;
+  if (page == PAGE_MEMO) return memoView == MV_RECORD && !memoBusy;
+  return false;
+}
+
+void turnPage(int direction) {
+  int list[PAGE_COUNT];
+  const int n = shownPages(list);
+  int at = 0;
+  for (int k = 0; k < n; k++)
+    if (list[k] == page) at = k;
+  const int next = list[((at + direction) % n + n) % n];
+  if (next == page) return;
+  if (next == PAGE_MEMO && !memoBusy) memoCountFiles(), memoArrivalDone = true;
+  const int was = page;
+  page = next;  // draw the new page...
+  drawPage(clockFrame, next);
+  page = was;  // ...while the old one is still the one on screen
+  slidePage = next;
+  slideToPage = clockUnderReady = true;
+  slideBeginSideways();
+  slideRelease(direction);
+}
+
 void panelTap(int x, int y) {
   lastActivity = millis();
   if (panel == PANEL_LAUNCHER) {
-    int i = Ui::radialHit(x, y);
+    int list[PAGE_COUNT];
+    const int shown = shownPages(list);
+    int i = Ui::radialHit(x, y, shown);
     if (i < 0) return;
-    if (i == PAGE_COUNT) i = launcherSelected;  // the middle: the one the knob is on
+    i = i == shown ? launcherSelected : list[i];  // the middle: the one the knob is on
     haptic(EFFECT_CLICK);
     // Get the page ready first, so the slide back shows it finished: what it needs when it is arrived at, then its picture.
     if (i == PAGE_MEMO && page != PAGE_MEMO && !memoBusy) memoCountFiles(), memoArrivalDone = true;
+    if (i == PAGE_CAMERA && page != PAGE_CAMERA) cameraReview = false;
     page = i;
     drawPage(sideFrame[0], page);  // the side the menu slides back to
     sideKey[0] = sideWant(0);
@@ -1384,6 +1689,10 @@ void pollTouch() {
     if (page == PAGE_MEDIA && scrubView && !panel && mediaCanSeek && title[0] && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::scrubTouch(x, y, mediaLength) >= 0) drag = DRAG_RING;  // a finger on the ring moves the position
   }
   if (down && wasDown && drag == NO_DRAG && millis() < settleUntil) startX = x, startY = y;
+  if (down && !wasDown && page == PAGE_CAMERA && !cameraReview && !panel && !ringing && !edgeTouch) {  // a wedge lights as the finger lands
+    const int w = Ui::cameraShutterHit(x, y) ? 4 : Ui::cameraTimerHit(x, y) ? 0 : -1;
+    if (w >= 0) cameraPressed = w, dirty = true;
+  }
   if (down && !wasDown && drag == NO_DRAG && page == PAGE_SCROLL && !pcKeys && !panel && !ringing && y > EDGE_TOP && y < EDGE_BOTTOM && hypotf(x - 180, y - 180) < PAD_RADIUS) {
     drag = DRAG_PAD;  // a finger on the touchpad: the swipes for the panel and menu start outside it
     padX = x;
@@ -1395,7 +1704,7 @@ void pollTouch() {
     haptic(EFFECT_CLICK);
     dirty = true;
   }
-  if (down && !wasDown && drag == NO_DRAG && ((page == PAGE_SETTINGS && flow == FLOW_PASSWORD) || (page == PAGE_SCROLL && pcKeys)) && !panel && !ringing &&
+  if (down && !wasDown && drag == NO_DRAG && ((page == PAGE_SETTINGS && typingFlow()) || (page == PAGE_SCROLL && pcKeys)) && !panel && !ringing &&
       Ui::keyHit(x, y) >= 0) {
     drag = DRAG_KEYS;  // a finger on the keys: the wedge under it is picked when it lifts
     if (keyGroup < 0) keyGroup = Ui::keyHit(x, y);  // the group under the finger opens at once
@@ -1410,9 +1719,9 @@ void pollTouch() {
     if (max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE) moved = true;
     lastActivity = millis();
   } else if (down && drag == DRAG_PAD) {
-    if (hid.ready() && wasDown) {
+    if (canSend() && wasDown) {
       const int dx = (x - padX) * 2, dy = (y - padY) * 2;
-      if (dx || dy) mouse.move(constrain(dx, -127, 127), constrain(dy, -127, 127));
+      if (dx || dy) sendMouse(dx, dy, 0);
     }
     padX = x;
     padY = y;
@@ -1435,8 +1744,8 @@ void pollTouch() {
   } else if (down && !wasDown) {
   } else if (down && drag == DRAG_LIST) {
     // a finger dragging a list: the entry under it follows
-    int *sel = page == PAGE_MEMO ? &memoSelected : flow == FLOW_LIST ? &listSelected : &settingsSelected;
-    const int count = page == PAGE_MEMO ? memoListCount : flow == FLOW_LIST ? net.foundCount() : Ui::SETTING_COUNT;
+    int *sel = page == PAGE_MEMO ? &memoSelected : listFlow() ? &listSelected : &settingsSelected;
+    const int count = page == PAGE_MEMO ? memoListCount : listFlow() ? flowCount() : Ui::SETTING_COUNT;
     const int to = constrain(listBase - (int)lroundf((y - startY) / (float)Ui::SETTING_STEP), 0, max(count - 1, 0));
     if (to != *sel) *sel = to, haptic(EFFECT_TICK), dirty = true;
     moved = true;
@@ -1444,9 +1753,9 @@ void pollTouch() {
   } else if (down) {
     if (drag == NO_DRAG && !ringing && !panel && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE && abs(y - startY) > abs(x - startX) &&
         startY > EDGE_TOP && startY < EDGE_BOTTOM &&
-        ((page == PAGE_SETTINGS && (flow == FLOW_NONE || flow == FLOW_LIST)) || (page == PAGE_MEMO && memoView == MV_LIST))) {
+        ((page == PAGE_SETTINGS && (flow == FLOW_NONE || listFlow())) || (page == PAGE_MEMO && memoView == MV_LIST))) {
       drag = DRAG_LIST;  // from the middle of a list, up and down moves along it; the panels come from the edges
-      listBase = page == PAGE_MEMO ? memoSelected : flow == FLOW_LIST ? listSelected : settingsSelected;
+      listBase = page == PAGE_MEMO ? memoSelected : listFlow() ? listSelected : settingsSelected;
       memoRevealed = false;  // scrolling puts a revealed delete button away
       moved = true;
     }
@@ -1458,11 +1767,13 @@ void pollTouch() {
       const bool toPanel = (startY >= EDGE_BOTTOM && y < startY) || (startY <= EDGE_TOP && y > startY);
       const bool crooked = edgeTouch && toPanel && abs(y - startY) * 2 >= abs(x - startX);
       if (abs(x - startX) > abs(y - startY) && !crooked) {
-        if (page == PAGE_MEMO && memoView == MV_LIST && !panel && memoListCount && !edgeTouch &&
-            Ui::listHit(startY, memoSelected, memoListCount) == memoSelected && (memoRevealed || x < startX)) {
+        if (!panel && !edgeTouch && (memoRevealed || x < startX) &&
+            ((page == PAGE_MEMO && memoView == MV_LIST && memoListCount && Ui::listHit(startY, memoSelected, memoListCount) == memoSelected) ||
+             (page == PAGE_SETTINGS && flow == FLOW_WIFI && wifiRowIds[listSelected] == 1 && Ui::listHit(startY, listSelected, wifiRowCount()) == listSelected) ||
+             (page == PAGE_SETTINGS && flow == FLOW_BT && btRowIds[listSelected] >= 10 && Ui::listHit(startY, listSelected, btRowCount()) == listSelected))) {
           drag = DRAG_REVEAL;  // the memo slides with the finger, off the red delete layer under it
           revealDragging = true;
-        } else if (page == PAGE_HOME && (forecastView || timerView) && !panel) {
+        } else if (((page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) && !panel) {
           drag = DRAG_AWAY;  // swipe it off, either way, to the clock
           dragX = x;
           slideBeginSideways();
@@ -1490,6 +1801,7 @@ void pollTouch() {
       if (!panelStepAllowed(slideX < 0 ? 1 : -1)) slideX = 0;
     }
   } else if (wasDown) {
+    if (cameraPressed >= 0) cameraPressed = -1, dirty = true;
     if (fallbackStep) fallbackUntil = millis() + 250;  // the chip may report its swipe a moment after the lift
     if (drag == DRAG_REVEAL) {  // let go: it settles open or shut, by where it is or where a flick was heading
       const bool open = vx < -300 ? true : vx > 300 ? false : memoRevealNow > 0.5f;
@@ -1505,7 +1817,7 @@ void pollTouch() {
       if (key >= 0 && (length < 63 || page == PAGE_SCROLL)) {  // lifting over a key types it: a plain tap lands on the group's own first key
         const char c = Ui::keyChar(keyGroup, key, keyMode);
         if (page == PAGE_SCROLL) {
-          if (hid.ready()) pcKeyboard.write(c);
+          sendType(c);
           if (length >= 40) memmove(typed, typed + 1, length), typed[40] = 0;  // the box only shows the last few characters
           typed[strlen(typed) + 1] = 0, typed[strlen(typed)] = c;
         } else {
@@ -1532,8 +1844,8 @@ void pollTouch() {
         if (Ui::padKeyHit(startX, startY)) {  // a direct tap on the keyboard button
           pcKeys = true;
           typed[0] = 0, keyGroup = -1, keyMode = 0, keyHot = -1;
-        } else if (hid.ready()) {
-          mouse.click(MOUSE_LEFT);
+        } else if (canSend()) {
+          sendClick();
         }
       }
       dirty = true;
@@ -1548,7 +1860,12 @@ void pollTouch() {
         memoView = memoView == MV_PLAY ? MV_LIST : MV_RECORD;
         memoRevealed = false;
       }
-      if (page == PAGE_SETTINGS) flow = flow == FLOW_PASSWORD ? FLOW_LIST : FLOW_NONE;  // a swipe either way goes back a step
+      if (page == PAGE_SETTINGS) {  // a swipe either way goes back a step
+        memoRevealed = false;
+        if (flow == FLOW_PAIRCODE) ble.confirm(false), flow = FLOW_BT;  // refused: back to the list
+        else flow = flow == FLOW_PASSWORD ? (chosen >= 0 ? FLOW_LIST : FLOW_SECURITY) : flow == FLOW_SECURITY ? FLOW_NAME : flow == FLOW_NAME || flow == FLOW_LIST ? (flow == FLOW_NAME ? FLOW_LIST : FLOW_WIFI) : FLOW_NONE;
+        if (flow == FLOW_NAME) strlcpy(typed, hiddenName, sizeof typed);  // back to the name that was typed
+      }
       forecastView = scrubView = false;  // ...or to the clock, or to now playing
       lastActivity = millis();
       dirty = true;
@@ -1595,10 +1912,83 @@ void pollTouch() {
         } else {
           lastActivity = millis();  // a tap elsewhere on the clock does nothing
         }
-      } else if (page == PAGE_SETTINGS && flow == FLOW_LIST) {
-        const int hit = Ui::listHit(startY, listSelected, net.foundCount());
+      } else if (page == PAGE_SETTINGS && flow == FLOW_WIFI) {
+        if (memoRevealed) {
+          if (Ui::memoDeleteHit(startX, startY)) {  // the red button: swiping it into view was the asking
+            net.setNetwork("", "");
+            listSelected = constrain(listSelected, 0, wifiRowCount() - 1);
+          }
+          memoRevealed = false;  // any other tap puts the button away
+        } else {
+          const int hit = Ui::listHit(startY, listSelected, wifiRowCount());
+          if (hit >= 0 && hit != listSelected) {
+            listSelected = hit;
+          } else if (hit >= 0) {
+            if (wifiRowIds[hit] == 0) {
+              net.setEnabled(!net.isEnabled());
+              listSelected = constrain(listSelected, 0, wifiRowCount() - 1);
+            } else if (wifiRowIds[hit] == 2) {
+              net.requestScan();
+              flow = FLOW_SCAN;
+            }
+          }
+        }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_PAIRCODE) {
+        ble.confirm(true);  // the same six digits on both: pair
+        flow = FLOW_BT;
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_BT) {
+        if (memoRevealed) {
+          if (Ui::memoDeleteHit(startX, startY) && btRowIds[listSelected] >= 10) {
+            ble.forget(btRowIds[listSelected] - 10);
+            listSelected = constrain(listSelected, 0, btRowCount() - 1);
+          }
+          memoRevealed = false;
+        } else {
+          const int hit = Ui::listHit(startY, listSelected, btRowCount());
+          if (hit >= 0 && hit != listSelected) {
+            listSelected = hit;
+          } else if (hit >= 0) {
+            if (btRowIds[hit] == 0) {
+              ble.setEnabled(!ble.enabled());
+              listSelected = constrain(listSelected, 0, btRowCount() - 1);
+            } else if (btRowIds[hit] == 1) {
+              ble.setPairing(!ble.pairing());
+            } else if (btRowIds[hit] == 2) {  // computer or phone: what the knob offers changes, so Bluetooth starts again, and the pairings go
+              ble.setPhoneMode(!ble.phoneMode());
+              haptic(EFFECT_CLICK);
+              delay(300);
+              ESP.restart();
+            }
+          }
+        }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_SECURITY) {
+        const int hit = Ui::listHit(startY, listSelected, 2);
         if (hit >= 0 && hit != listSelected) {
           listSelected = hit;
+        } else if (hit == 0) {
+          typed[0] = 0, keyGroup = -1, keyMode = 0, keyShow = false;
+          flow = FLOW_PASSWORD;
+        } else if (hit == 1) {  // open: no password
+          net.setNetwork(hiddenName, "");
+          flow = FLOW_NONE;
+        }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_LIST) {
+        const int hit = Ui::listHit(startY, listSelected, net.foundCount() + 1);
+        if (hit >= 0 && hit != listSelected) {
+          listSelected = hit;
+        } else if (hit == net.foundCount()) {  // a network that is not in the list: its name first
+          chosen = -1;
+          hiddenName[0] = 0;
+          typed[0] = 0, keyGroup = -1, keyMode = 0, keyShow = false;
+          flow = FLOW_NAME;
         } else if (hit >= 0) {
           chosen = hit;
           typed[0] = 0, keyGroup = -1, keyMode = 0, keyShow = false;
@@ -1614,10 +2004,10 @@ void pollTouch() {
       } else if (page == PAGE_SCROLL && pcKeys) {
         const int button = Ui::keyButtonHit(startX, startY), length = strlen(typed);
         if (button == 0) {
-          if (hid.ready()) pcKeyboard.write(KEY_BACKSPACE);
+          sendType(KEY_BACKSPACE);
           if (length) typed[length - 1] = 0;
         } else if (button == 1) {
-          if (hid.ready()) pcKeyboard.write(' ');
+          sendType(' ');
           if (length < 40) typed[length] = ' ', typed[length + 1] = 0;
         } else if (button == 2) {  // shift: once for the next letter, twice (quickly) to lock, again to turn off
           static uint32_t shiftAt = 0;
@@ -1625,12 +2015,12 @@ void pollTouch() {
           keyMode = keyMode == 0 ? 1 : keyMode == 1 && now - shiftAt < 400 ? 2 : 0;
           shiftAt = now;
         } else if (button == 3) {  // Enter
-          if (hid.ready()) pcKeyboard.write(KEY_RETURN);
+          sendType(KEY_RETURN);
           typed[0] = 0;
         }
         lastActivity = millis();
         dirty = true;
-      } else if (page == PAGE_SETTINGS && flow == FLOW_PASSWORD) {
+      } else if (page == PAGE_SETTINGS && typingFlow()) {
         const int button = Ui::keyButtonHit(startX, startY), length = strlen(typed);
         if (Ui::keyFieldHit(startX, startY)) keyShow = !keyShow;
         else if (button == 0 && length) typed[length - 1] = 0;
@@ -1641,8 +2031,15 @@ void pollTouch() {
           keyMode = keyMode == 0 ? 1 : keyMode == 1 && now - shiftAt < 400 ? 2 : 0;
           shiftAt = now;
         }
-        else if (button == 3) {  // OK: join
-          net.setNetwork(net.foundAt(chosen).ssid, typed);
+        else if (button == 3 && flow == FLOW_NAME) {  // Next: how the network is secured
+          if (length) {
+            strlcpy(hiddenName, typed, sizeof hiddenName);
+            typed[0] = 0;
+            flow = FLOW_SECURITY;
+            listSelected = 0, listScroll = 0;
+          }
+        } else if (button == 3) {  // OK: join
+          net.setNetwork(chosen >= 0 ? net.foundAt(chosen).ssid : hiddenName, typed);
           typed[0] = 0;
           flow = FLOW_NONE;
         }
@@ -1654,7 +2051,11 @@ void pollTouch() {
           settingsSelected = hit;  // bring it to the middle
         } else if (hit >= 0) {
           switch (hit) {
-            case 0: net.requestScan(); flow = FLOW_SCAN; break;  // choose a network, then type its password
+            case 0:  // the Wi-Fi menu
+              flow = FLOW_WIFI;
+              listSelected = 0, listScroll = 0;
+              memoRevealed = false, memoRevealNow = 0;
+              break;
             case 1: net.refresh(); break;
             case 2: net.setFahrenheit(!net.fahrenheitUnits()); break;
             case 3: net.setClock24(!net.is24Hour()); break;
@@ -1663,6 +2064,12 @@ void pollTouch() {
               lcd->setRotation(usbOnTop ? 2 : 0);
               break;
             case 5: settings.putBool("usage", showUsage = !showUsage); clockUnderReady = false; break;
+            case 6: settings.putBool("btFirst", bluetoothFirst = !bluetoothFirst); break;
+            case 7:  // the Bluetooth menu
+              flow = FLOW_BT;
+              listSelected = 0, listScroll = 0;
+              memoRevealed = false, memoRevealNow = 0;
+              break;
           }
         }
         lastActivity = millis();
@@ -1673,11 +2080,36 @@ void pollTouch() {
         dirty = true;
       } else if (page == PAGE_MEDIA) {
         if (title[0]) {  // the PC tells the player, and sends back what happened
-          Serial.printf("MEDIA %s\n", scrubView ? "play" : startX < 138 ? "previous" : startX > 222 ? "next" : "play");
+          hostf("MEDIA %s", scrubView ? "play" : startX < 138 ? "previous" : startX > 222 ? "next" : "play");
         } else {  // no player to tell: press the media key for whatever listens
           sendKey(startX < 138 ? CONSUMER_CONTROL_SCAN_PREVIOUS : startX > 222 ? CONSUMER_CONTROL_SCAN_NEXT : CONSUMER_CONTROL_PLAY_PAUSE);
         }
         lastActivity = millis();
+      } else if (page == PAGE_CAMERA) {
+        if (cameraReview) {
+          // only a preview: nothing to tap
+        } else {
+          if (Ui::cameraShutterHit(startX, startY)) {
+            if (cameraCountEnd) {
+              cameraCountEnd = 0;  // a tap during the countdown cancels it
+            } else if (cameraAsking) {
+              // still waiting for the phone
+            } else if (appUp) {  // the phone opens its camera if it is not open (and then the next press takes the picture)
+              cameraAsking = true;
+              cameraAskedAt = millis();
+              hostf("CAMOPEN");
+            } else {
+              cameraShutterGo();  // no app on the phone to ask: the key, and hope
+            }
+            haptic(EFFECT_CLICK);
+          } else if (Ui::cameraTimerHit(startX, startY) && !cameraCountEnd) {
+            cam.timer = cam.timer == 0 ? 3 : cam.timer == 3 ? 10 : 0;
+            settings.putInt("camTimer", cam.timer);
+            haptic(EFFECT_CLICK);
+          }
+        }
+        lastActivity = millis();
+        dirty = true;
       } else if (page == PAGE_DICE) {
         diceTap(startX, startY);
         lastActivity = millis();
@@ -1756,8 +2188,13 @@ void setup() {
   quiet = settings.getBool("quiet", false);
   usbOnTop = settings.getBool("usbOnTop", true);
   showUsage = settings.getBool("usage", true);
+  bluetoothFirst = settings.getBool("btFirst", false);
 
   net.begin(settings);
+  photoBuf = (uint8_t *)ps_malloc(PHOTO_MAX);
+  photoPixels = (uint16_t *)ps_malloc(SCREEN * SCREEN * 2);
+  cam.timer = settings.getInt("camTimer", 0);
+  ble.begin(settings);
   mountSd();
   lcd->begin(80000000);
   lcd->setRotation(usbOnTop ? 2 : 0);
@@ -1775,6 +2212,43 @@ void setup() {
 
 void loop() {
   memoPump();
+  if (hid.ready()) {
+    usbUp = true;
+    linkSeenAt = millis();
+  } else if (usbUp && millis() - linkSeenAt > 2500) {
+    usbUp = false;
+  }
+  ble.tick();
+  if (!ble.connected()) appUp = false;
+  {  // a pairing wants its six digits compared: show them, wherever the knob is
+    uint32_t pin;
+    if (ble.confirmWanted(pin) && flow != FLOW_PAIRCODE && !panel && !sliding) {
+      page = PAGE_SETTINGS;
+      flow = FLOW_PAIRCODE;
+      lastActivity = millis();
+      dirty = true;
+    } else if (flow == FLOW_PAIRCODE && !ble.confirmWanted(pin)) {
+      flow = FLOW_BT;
+      dirty = true;
+    }
+    static uint32_t secondsShown = 0;  // the pairing countdown, and the camera's, once a second
+    if (page == PAGE_SETTINGS && flow == FLOW_BT && ble.pairing() && millis() - secondsShown > 500) secondsShown = millis(), dirty = true;
+    if (page == PAGE_CAMERA && !cameraReview && cameraCountEnd && millis() - secondsShown > 250) secondsShown = millis(), dirty = true;
+    if (cameraAsking && millis() - cameraAskedAt > 600) cameraAsking = false, cameraShutterGo(), dirty = true;  // no answer: carry on
+    if (cameraCountEnd && (int32_t)(millis() - cameraCountEnd) >= 0) cameraCountEnd = 0, cameraShoot(), dirty = true;
+    if (cameraTakenUntil && millis() > cameraTakenUntil) cameraTakenUntil = 0, dirty = true;
+    if (cameraNoteUntil && millis() > cameraNoteUntil) cameraNoteUntil = 0, dirty = true;
+  }
+  const bool computer = usbUp || (ble.connected() && !ble.phoneMode()), phone = ble.connected() && ble.phoneMode();
+  if (computer != linkUp || phone != phoneUp || ble.takeChange()) dirty = true;
+  linkUp = computer;
+  phoneUp = phone;
+  if (!pageShown(page) && !sliding) {  // the computer went away: its pages go with it
+    page = PAGE_HOME;
+    pcKeys = false;
+    dirty = true;
+  }
+  if (!pageShown(launcherSelected)) launcherSelected = PAGE_HOME;
   static uint32_t brightnessChangedAt = 0;
   int steps = knobSteps.exchange(0);
   if (steps) {
@@ -1790,11 +2264,23 @@ void loop() {
         }  // otherwise the knob does nothing here
         steps = 0;
       } else {
-        launcherSelected = ((launcherSelected + steps) % PAGE_COUNT + PAGE_COUNT) % PAGE_COUNT;
+        int list[PAGE_COUNT];
+        const int n = shownPages(list);
+        int at = 0;
+        for (int k = 0; k < n; k++)
+          if (list[k] == launcherSelected) at = k;
+        launcherSelected = list[((at + steps) % n + n) % n];
         steps = 0;
       }
       lastActivity = millis();
       dirty = true;
+    } else if (page == PAGE_CAMERA) {
+      steps = 0;  // the ring has no job here
+      lastActivity = millis();
+    } else if (ringTurnsPages()) {
+      turnPage(steps > 0 ? 1 : -1);
+      steps = 0;
+      lastActivity = millis();
     } else if (page == PAGE_MEDIA && scrubView && mediaCanSeek && title[0] && !showVolume) {
       mediaScrub(steps);
       steps = 0;
@@ -1806,11 +2292,12 @@ void loop() {
       showNote = false;
       lastActivity = millis();
       dirty = true;
-    } else if (page == PAGE_SETTINGS && flow == FLOW_PASSWORD) {
+    } else if (page == PAGE_SETTINGS && typingFlow()) {
       steps = 0;  // nothing to turn on the keyboard
       lastActivity = millis();
-    } else if (page == PAGE_SETTINGS && flow == FLOW_LIST) {
-      listSelected = constrain(listSelected + steps, 0, max(net.foundCount() - 1, 0));
+    } else if (page == PAGE_SETTINGS && listFlow()) {
+      listSelected = constrain(listSelected + steps, 0, max(flowCount() - 1, 0));
+      memoRevealed = false;
       steps = 0;
       showVolume = showNote = false;
       lastActivity = millis();
@@ -1835,7 +2322,7 @@ void loop() {
       steps = 0;  // nothing to turn on the keyboard
       lastActivity = millis();
     } else if (page == PAGE_SCROLL) {
-      if (hid.ready()) mouse.move(0, 0, constrain(-steps, -127, 127));  // clockwise = down
+      sendMouse(0, 0, -steps);  // clockwise = down
       steps = 0;
       showVolume = showNote = false;
       lastActivity = millis();
@@ -1853,6 +2340,7 @@ void loop() {
   }
   if (panel != PANEL_QUICK) adjusting = false;
   if (page != PAGE_HOME) timerView = forecastView = false;
+  if (page != PAGE_CAMERA) cameraReview = false;
   if (page != PAGE_MEDIA || !title[0]) scrubView = false;
   if (page != PAGE_SETTINGS) flow = FLOW_NONE, typed[0] = 0;
   static int lastPage = -1;
@@ -1870,9 +2358,11 @@ void loop() {
     if (!memoBusy && memoState != MEMO_READY) memoState = MEMO_READY;
     if (playBusy) playStop = true;  // leaving the page stops it
     memoView = MV_RECORD;
-    memoRevealed = false;
-    revealDragging = false;
-    memoRevealNow = 0;
+    if (!(page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT))) {  // the same delete layer is on the Wi-Fi and Bluetooth lists
+      memoRevealed = false;
+      revealDragging = false;
+      memoRevealNow = 0;
+    }
   }
   static bool hpWasShown = false;
   if (page == PAGE_MEMO && hpShownAt) {  // the volume screen goes after a moment
@@ -1892,7 +2382,7 @@ void loop() {
       dirty = true;
     }
   }
-  if (page == PAGE_MEMO && memoView == MV_LIST && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
+  if (((page == PAGE_MEMO && memoView == MV_LIST) || (page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT))) && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
     const float goal = memoRevealed ? 1.0f : 0.0f;
     memoRevealNow += (goal - memoRevealNow) * 0.4f;
     if (fabsf(goal - memoRevealNow) < 0.02f) memoRevealNow = goal;
@@ -1920,6 +2410,7 @@ void loop() {
   }
 
   readSerial();
+  readBle();
   static uint32_t netCheckedAt = 0;
   if (millis() - netCheckedAt > 1000) {  // what the knob's own WiFi knows fills in whatever the PC is not sending
     netCheckedAt = millis();
@@ -1955,7 +2446,7 @@ void loop() {
     dirty = true;
   }
   if (scrubMs && !scrubSent && millis() - scrubMs > SCRUB_SEND_MS) {
-    Serial.printf("SEEK %d\n", mediaSeconds());
+    hostf("SEEK %d", mediaSeconds());
     scrubSent = true;
   }
   if (scrubMs && millis() - scrubMs > SCRUB_HOLD_MS) scrubMs = 0;
@@ -1976,7 +2467,7 @@ void loop() {
     listGlideMs = now;
     listScroll += (listSelected - listScroll) * (1 - expf(-dt * 16));
     if (fabsf(listSelected - listScroll) < 0.01f) listScroll = listSelected, listGlideMs = 0;
-    if (page == PAGE_SETTINGS && flow == FLOW_LIST && !panel) dirty = true;
+    if (page == PAGE_SETTINGS && listFlow() && !panel) dirty = true;
   }
   if (settingsScroll != settingsSelected) {  // glides to the chosen one
     static uint32_t glideMs = 0;
@@ -2031,12 +2522,12 @@ void loop() {
     }
   }
   lastStep = now;
-  if (!forecastView && !timerView) clockUnderReady = false;  // drawn afresh each time one of them opens
+  if (!forecastView && !timerView && !cameraReview && !slideToPage) clockUnderReady = false;  // drawn afresh each time one of them opens
   if (dirty && !sliding && !edgeTouch) {
     dirty = false;
     draw();
     frameMs = millis() - now;
-  } else if (!sliding && !dirty && !edgeTouch && !panel && page == PAGE_HOME && (forecastView || timerView) && !showVolume && !ringing &&
+  } else if (!sliding && !dirty && !edgeTouch && !panel && ((page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) && !showVolume && !ringing &&
              (!clockUnderReady || strcmp(clockUnderTime, wall.time) || (timerView && millis() - clockUnderMs > 5000))) {
     // Idle: draw the clock that is revealed when this is swiped away, so the swipe can follow the finger straight away.
     drawClockUnder(clockFrame);

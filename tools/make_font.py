@@ -14,7 +14,7 @@ FONTS = {
     "Medium": ("w550-wd110-op24", 27, TEXT),
     "Number": ("w580-wd110-op50-tnum", 76, "0123456789:-\u00b0"),
     "Clock": ("w580-wd100-op96", 98, "0123456789:"),
-    "Icon": ("fa-solid-900", 40, "\uf1eb\uf3c5\uf2c9\uf017\uf06e\uf070\uf07d\uf015\uf130\uf00c\uf071\uf04b\uf04c\uf025\uf108\uf625\uf1f8\uf11c"),  # Font Awesome Free: wifi, location dot, thermometer, clock, eye, eye slash, up-down arrows, house, microphone, check, warning, play, pause, headphones, desktop, gauge, trash can, keyboard
+    "Icon": ("fa-solid-900", 40, "\uf1eb\uf3c5\uf2c9\uf017\uf06e\uf070\uf07d\uf015\uf130\uf00c\uf071\uf04b\uf04c\uf025\uf108\uf625\uf1f8\uf11c\uf0c1"),  # Font Awesome Free: wifi, location dot, thermometer, clock, eye, eye slash, up-down arrows, house, microphone, check, warning, play, pause, headphones, desktop, gauge, trash can, keyboard, link
     "Temp": ("w580-wd100-op96", 76, "0123456789:-\u00b0."),  # proportional digits, for the temperature
 }
 
@@ -35,6 +35,9 @@ for name, (file, size, chars) in FONTS.items():
             use, borrowed = fallback, borrowed + 1
         mask, (ox, oy) = use.getmask2(ch, mode="L", anchor="ls")
         w, h = mask.size
+        if name == "Clock" and ch == ":":  # the colon sits level with the middle of the digits, not where the font puts it
+            zero, (_, zoy) = use.getmask2("0", mode="L", anchor="ls")
+            oy += round((zoy + zero.size[1] / 2) - (oy + h / 2))
         glyphs.append(f"{{{ord(ch)},{w},{h},{ox},{oy},{round(use.getlength(ch))},{len(data)}}}")
         data += [mask.getpixel((x, y)) for y in range(h) for x in range(w)]
     out.append(f"static const uint8_t k{name}Data[] = {{{','.join(map(str, data))}}};")
