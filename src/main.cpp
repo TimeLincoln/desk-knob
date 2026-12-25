@@ -1922,6 +1922,8 @@ void statsGlide() {
   }
 }
 
+int wifiSign() { return lan.linked() ? 2 : net.state() == NET_ONLINE; }
+
 const char *sessionsFoot() {  // along the bottom of the Claude page
   static char text[40];
   const int all = claude->sessionCount, waiting = claude->count(2);
@@ -2112,7 +2114,7 @@ void drawPage(uint16_t *into, int p) {
     ui.scrub(title, artist, mediaSeconds(), mediaLength, mediaCanSeek, &art, mediaLive);
   } else if (p == PAGE_MEDIA) ui.media(title, artist, mediaPlaying, mediaSeconds(), mediaLength, mediaCanSeek, mediaLive);
   else if (p == PAGE_HOME) wall.windDeg = windDegrees(wall.wind), ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr),
-      ui.linkSymbols(power.external, usbUp, ble.connected(), (unread > 0) + (claude->count(2) > 0), showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), net.state() == NET_ONLINE);
+      ui.linkSymbols(power.external, usbUp && !lan.linked(), ble.connected(), (unread > 0) + (claude->count(2) > 0), showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), wifiSign());
   else ui.stats(stats);
   if (p != PAGE_SETTINGS || flow == FLOW_NONE) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS, p == PAGE_HOME && !forecastView && !timerView ? claude->count(2) : 0);
 }
@@ -3385,6 +3387,8 @@ void loop() {
   dialTick();
   statsGlide();
   lanTick();
+  static int signShown = -1;
+  if (wifiSign() != signShown) signShown = wifiSign(), dirty |= page == PAGE_HOME;
   const bool computer = usbUp || lan.linked() || (ble.connected() && !ble.phoneMode()), phone = ble.connected() && ble.phoneMode();
   static bool usbShown = false, bleShown = false;
   bool symbols = usbUp != usbShown || ble.connected() != bleShown;

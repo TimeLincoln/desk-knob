@@ -1219,9 +1219,10 @@ class Ui {
     stroke(x - 5.6f * k, y - 7 * k, x + 7.4f * k, y + 6 * k, 1.0f * k, 0);  // a gap beside the stroke, so it stands out
     stroke(x - 6.5f * k, y - 6 * k, x + 6.5f * k, y + 7 * k, 0.9f * k, color);
   }
-  void linkSymbols(bool external, bool usb, bool bluetooth, int badges, bool usageBarsShown, bool wifi = true) {
+  // wifi: 0 not there, 1 on a network, 2 a computer is reached over it. The cable's sign goes before it.
+  void linkSymbols(bool external, bool usb, bool bluetooth, int badges, bool usageBarsShown, int wifi = 1) {
     const bool none = !usb && !bluetooth && !wifi;  // in the place of the USB sign
-    const bool on[3] = {external, usb || none, bluetooth};
+    const bool on[3] = {external, usb || none || wifi, bluetooth};
     const int STEP = badges > 1 ? 14 : 20;  // closer together with two counts beside them
     const int y = usageBarsShown ? 38 : 32, count = on[0] + on[1] + on[2], aside = badges > 1 ? 13 : 0;
     int x = 180 - (count - 1) * STEP / 2, right = 210 + aside;
@@ -1232,7 +1233,8 @@ class Ui {
       if (badges) at = i == 0 ? 150 - aside : right, right += i == 0 ? 0 : STEP;
       if (i == 0) bolt(at, y, 0.95f, CREAM);
       else if (i == 1 && none) noWifi(at, y, 1.0f, CORAL);
-      else if (i == 1) usbTrident(at, y, 0.95f, GREY);
+      else if (i == 1 && usb) usbTrident(at, y, 0.95f, GREY);
+      else if (i == 1) iconCentred(0xf1eb, at, y, wifi == 2 ? MINT : GREY, 0.42f);
       else bluetoothRune(at, y, 0.55f, SKY_BLUE);
     }
   }
