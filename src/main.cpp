@@ -659,12 +659,13 @@ void loadWeather() {
 }
 
 // Voice memos: hold the screen, the PDM microphone (clock 45, data 46) is written to /memos as a 16 kHz mono WAV, named by the date and time.
-constexpr int MEMO_RATE = 16000, MEMO_GAIN = 6, MEMO_MAX_S = 20 * 60;
+constexpr int MEMO_RATE = 16000, MEMO_GAIN = 10, MEMO_MAX_S = 20 * 60;
 enum MemoState { MEMO_READY, MEMO_RECORDING, MEMO_SAVED, MEMO_PROBLEM };
 volatile MemoState memoState = MEMO_READY;
 volatile bool memoStop = false, memoBusy = false;  // memoBusy: the recording task is running
-volatile float memoLevel = 0;
-volatile float memoBands[Ui::MEMO_BANDS];  // the sound by pitch, 0 to 1, for the picture round the button
+volatile float memoLevel = 0;  // the average of the sound, 1 at 0 VU
+float vuAt = 0;  // where its needle stands
+constexpr float VU_REFERENCE = 1400;  // what counts as 0 VU: a voice with the knob at chest height swings up to about it
 volatile uint32_t memoSamples = 0;
 uint32_t memoDoneAt = 0;
 int memoCount = 0, memoFreeMinutes = 0;
@@ -698,44 +699,6 @@ void memoFail(const char *why) {
   memoDoneAt = millis();
 }
 
-// The sound split by pitch: a 256 point FFT of the latest samples, 24 bands from about 120 Hz to 6 kHz, each smoothed.
-void memoSpectrum(const int16_t *samples) {
-  constexpr int N = 256;
-  static float re[N], im[N], window[N];
-  static bool ready = false;
-  if (!ready) {
-    for (int i = 0; i < N; i++) window[i] = 0.5f - 0.5f * cosf(6.28319f * i / (N - 1));
-    ready = true;
-  }
-  for (int i = 0; i < N; i++) re[i] = samples[i] * window[i] / 32768.0f, im[i] = 0;
-  for (int i = 1, j = 0; i < N; i++) {  // in bit-reversed order
-    int bit = N >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) std::swap(re[i], re[j]), std::swap(im[i], im[j]);
-  }
-  for (int len = 2; len <= N; len <<= 1) {
-    const float angle = -6.28319f / len;
-    for (int i = 0; i < N; i += len) {
-      for (int k = 0; k < len / 2; k++) {
-        const float wr = cosf(angle * k), wi = sinf(angle * k);
-        const int a = i + k, b = i + k + len / 2;
-        const float tr = re[b] * wr - im[b] * wi, ti = re[b] * wi + im[b] * wr;
-        re[b] = re[a] - tr, im[b] = im[a] - ti;
-        re[a] += tr, im[a] += ti;
-      }
-    }
-  }
-  for (int band = 0; band < Ui::MEMO_BANDS; band++) {  // bins 2 to 100 (125 Hz to 6.2 kHz), spaced like pitch
-    const int from = (int)lroundf(2 * powf(50.0f, band / (float)Ui::MEMO_BANDS)), to = max(from + 1, (int)lroundf(2 * powf(50.0f, (band + 1) / (float)Ui::MEMO_BANDS)));
-    float peak = 0;
-    for (int b = from; b < to; b++) peak = fmaxf(peak, sqrtf(re[b] * re[b] + im[b] * im[b]));
-    const float db = 20 * log10f(peak / 64.0f + 1e-6f), now = constrain((db + 62) / 42, 0.0f, 1.0f);  // a full-scale tone is 64
-    const float old = memoBands[band];
-    memoBands[band] = now > old ? now : old * 0.75f + now * 0.25f;  // up at once, down smoothly
-  }
-}
-
 // Runs while the finger is down: the microphone to the file. Its own task so the screen never makes it miss sound.
 // Reads the microphone, louder, and measures it for the screen. Returns the bytes read.
 size_t micRead(int16_t *buf, size_t size) {
@@ -748,15 +711,14 @@ size_t micRead(int16_t *buf, size_t size) {
     for (size_t i = 0; i < got / 2; i++) sum += buf[i];
     rest = (float)sum / (got / 2);
   }
-  int peak = 0;
+  int64_t sum = 0;
   for (size_t i = 0; i < got / 2; i++) {
     rest += (buf[i] - rest) * 0.004f;  // about 10 Hz
     const int v = constrain((int)((buf[i] - rest) * MEMO_GAIN), -32768, 32767);
     buf[i] = v;
-    peak = max(peak, abs(v));
+    sum += abs(v);
   }
-  memoLevel = memoLevel * 0.6f + 0.4f * min(1.0f, peak / 12000.0f);
-  if (got / 2 >= 256) memoSpectrum(buf + got / 2 - 256);
+  memoLevel = sum / (float)(got / 2) / VU_REFERENCE;
   return got;
 }
 
@@ -809,7 +771,6 @@ void memoTask(void *) {
     if (full) memoDoneAt = millis();
   }
   memoLevel = 0;
-  for (int i = 0; i < Ui::MEMO_BANDS; i++) memoBands[i] = 0;
   memoBusy = false;
   vTaskDelete(nullptr);
 }
@@ -847,7 +808,6 @@ void talkTask(void *) {
     pdm.end();
   }
   memoLevel = 0;
-  for (int i = 0; i < Ui::MEMO_BANDS; i++) memoBands[i] = 0;
   talkEnded = true;
   memoBusy = false;
   vTaskDeleteWithCaps(nullptr);
@@ -1620,6 +1580,8 @@ void parseLine(char *line) {
     Serial.print("DIAL");
     for (const uint8_t p : pageOrder) Serial.printf(" %d", p);
     Serial.println();
+  } else if (!strcmp(line, "NEEDLE")) {
+    Serial.printf("NEEDLE level %.3f needle %.3f\n", memoLevel, vuAt);
   } else if (!strcmp(line, "AWAY")) {  // for testing: Claude over Tailscale although USB is plugged in, until a line about it comes over USB
     awayTest = true;
     claudeGone();
@@ -1876,6 +1838,27 @@ const char *computerText() {
   return "Automatic";
 }
 
+// The needle of a VU meter is slow by design: half a second to get up there, and longer to fall, so it does not drop between
+// words.
+float vuNeedle(bool on) {
+  static float speed = 0, heard = 0;
+  float &at = vuAt;
+  static uint32_t ms = 0;
+  const uint32_t passed = millis() - ms;
+  ms = millis();
+  if (!on || passed > 300) return at = speed = heard = 0;
+  const float target = min(memoLevel * Ui::VU_ZERO, 1.2f);
+  for (uint32_t i = 0; i < passed; i++) {
+    heard += (target - heard) * (target > heard ? 0.012f : 0.004f);  // the sound comes in steps of a few hundredths of a second
+    const float w = heard > at ? 10.0f : 6.5f;  // radians a second
+    speed += (w * w * (heard - at) - 1.8f * w * speed) * 0.001f;
+    at += speed * 0.001f;
+    if (at > 1.03f) at = 1.03f, speed = min(speed, 0.0f);  // the pins at both ends
+    if (at < 0) at = 0, speed = max(speed, 0.0f);
+  }
+  return at;
+}
+
 void drawPage(uint16_t *into, int p) {
   Drawing drawing(into);
   Ui &ui = drawing.ui;
@@ -1887,7 +1870,7 @@ void drawPage(uint16_t *into, int p) {
   else if (p == PAGE_CLAUDE) {
     const Claude &c = *claude;
     if (talking || !c.hasText() || c.state == Claude::PROBLEM)
-      ui.claudeTalk(talking, memoSamples / MEMO_RATE, memoLevel, (const float *)memoBands, talkFailed ? "Microphone did not start" : c.state == Claude::PROBLEM ? c.note : c.state == Claude::THINKING || c.state == Claude::WORKING ? "One moment" : "",
+      ui.claudeTalk(talking, memoSamples / MEMO_RATE, vuNeedle(talking), talkFailed ? "Microphone did not start" : c.state == Claude::PROBLEM ? c.note : c.state == Claude::THINKING || c.state == Claude::WORKING ? "One moment" : "",
                     !talking && (c.state == Claude::THINKING || c.state == Claude::WORKING), millis());
     else ui.claudeText(c.lines, c.lineCount, readScroll, c.state == Claude::THINKING || c.state == Claude::WORKING, c.note, millis());
   } else if (p == PAGE_DICE) drawDice(ui);
@@ -1909,7 +1892,7 @@ void drawPage(uint16_t *into, int p) {
     ui.memoList(memoScroll, titles, memoLengths, memoListCount, millis() - hpShownAt < 1500 ? headphoneVolume : 0, memoRevealNow);
   } else if (p == PAGE_MEMO && memoView == MV_PLAY) {
     ui.memoPlayer(memoTitles[playingIndex], playSamples / MEMO_RATE, playTotal / MEMO_RATE, !playPaused, millis() - hpShownAt < 1500 ? headphoneVolume : 0);
-  } else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, memoLevel, memoCount, memoFreeMinutes, memoNote, millis() - hpShownAt < 1500 ? headphoneVolume : 0, (const float *)memoBands);
+  } else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, vuNeedle(memoState == MEMO_RECORDING), memoCount, memoFreeMinutes, memoNote, millis() - hpShownAt < 1500 ? headphoneVolume : 0);
   else if (p == PAGE_SETTINGS && flow == FLOW_SCAN) ui.message("Looking for networks"), ui.backButton("Join");
   else if (p == PAGE_SETTINGS && flow == FLOW_WIFI) {
     const bool on = net.isEnabled();
@@ -3386,7 +3369,7 @@ void loop() {
     static uint32_t drawnAt = 0;
     if (lastPage != PAGE_MEMO && !memoBusy && !memoArrivalDone) memoCountFiles(), dirty = true;  // arriving: look at the card
     if (lastPage != PAGE_MEMO) memoArrivalDone = false;
-    if (memoState == MEMO_RECORDING && !panel && millis() - drawnAt > 60) drawnAt = millis(), dirty = true;
+    if (memoState == MEMO_RECORDING && !panel && millis() - drawnAt >= 25) drawnAt = millis(), dirty = true;
     if ((memoState == MEMO_SAVED || memoState == MEMO_PROBLEM) && !memoBusy && millis() - memoDoneAt > 2000) {
       memoState = MEMO_READY;
       memoCountFiles();
@@ -3528,7 +3511,7 @@ void loop() {
   if (askGlide.step(askScroll, askTop, 24, millis()) && askShown) dirty = true;
   if (page == PAGE_CLAUDE && !panel && !covered()) {  // it moves while it listens and thinks
     static uint32_t movedAt = 0;
-    if ((talking || claude->state == Claude::THINKING || claude->state == Claude::WORKING) && millis() - movedAt >= 40) movedAt = millis(), dirty = true, lastActivity = millis();
+    if ((talking || claude->state == Claude::THINKING || claude->state == Claude::WORKING) && millis() - movedAt >= (talking ? 25 : 40)) movedAt = millis(), dirty = true, lastActivity = millis();
   }
   remoteTick();
   askTick();

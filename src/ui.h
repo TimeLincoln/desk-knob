@@ -512,6 +512,20 @@ class Ui {
   // The weather on the clock: its pill and the words below it.
   static bool weatherHit(const Clock &c, int x, int y) { return c.temp[0] && y > 196 && hypotf(x - SCREEN / 2.0f, y - SCREEN / 2.0f) < 158; }  // the whole card, to its curved edge
 
+  // A temperature in the big proportional digits, set closer together. Returns its width.
+  int tightText(int x, int baseline, const char *s, uint16_t color, int tight, bool draw = true) {
+    const int from = x;
+    while (*s) {
+      const char *start = s;
+      next(s);
+      char one[5] = "";
+      memcpy(one, start, least((int)(s - start), 4));
+      if (draw) text(kTemp, x, baseline, one, color);
+      x += width(kTemp, one) - (*s ? tight : 0);
+    }
+    return x - from;
+  }
+
   // The wind's speed, and an arrow that points the way it blows.
   void windSign(int mid, int baseline, const Clock &c, uint16_t dim) {
     if (!c.wind[0]) return;
@@ -539,10 +553,12 @@ class Ui {
     char high[20] = "", low[20] = "";
     if (const char *l = strstr(c.range, " L")) snprintf(high, sizeof high, "%.*s", (int)(l - c.range), c.range), snprintf(low, sizeof low, "%s", l + 1);
     const int iconWidth = c.icon ? 66 : 0, side = high[0] ? 14 + most(width(kTiny, high), width(kTiny, low)) : 0;
-    int x = (SCREEN - iconWidth - width(kNumber, c.temp) - side) / 2;
+    constexpr int TIGHT = 2;  // taken off between the digits
+    const int tempWidth = tightText(0, 0, c.temp, 0, TIGHT, false);
+    int x = (SCREEN - iconWidth - tempWidth - side) / 2;
     icon(c.icon, x + 26, 98, 0.95f, 0, false, true);
-    text(kNumber, x + iconWidth, 122, c.temp, WHITE);
-    x += iconWidth + width(kNumber, c.temp) + 14;
+    tightText(x + iconWidth, 122, c.temp, WHITE, TIGHT);
+    x += iconWidth + tempWidth + 14;
     text(kTiny, x, 96, high, WHITE);
     text(kTiny, x, 118, low, GREY);
     fitted(kSmall, 154, c.sky, 290, WHITE);
@@ -1270,15 +1286,16 @@ class Ui {
     const int side = radius * 7 / 10;
     box(180 - side / 2, cy - side / 2, side, side, side / 5, INK);
   }
-  void claudeTalk(bool recording, int seconds, float level, const float *bands, const char *problem, bool busy = false, uint32_t at = 0) {
+  void claudeTalk(bool recording, int seconds, float needle, const char *problem, bool busy = false, uint32_t at = 0) {
     clear();
     if (busy) {
       stopButton(180, MIC_RADIUS, at);
       centered(kSmall, 62, "Claude", GREY);
       return fitted(kSmall, 292, problem, 250, GREY);
     }
-    microphone(recording ? 1 : 0, level, bands);
-    centered(kSmall, 62, recording ? "Listening" : "Claude", recording ? WHITE : GREY);
+    microphone(recording ? 1 : 0, needle);
+    if (recording) centered(kTiny, 258, "Listening", rgb(255, 107, 107));
+    else centered(kSmall, 62, "Claude", GREY);
     char t[16];
     snprintf(t, sizeof t, "%d:%02d", seconds / 60, seconds % 60);
     if (recording) centered(kMedium, 294, t, WHITE);
@@ -1332,43 +1349,57 @@ class Ui {
   }
 
   // Voice memo: hold the screen to record, let go to stop. state: 0 ready, 1 recording, 2 saved, 3 a problem (note says what).
-  // seconds: how long the recording is, level 0 to 1: how loud it is now, count and freeMinutes: what is on the card.
-  static constexpr int MEMO_RADIUS = 76, MEMO_CY = 168, MEMO_BANDS = 24;
+  // seconds: how long the recording is, needle: how loud it is now, count and freeMinutes: what is on the card.
+  static constexpr int MEMO_RADIUS = 76, MEMO_CY = 168;
   static bool memoFooterHit(int x, int y) { return y > 296; }  // the "12 memos" at the bottom: it opens the list
   static bool memoHit(int x, int y) { return hypotf(x - 180, y - MEMO_CY) < MEMO_RADIUS + 36; }
-  // The round button of the voice pages. state: 0 ready, 1 recording, 2 done, 3 a problem. While it records, a ring grows out of it with
-  // the voice, as far as the edge of the screen, over a scale in decibels under the loudest that the microphone takes.
-  static constexpr int MIC_RADIUS = 44, MIC_REACH = 134, MIC_FLOOR = -40;
-  static float micReach(float db) { return MIC_REACH * fmaxf(0.0f, fminf(1.0f, 1 - db / MIC_FLOOR)); }
-  void microphone(int state, float level, const float *) {
+  // The round button of the voice pages. state: 0 ready, 1 recording, 2 done, 3 a problem. While it records it is the pivot of a VU meter.
+  // needle: where that stands, 0 to 1 (+3 VU). As on a real one it follows the voltage, so the decibels are wider apart towards the loud end.
+  static constexpr int MIC_RADIUS = 44;
+  static constexpr float VU_ZERO = 0.708f, VU_SWEEP = 140;  // 0 VU is 3 dB under the end
+  static float vuDegrees(float at) { return (at - 0.5f) * VU_SWEEP; }  // from straight up
+  void microphone(int state, float needle) {
     const uint16_t red = rgb(255, 107, 107), color = state == 1 ? red : state == 2 ? MINT : state == 3 ? CARD : CORAL;
     if (state == 1) {
-      const float grown = micReach(20 * log10f(fmaxf(level, 0.0001f)));
-      if (grown > 0.5f) {
-        disc(180, 180, MIC_RADIUS + grown, mix(0, red, 70));
-        arc(180, 180, MIC_RADIUS + grown - 1, 2, 0, 360, mix(0, red, 200));  // its edge
-      }
-      for (int db = -30; db <= 0; db += 10) {
-        const float r = MIC_RADIUS + micReach(db), gap = db ? 13 / r * 57.3f : 0;
-        const bool reached = grown >= r - MIC_RADIUS;
-        const uint16_t line = reached ? mix(0, red, 150) : rgb(62, 63, 72);
-        arc(180, 180, r, 1, 90 + gap, 360 - 2 * gap, line);  // open at the right, for the label
-        if (!db) continue;  // the edge of the screen
+      constexpr int R = 148;
+      const uint16_t scale = rgb(190, 192, 200);
+      const float zero = vuDegrees(VU_ZERO), first = vuDegrees(0), last = vuDegrees(1);
+      arc(180, 180, R, 1.5f, first, zero - first, scale);
+      arc(180, 180, R + 2, 5, zero, last - zero, red);
+      static const int8_t marks[] = {-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3};
+      for (const int db : marks) {
+        const float a = vuDegrees(powf(10, (db - 3) / 20.0f)) * 0.0174533f, sn = sinf(a), cs = cosf(a);
+        const bool named = db < -2 || db == 0 || db == 3;
+        const uint16_t ink = db < 0 ? scale : red;
+        stroke(180 + R * sn, 180 - R * cs, 180 + (R + (named ? 8 : 5)) * sn, 180 - (R + (named ? 8 : 5)) * cs, named ? 0.9f : 0.6f, ink);
+        if (!named) continue;
         char t[8];
-        snprintf(t, sizeof t, "\u2212%d", -db);
-        text(kFine, lroundf(180 + r - width(kFine, t) / 2.0f), 184, t, reached ? rgb(255, 190, 190) : rgb(140, 142, 152));
+        snprintf(t, sizeof t, db > 0 ? "+%d" : "%d", db < 0 ? -db : db);
+        text(kFine, lroundf(180 + (R + 18) * sn - width(kFine, t) / 2.0f), lroundf(180 - (R + 18) * cs) + 4, t, ink);
       }
+      centered(kSmall, 112, "VU", rgb(110, 112, 122));
+      const float a = vuDegrees(needle) * 0.0174533f, sn = sinf(a), cs = cosf(a);
+constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot, fine at the tip, which reaches the scale
+      auto blade = [&](float dx, float dy, uint16_t ink) {
+        for (int k = 0; k < BLADE; k++) {
+          const float r0 = FROM + (TIP - FROM) * k / (float)BLADE, r1 = FROM + (TIP - FROM) * (k + 1) / (float)BLADE;
+          stroke(180 + dx + r0 * sn, 180 + dy - r0 * cs, 180 + dx + r1 * sn, 180 + dy - r1 * cs, 3.4f - 2.6f * (k + 0.5f) / BLADE, ink);
+        }
+      };
+      blade(3, 4, rgb(34, 24, 16));  // its shadow on the face
+      blade(0, 0, rgb(255, 138, 30));
     } else {
       arc(180, 180, MIC_RADIUS + 10, 1, 0, 360, rgb(62, 63, 72));
     }
     disc(180, 180, MIC_RADIUS, color);
     iconCentred(state == 2 ? 0xf00c : state == 3 ? 0xf071 : 0xf130, 180, 180, state == 3 ? red : INK, 1.05f);
   }
-  void memo(int state, int seconds, float level, int count, int freeMinutes, const char *note, int headphones = 0, const float *bands = nullptr) {
+  void memo(int state, int seconds, float needle, int count, int freeMinutes, const char *note, int headphones = 0) {
     clear();
     const uint16_t red = rgb(255, 107, 107);
-    microphone(state, level, bands);
-    centered(kSmall, 62, state == 1 ? "Recording" : state == 2 ? "Saved" : state == 3 ? "Can't record" : "Voice memo", state == 1 ? WHITE : state == 2 ? MINT : state == 3 ? red : GREY);
+    microphone(state, needle);
+    if (state == 1) centered(kTiny, 258, "Recording", red);
+    else centered(kSmall, 62, state == 2 ? "Saved" : state == 3 ? "Can't record" : "Voice memo", state == 2 ? MINT : state == 3 ? red : GREY);
     char t[16];
     if (state == 3) {
       centered(kTiny, 292, note, GREY);
@@ -1377,7 +1408,6 @@ class Ui {
       if (state == 1 || state == 2) centered(kMedium, 294, t, WHITE);
       else centered(kSmall, 292, "Hold to record", GREY);
     }
-    if (state == 1) return;  // the ring has the edge to itself
     snprintf(t, sizeof t, count == 1 ? "1 memo" : "%d memos", count);
     char foot[40];
     snprintf(foot, sizeof foot, "%s · %d min left", t, freeMinutes);

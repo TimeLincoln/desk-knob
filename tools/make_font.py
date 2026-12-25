@@ -9,7 +9,7 @@ FALLBACK = "/usr/share/fonts/TTF/DejaVuSans.ttf"  # for letters the font lacks
 # ASCII, Latin-1, Latin Extended-A, common punctuation
 TEXT = "".join(map(chr, [*range(32, 127), *range(160, 384), *range(0x2010, 0x2027)]))
 FONTS = {
-    "Fine": ("w300-wd110-op8", 12, "0123456789-\u2212 dB"),  # the scale round the microphone
+    "Fine": ("w300-wd110-op8", 12, "0123456789+"),  # the scale of the VU meter
     "Tiny": ("w550-wd110-op14", 17, TEXT),
     "Small": ("w500-wd110-op20", 21, TEXT),
     "Medium": ("w550-wd110-op24", 27, TEXT),

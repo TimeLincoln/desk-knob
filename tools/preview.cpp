@@ -76,8 +76,8 @@ int main(int argc, char **) {
       case 203: ui.settings(9, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, false, "Off", "Last seen 72%", 72, true); break;
       case 226: ui.settings(9.25f, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, false, "Off", "72%", 72, false); break;
       case 223: case 224: case 225: case 227: { MenuRow rows[3] = {{"Wi-Fi", "On", MI_WIFI, MK_SWITCH_ON}, {"Connected", "Home", MI_WIFI, MK_FORGET}, {"Join a network", "", MI_PLUS, MK_PLAIN}}; ui.menu(shots[n].kind == 223 ? -1 : shots[n].kind == 225 ? -1.25f : shots[n].kind == 227 ? 2.25f : -0.4f, "Wi-Fi", rows, 3); break; }
-      case 230: ui.claudeTalk(false, 0, 0, nullptr, ""); break;
-      case 231: { float b[Ui::MEMO_BANDS]; for (float &v : b) v = 0.5f; ui.claudeTalk(true, 4, 0.18f, b, ""); break; }
+      case 230: ui.claudeTalk(false, 0, 0, ""); break;
+      case 231: ui.claudeTalk(true, 4, 0.42f, ""); break;
       case 232: case 233: {
         static Claude k;
         char u[] = "KU What is the Street Fighter session doing?", t0[] = "KT 0\tIt is adding Akuma to the EX3 port and is busy right now. It rebuilt the model twice and is comparing the arms with the original.",
@@ -159,8 +159,8 @@ int main(int argc, char **) {
       case 95: { const char *ti[6] = {"Dec 22 \u00b7 6:46 PM", "Dec 22 \u00b7 9:02 AM", "Dec 21 \u00b7 11:15 PM", "Dec 20 \u00b7 3:30 PM", "Dec 19 \u00b7 8:05 AM", "Dec 18 \u00b7 7:41 PM"}; int se[6] = {12, 95, 7, 340, 23, 41}; ui.memoList(1.0f, ti, se, 6); break; }
       case 96: ui.memoPlayer("Dec 22 \u00b7 6:46 PM", 47, 95, true, 0); break;
       case 97: ui.memoPlayer("Dec 22 \u00b7 6:46 PM", 47, 95, false, 30); break;
-      case 98: { float b[24]; for (int i = 0; i < 24; i++) b[i] = fmaxf(0.05f, 0.9f * expf(-(i - 6) * (i - 6) / 30.0f) * (0.7f + 0.3f * sinf(i * 1.7f)) + 0.15f * expf(-(i - 17) * (i - 17) / 12.0f)); ui.memo(1, 7, 0.6f, 12, 52, "", 0, b); break; }
-      case 99: { float b[24]; for (int i = 0; i < 24; i++) b[i] = fmaxf(0.05f, 0.9f * expf(-(i - 6) * (i - 6) / 30.0f) * (0.7f + 0.3f * sinf(i * 1.7f)) + 0.15f * expf(-(i - 17) * (i - 17) / 12.0f)); ui.memo(1, 7, 0.6f, 12, 52, "", 0, b); break; }
+      case 98: ui.memo(1, 7, 0.08f, 12, 52, ""); break;
+      case 99: ui.memo(1, 7, 0.86f, 12, 52, ""); break;
       case 100: ui.volume(45, false, "", ""); break;
       case 101: ui.volume(30, false, "", "", true); break;
       case 102: ui.volume(45, false, "Deja Vu (Extended Club Mix)", "Some Artist"); break;
@@ -182,7 +182,7 @@ int main(int argc, char **) {
       case 6: ui.adjust("Brightness", 80, true, CREAM); break;
       case 7: ui.forecast(c, d, h, 1766600640, false, 0); break;
       case 243: ui.settings(7, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, false, "Off", "72%", 72, false, "desktop"); break;
-      case 248: ui.claudeTalk(false, 0, 0, nullptr, "One moment", true, 300); break;
+      case 248: ui.claudeTalk(false, 0, 0, "One moment", true, 300); break;
       case 247: {
         const int order[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
         Ui::RadialDrag d;
