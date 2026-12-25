@@ -30,7 +30,7 @@ class Speaker {
     volume = constrain(p.getInt("spkVol", 40), 0, 100);
     strlcpy(address, p.getString("spkAddr", "").c_str(), sizeof address);
     strlcpy(label, p.getString("spkName", "").c_str(), sizeof label);
-    lock = xSemaphoreCreateMutex();
+    lock = xSemaphoreCreateMutex(), hearing = xSemaphoreCreateMutex();
     Serial1.setRxBufferSize(1024);
     Serial1.begin(BAUD, SERIAL_8N1, PIN_RX, PIN_TX);
   }
@@ -96,6 +96,7 @@ class Speaker {
       const uint32_t since = millis();
       while (sent + n - taken > window) {
         if (stop || link != CONNECTED || millis() - since > 4000) return false;
+        listen();
         delay(2);
       }
       packet(data, n);
@@ -118,7 +119,15 @@ class Speaker {
 
   // Often, from the loop. True when what the page shows has changed.
   bool tick() {
-    changed = false;
+    listen();
+    changed = news.exchange(false);
+    return work();
+  }
+
+ private:
+  // What the second chip says: read by the loop, and by a task that waits for room, as the loop is sometimes busy with the screen.
+  void listen() {
+    if (xSemaphoreTake(hearing, 0) != pdTRUE) return;
     while (Serial1.available()) {
       const char c = Serial1.read();
       if (c == '\n' || c == '\r') {
@@ -129,6 +138,9 @@ class Speaker {
         if (lineLength < (int)sizeof line - 1) line[lineLength++] = c;
       }
     }
+    xSemaphoreGive(hearing);
+  }
+  bool work() {
     if (updating) return changed;
     const uint32_t now = millis();
     if (volumeAt && ago(now, volumeAt) > 2000 && !volumeKept) prefs->putInt("spkVol", volume), volumeKept = true;
@@ -163,6 +175,8 @@ class Speaker {
     return changed;
   }
 
+
+ public:
   void sleep() {  // the knob goes to sleep: so may the other
     forgetWishes();
     if (awake && link >= CONNECTING) say("disconnect"), Serial1.flush();
@@ -201,7 +215,8 @@ class Speaker {
  private:
   static uint32_t ago(uint32_t now, uint32_t then) { return max((int32_t)(now - then), (int32_t)0); }  // "then" may be a moment after "now": it is set by other tasks, and never 0
   Preferences *prefs = nullptr;
-  SemaphoreHandle_t lock = nullptr;
+  SemaphoreHandle_t lock = nullptr, hearing = nullptr;
+  std::atomic<bool> news{false};  // something heard changed what is shown
   bool on = true, awake = false, changed = false, remoteUp = false, alarmSent = false, volumeKept = true, updating = false;
   std::atomic<bool> soundOpen{false};
   bool scanWanted = false, dropWanted = false, alarmWanted = false, chimeWanted = false;
@@ -242,7 +257,7 @@ class Speaker {
   }
   void lost() {
     if (link == CONNECTING) failedAt = millis() | 1;
-    link = IDLE, remoteUp = alarmSent = false, volumeSent = -1, finished = true, changed = true;
+    link = IDLE, remoteUp = alarmSent = false, volumeSent = -1, finished = true, news = true;
   }
   void heardLine(char *s) {
     if (echo && strncmp(s, "TAKEN", 5)) Serial.printf("SPK> %s\n", s);
@@ -251,18 +266,18 @@ class Speaker {
     else if (starts("HELLO ")) {
       version = atoi(s + 6), awake = true, helloFrom = 0, missing = false;
       if (link == ASLEEP) link = IDLE;
-      changed = true;
+      news = true;
     } else if (starts("READY")) {  // it (re)started
       if (link >= CONNECTING) lost();
       awake = true, missing = false, link = IDLE;
-    } else if (starts("SLEEP")) awake = false, link = ASLEEP, scanning = false, changed = true;
-    else if (starts("STATE connected")) link = CONNECTED, failedAt = 0, changed = true;
-    else if (starts("STATE connecting")) link = CONNECTING, changed = true;
+    } else if (starts("SLEEP")) awake = false, link = ASLEEP, scanning = false, news = true;
+    else if (starts("STATE connected")) link = CONNECTED, failedAt = 0, news = true;
+    else if (starts("STATE connecting")) link = CONNECTING, news = true;
     else if (starts("STATE")) lost();
     else if (starts("ERROR busy")) dropWanted = true, droppedAt = 0, link = CONNECTED, tryAt = 0;  // it has another one: that goes first
     else if (starts("REMOTE ")) remoteUp = s[8] == 'n';
     else if (starts("PLAY done")) finished = true;
-    else if (starts("SCAN done")) scanning = false, changed = true;
+    else if (starts("SCAN done")) scanning = false, news = true;
     else if (starts("UPDATE")) updateAnswer = starts("UPDATE start") ? 1 : starts("UPDATE ok") ? 2 : -1;
     else if (starts("SPEAKER ") && strlen(s) > 27) {
       char at[18];
@@ -276,7 +291,7 @@ class Speaker {
       strlcpy(found[i].address, at, sizeof at);
       strlcpy(found[i].name, n + 1, sizeof found[i].name);
       if (found[i].name[0] == '(') strlcpy(found[i].name, "Unnamed speaker", sizeof found[i].name);
-      changed = true;
+      news = true;
     }
   }
 };

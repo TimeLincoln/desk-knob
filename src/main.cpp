@@ -1065,7 +1065,8 @@ extern volatile bool playBusy;  // a memo is being played
 void readTask(void *) {
   static uint8_t *block = (uint8_t *)malloc(1024);
   bool good = block;
-  for (const uint32_t since = millis(); good && !readRate && !readStop;) {
+  auto enough = [] { return readEnded || (readRate && readIn >= (uint32_t)readRate * 2); };  // a second in hand before it starts
+  for (const uint32_t since = millis(); good && !enough() && !readStop;) {
     delay(10);
     if (millis() - since > 10000) good = false;
   }
@@ -2269,8 +2270,10 @@ void readSerial() {
   constexpr size_t ROOM = 1500;
   static char *line = (char *)ps_malloc(ROOM);
   static size_t len = 0;
-  while (Serial.available()) {
-    if (putLeft) {  // a file: bytes, not lines
+  static uint8_t some[512];
+  static size_t at = 0, have = 0;
+  for (const uint32_t since = millis(); (at < have || Serial.available()) && millis() - since < 8;) {  // not longer: sound for the speaker comes without a pause
+    if (putLeft && at == have) {  // a file: bytes, not lines
       uint8_t chunk[512];
       const size_t want = min(min((size_t)putLeft, sizeof chunk), (size_t)Serial.available());
       const size_t got = Serial.readBytes(chunk, want);
@@ -2286,7 +2289,18 @@ void readSerial() {
       }
       continue;
     }
-    char c = Serial.read();
+    if (at == have) {
+      at = 0, have = Serial.read(some, min((size_t)Serial.available(), sizeof some));
+      if (!have) break;
+    }
+    if (putLeft) {  // the first bytes of a file, that came with its line
+      const size_t got = min((size_t)putLeft, have - at);
+      if (putFile) putFile.write(some + at, got);
+      at += got, putLeft -= got, putSinceAck += got;
+      if (!putLeft) putFile.close(), Serial.println("PUT: ok");
+      continue;
+    }
+    char c = some[at++];
     if (c == '\n') {
       line[len] = 0;
       if (!strncmp(line, "KK ", 3)) remote.learn(line);  // the keys: over the cable only
