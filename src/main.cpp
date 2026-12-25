@@ -126,6 +126,10 @@ int alarmField = 0;  // what the ring turns: 0 the hour, 1 the minutes
 int alarmSelected = 0;  // the row in the middle; the last one adds an alarm
 float alarmScroll = 0;
 enum AwayTo { AWAY_CLOCK, AWAY_TAB, AWAY_LIST } awayTo = AWAY_CLOCK;  // what is under the screen that is swiped off
+uint16_t *tabFrame = nullptr;  // the other of the two, drawn ahead of time while one is shown
+uint16_t *tabStrip = nullptr;  // the rows with their names, while they slide
+bool tabReady = false;
+uint32_t tabAt = 0;
 int awaySign = 0;  // the only way it may go: -1 left, 1 right, 0 either
 bool forecastView = false;  // so is the forecast
 int settingsSelected = 0;  // the setting the knob has chosen
@@ -273,7 +277,7 @@ volatile uint32_t touchSignalUs = 0, touchSignals = 0;  // when the touch chip l
 Recorder recorder;
 struct DrawState {  // in the big memory: the fast one is needed for Wi-Fi and Bluetooth
   Tiles onScreen;  // what the display shows
-  struct { uint16_t *pixels; Tiles tiles; } holding[4];  // what each buffer holds
+  struct { uint16_t *pixels; Tiles tiles; } holding[5];  // what each buffer holds
   Area areas[AREAS_MAX];
   std::atomic<bool> drawn[AREAS_MAX];
 } *state = nullptr;
@@ -625,7 +629,7 @@ void alarmsChanged(int row = -1) {  // saved, and the list stands on that one
   settings.putBytes("alarms", &alarms.at, sizeof(Alarm) * alarms.count);
   if (row >= 0) alarmSelected = row, alarmScroll = row, alarmGlide = Glide();
   alarmSelected = constrain(alarmSelected, 0, alarms.count);
-  clockUnderReady = false;
+  clockUnderReady = tabReady = false;
   dirty = true;
 }
 void alarmsLoad() {
@@ -2433,18 +2437,29 @@ void drawClockUnder(uint16_t *into) {
     cameraReview = review;
     return;
   }
-  if (awayTo != AWAY_CLOCK && timerView) {  // under one of the timer's screens: another of them
-    const bool tab = alarmTab, editing = alarmEditing;
-    if (awayTo == AWAY_TAB) alarmTab = !alarmTab;
+  if (alarmEditing) {  // under an alarm that is being set: the list
     alarmEditing = false;
     drawPage(into, PAGE_HOME);
-    alarmTab = tab, alarmEditing = editing;
+    alarmEditing = true;
     return;
   }
   const bool forecast = forecastView, timer = timerView;
   forecastView = timerView = false;
   drawPage(into, PAGE_HOME);
   forecastView = forecast, timerView = timer;
+}
+
+void drawTab() {  // the alarms while the timer is shown, or the timer
+  const uint32_t tick = Ui::tickMs;
+  const bool ticking = Ui::ticking;
+  Ui::tickMs = 0, alarmTab = !alarmTab;
+  drawPage(tabFrame, PAGE_HOME);
+  Ui::tickMs = tick, Ui::ticking = ticking, alarmTab = !alarmTab;
+  tabReady = true, tabAt = millis();
+}
+void setAway(AwayTo to) {
+  if ((to == AWAY_LIST) != (awayTo == AWAY_LIST)) clockUnderReady = false;
+  awayTo = to;
 }
 
 // Let go: settle on what is right or below (1), left or above (-1), or back (0).
@@ -2464,7 +2479,7 @@ void slideTo(int step) {
 void slideFinish() {
   if (slideSideways) {
     if (slideTarget != 0 && panel) noteOpen = false;  // a notification: the others are left
-    else if (slideTarget != 0 && timerView && awayTo == AWAY_TAB) alarmTab = !alarmTab, clockUnderReady = false;
+    else if (slideTarget != 0 && timerView && awayTo == AWAY_TAB) alarmTab = !alarmTab, std::swap(frame, tabFrame);  // that one now holds what was left
     else if (slideTarget != 0 && timerView && awayTo == AWAY_LIST) alarmEditing = false, clockUnderReady = false;
     else if (slideTarget != 0) forecastView = timerView = cameraReview = false;  // away: the clock (or the camera) is what is left
     if (slideToPage) page = slidePage, slideToPage = false, clockUnderReady = false;
@@ -2487,9 +2502,50 @@ void slideFinish() {
   dirty = true;  // with what changed meanwhile
 }
 
+// Between the timer and the alarms: the two move side by side, under their names, which stay where they are.
+void tabsDraw() {
+  if (!tabFrame || !tabStrip) return;
+  const uint32_t t0 = micros();
+  if (!tabReady) drawTab();
+  const int shift = constrain((int)lroundf(slideX), -SCREEN, SCREEN), n = abs(shift);
+  const uint16_t *a = shift < 0 ? frame : tabFrame, *b = shift < 0 ? tabFrame : frame;  // the left one and the right one
+  const int cut = shift < 0 ? n : SCREEN - n;  // how much of the left one is past the edge
+  constexpr int TOP = Ui::TABS_TOP, ROWS = Ui::TABS_ROWS;
+  const int from = Ui::tabsLeft() - 1, to = SCREEN - from;  // where the pages have the names
+  for (int y = 0; y < ROWS; y++) {
+    uint16_t *out = tabStrip + y * SCREEN;
+    memcpy(out, a + (TOP + y) * SCREEN + cut, (SCREEN - cut) * 2);
+    memcpy(out + SCREEN - cut, b + (TOP + y) * SCREEN, cut * 2);
+    for (const int at : {from - cut, from - cut + SCREEN}) {
+      const int x0 = max(at, 0), x1 = min(at + to - from, SCREEN);
+      if (x1 > x0) memset(out + x0, 0, (x1 - x0) * 2);
+    }
+  }
+  Ui names(tabStrip - TOP * SCREEN);
+  names.onlyRows(TOP, TOP + ROWS);
+  names.timerTabs(alarmTab ? 1 - shift / (float)SCREEN : -shift / (float)SCREEN);
+  state->onScreen.forget();
+  screen.area(0, 0, SCREEN, SCREEN);
+  for (int y = 0; y < SCREEN; y += Display::ROWS) {
+    uint16_t *out = screen.buffer();
+    for (int k = y; k < y + Display::ROWS; k++, out += SCREEN) {
+      if (k >= TOP && k < TOP + ROWS) {
+        Display::put(out, tabStrip + (k - TOP) * SCREEN, SCREEN);
+        continue;
+      }
+      Display::put(out, a + k * SCREEN + cut, SCREEN - cut);
+      Display::put(out + SCREEN - cut, b + k * SCREEN, cut);
+    }
+    screen.send(Display::ROWS * SCREEN);
+  }
+  screen.wait();
+  slideUs = micros() - t0;
+}
+
 void slideDraw() {
   if (!frame || !sideFrame[0] || !sideFrame[1] || !clockFrame) return;
   const uint32_t t0 = micros();
+  if (slideSideways && timerView && !panel && awayTo == AWAY_TAB) return tabsDraw();
   if (slideSideways) {  // the page slides off to one side, the clock stays put and shows where it left
     const int shift = constrain((int)lroundf(slideX), -SCREEN, SCREEN);
     if (!clockUnderReady) {  // it is normally drawn ahead of time, while idle; this is only if it was not
@@ -2773,7 +2829,7 @@ bool alarmTap(int x, int y) {
     }
   } else if (const int tab = Ui::timerTabHit(x, y); tab >= 0) {
     if (tab != alarmTab) {  // the same slide as a swipe
-      awayTo = AWAY_TAB, clockUnderReady = false;
+      setAway(AWAY_TAB);
       slideBeginSideways();
       slideHeld = false, slideTarget = tab ? -SCREEN : SCREEN;
     }
@@ -3053,7 +3109,7 @@ void pollTouch() {
           dragX = x;
           const bool right = x > startX;
           const AwayTo to = panel || !timerView ? AWAY_CLOCK : alarmEditing ? AWAY_LIST : right == alarmTab ? AWAY_TAB : AWAY_CLOCK;  // the alarms are to the right of the timer
-          if (to != awayTo) awayTo = to, clockUnderReady = false;
+          setAway(to);
           awaySign = panel || !timerView || alarmEditing ? 0 : right ? 1 : -1;
           slideBeginSideways();
         } else {
@@ -3653,10 +3709,11 @@ void setup() {
   if (!screen.begin(SPI2_HOST, PIN_LCD_CS, 80000000)) Serial.println("DRAW: no memory for the screen");
   screen.turn(usbOnTop);
   ledcAttach(PIN_BACKLIGHT, 20000, 8);
-  for (uint16_t **f : {&frame, &sideFrame[0], &sideFrame[1], &clockFrame}) *f = (uint16_t *)ps_malloc(SCREEN * SCREEN * sizeof(uint16_t));
+  for (uint16_t **f : {&frame, &sideFrame[0], &sideFrame[1], &clockFrame, &tabFrame}) *f = (uint16_t *)ps_malloc(SCREEN * SCREEN * sizeof(uint16_t));
+  tabStrip = (uint16_t *)ps_malloc(SCREEN * Ui::TABS_ROWS * sizeof(uint16_t));
   state = new (ps_malloc(sizeof(DrawState))) DrawState;
   int listed = 0;
-  for (uint16_t *f : {frame, sideFrame[0], sideFrame[1], clockFrame}) state->holding[listed++].pixels = f;
+  for (uint16_t *f : {frame, sideFrame[0], sideFrame[1], clockFrame, tabFrame}) state->holding[listed++].pixels = f;
   recorder.begin(ps_malloc(Recorder::size()));
   work.done = xSemaphoreCreateBinary();
   xTaskCreatePinnedToCore(drawHelper, "draw", 4096, nullptr, 2, &work.helper, 0);
@@ -3886,10 +3943,9 @@ void loop() {
   }
   if (panel != PANEL_QUICK) adjusting = false;
   if (page != PAGE_HOME) timerView = forecastView = false;
-  if (!timerView) alarmTab = alarmEditing = false;
+  if (!timerView) alarmTab = alarmEditing = tabReady = false;
   if (!sliding) {  // what the next swipe most likely shows
-    const AwayTo to = timerView && alarmEditing ? AWAY_LIST : AWAY_CLOCK;
-    if (to != awayTo) awayTo = to, clockUnderReady = false;
+    setAway(timerView && alarmEditing ? AWAY_LIST : AWAY_CLOCK);
   }
   if (alarmGlide.step(alarmScroll, alarmSelected, 24, millis()) && alarmListShown() && !panel) dirty = true;
   {
@@ -4179,6 +4235,8 @@ void loop() {
     clockUnderMs = millis();
     strlcpy(clockUnderTime, wall.time, sizeof clockUnderTime);
   }
+  else if (!sliding && !dirty && !fingerDown && !edgeTouch && !panel && page == PAGE_HOME && timerView && !alarmEditing && !showNote && !covered() && (!tabReady || millis() - tabAt > 1000))
+    drawTab();
   else if (!sliding && !dirty && !fingerDown && !edgeTouch && !showVolume && !showNote && !covered()) {
     // Idle: keep the notification panel and the app menu drawn, so a swipe can follow the finger straight away.
     for (int side = 0; side < 2; side++) {

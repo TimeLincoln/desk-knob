@@ -625,14 +625,21 @@ class Ui {
     }
   }
 
-  // The timer has the alarms beside it: both names at the top, the one that is shown lit.
-  void timerTabs(bool alarms) {
-    constexpr int GAP = 18, Y = 44;
-    const int w = width(kTiny, "Timer"), x = 180 - (w + GAP + width(kTiny, "Alarms")) / 2;
-    text(kTiny, x, Y, "Timer", alarms ? rgb(110, 106, 118) : CREAM);
-    text(kTiny, x + w + GAP, Y, "Alarms", alarms ? CREAM : rgb(110, 106, 118));
+  // The timer has the alarms beside it: both names at the top, with a highlight on the one that is shown. at: 0 the timer, 1 the alarms, and
+  // between them while a finger moves the pages, which pass under it (the names stay where they are).
+  static constexpr int TABS_TOP = 40, TABS_ROWS = 30, TABS_PAD = 12;
+  static int tabsLeft() { return 180 - (width(kTiny, "Timer") + width(kTiny, "Alarms") + 4 * TABS_PAD) / 2; }
+  void timerTabs(float at) {
+    const int first = width(kTiny, "Timer"), second = width(kTiny, "Alarms"), x = tabsLeft(), y = TABS_TOP + 1, h = TABS_ROWS - 2;
+    const float on = fmaxf(0, fminf(1, at));
+    const int split = first + 2 * TABS_PAD;
+    box(x, y, 360 - 2 * x, h, h / 2, CARD);
+    box(x + 2 + lroundf(on * (split - 2)), y + 2, lroundf(split + on * (second - first)) - 2, h - 4, h / 2 - 2, CREAM);
+    text(kTiny, x + TABS_PAD, y + 20, "Timer", mix(INK, GREY, (int)(255 * on)));
+    text(kTiny, x + split + TABS_PAD, y + 20, "Alarms", mix(GREY, INK, (int)(255 * on)));
   }
-  static int timerTabHit(int x, int y) { return y > 62 || abs(x - 180) > 90 ? -1 : x > 176; }
+  static int timerTabHit(int x, int y) { return y > 78 || abs(x - 180) > 92 ? -1 : x > tabsLeft() + width(kTiny, "Timer") + 2 * TABS_PAD; }
+  void onlyRows(int from, int to) { top = from, bottom = to; }
 
   // Setting an alarm. field: what the ring turns, 0 the hour, 1 the minutes.
   static constexpr int DAY_Y = 212, DAY_STEP = 40, ALARM_SAVE_Y = 292;
@@ -677,7 +684,7 @@ class Ui {
     if (total > 0) arc(180, 180, 171, 5, 0, 360.0f * seconds / total, CREAM);
     char t[12];
     snprintf(t, sizeof t, "%d:%02d", seconds / 60, seconds % 60);
-    timerTabs(false);
+    timerTabs(0);
     if (started && !running) centered(kSmall, 92, "Paused", GREY);
     centered(kNumber, 180, t, started && !running ? GREY : WHITE);
     int cx = 180;
@@ -1218,7 +1225,7 @@ class Ui {
 
   void menu(float selected, const char *title, const MenuRow *rows, int count, float reveal = 0, bool tabs = false) {  // tabs: at the top are the names of the timer's pages, and there is no Back
     clear();
-    if (tabs) timerTabs(true);
+    if (tabs) timerTabs(1);
     else centered(kTiny, 30, title, GREY), backRow(selected, count);
     int held = count;  // drawn last, over the others
     for (int i = 0; i < count; i++)
