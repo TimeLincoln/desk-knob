@@ -1,12 +1,20 @@
-// The board's second chip (ESP32-U4WDH): connects to a Bluetooth speaker and plays to it. It only does what it is told, one line per
-// command, and answers in lines; Bluetooth is off until it is needed.
+// The board's second chip (ESP32-U4WDH): connects to a Bluetooth speaker and plays the knob's sound on it. It only does what it is told,
+// one line per command, by the main chip (serial link) or a computer (USB, plug turned over), and answers both. Bluetooth is off until
+// it is needed.
+//   hello           answers HELLO <version>; the first line after its sleep is lost, so this is sent until it answers
 //   scan            look for speakers for 10 s        -> SPEAKER <address> <signal dBm> <name>, then SCAN done <count>
-//   connect <addr>  pair if needed, and connect       -> STATE connecting | connected | off
+//   connect <addr>  pair if needed, and connect       -> STATE connecting | connected <addr> | idle | off
 //   chime           three soft notes                  -> PLAY start, PLAY done
+//   alarm           the same, again and again, until stop
 //   tone <seconds>  a steady note, to listen for gaps
+//   sound <rate> <channels>  16-bit sound follows in packets; end closes it -> TAKEN <bytes>, as it is played; PLAY done
 //   volume <0-100>  the speaker's own volume          -> VOLUME <0-100> when it confirms
-//   stop, disconnect, forget, off, status
+//   update <bytes>  new firmware follows in packets   -> TAKEN <bytes>; UPDATE ok, and it restarts, or UPDATE failed
+//   stop, disconnect, forget [addr], off, status, baud <rate> (USB only)
+// A packet: 0x01, length (2 bytes, low first, at most 1024), sum of the bytes (1), the bytes. For a sound, at most ROOM bytes may be on
+// the way; for an update one packet, as the chip is deaf while it writes its flash.
 #include <Arduino.h>
+#include <Update.h>
 #include <driver/gpio.h>
 #include <esp_a2dp_api.h>
 #include <esp_a2dp_legacy_api.h>
@@ -22,7 +30,10 @@ extern "C" bool btClassicInUse(void) { return true; }
 
 constexpr int DAC_MUTE = 32;                    // low keeps the headphone output silent; this chip doesn't use it
 constexpr int RATE = 44100;
-constexpr uint32_t IDLE_MS = 120000;            // with nothing connected and no command for this long, Bluetooth goes off and the chip sleeps
+constexpr int LINK_RX = 18, LINK_TX = 23, LINK_BAUD = 2000000;  // to the main chip
+constexpr int VERSION = 2;
+constexpr size_t ROOM = 48 * 1024;              // sound waiting to be played
+constexpr uint32_t IDLE_MS = 60000;             // with nothing connected and no command for this long, Bluetooth goes off and the chip sleeps
 
 enum State { OFF, IDLE, CONNECTING, CONNECTED };
 volatile State state = OFF;
@@ -41,6 +52,7 @@ void say(const char *format, ...) {
   va_end(args);
   xSemaphoreTake(outLock, portMAX_DELAY);
   Serial.println(text);
+  Serial1.println(text);
   xSemaphoreGive(outLock);
 }
 const char *addressText(const uint8_t *a) {
@@ -59,6 +71,49 @@ int noteNow = 0;
 uint32_t noteAt = 0;
 float phase = 0;
 
+// Sound from the main chip: a ring of bytes, written by the loop and read by the speaker's stream.
+uint8_t *ring = nullptr;
+volatile uint32_t ringIn = 0, ringOut = 0;      // bytes ever written and read
+volatile bool soundOpen = false, soundEnding = false, soundRuns = false;
+volatile int soundRate = 16000, soundChannels = 1;
+volatile uint32_t shortages = 0;
+volatile bool alarmOn = false;
+float soundAt = 1;                              // between the last two samples taken
+int16_t before[2] = {}, after[2] = {};
+bool ringTake() {
+  const uint32_t size = 2 * soundChannels;
+  if (ringIn - ringOut < size) return false;
+  for (int c = 0; c < 2; c++) before[c] = after[c];
+  for (int c = 0; c < soundChannels; c++) {
+    const uint32_t at = (ringOut + 2 * c) % ROOM;
+    after[c] = (int16_t)(ring[at] | ring[(at + 1) % ROOM] << 8);
+  }
+  if (soundChannels == 1) after[1] = after[0];
+  ringOut = ringOut + size;
+  return true;
+}
+void fillSound(int16_t *out, int frames) {
+  const uint32_t second = soundRate * soundChannels * 2, waiting = ringIn - ringOut;
+  if (!soundRuns && (soundEnding || waiting >= min<uint32_t>(second / 5, ROOM / 2))) soundRuns = true;  // some in hand first
+  const float step = (float)soundRate / RATE;
+  for (int i = 0; i < frames; i++) {
+    if (soundRuns) {
+      soundAt += step;
+      while (soundAt >= 1) {
+        if (!ringTake()) {
+          soundRuns = false, soundAt = 1;
+          for (int c = 0; c < 2; c++) before[c] = after[c] = 0;
+          if (soundEnding) soundOpen = soundEnding = false, playDone = true;
+          else shortages = shortages + 1;
+          break;
+        }
+        soundAt -= 1;
+      }
+    }
+    for (int c = 0; c < 2; c++) out[2 * i + c] = soundRuns ? before[c] + (after[c] - before[c]) * soundAt : 0;
+  }
+}
+
 int32_t fill(uint8_t *data, int32_t length) {
   if (!data || length <= 0) return 0;           // the stream is being emptied
   const uint32_t now = millis();
@@ -66,6 +121,11 @@ int32_t fill(uint8_t *data, int32_t length) {
   lastAsk = now;
   int16_t *out = (int16_t *)data;
   const int frames = length / 4;
+  if (soundOpen) {
+    fillSound(out, frames);
+    asked = asked + frames;
+    return length;
+  }
   for (int i = 0; i < frames; i++) {
     int16_t value = 0;
     if (noteNow < noteCount) {
@@ -79,7 +139,7 @@ int32_t fill(uint8_t *data, int32_t length) {
       if (phase > 2 * PI) phase -= 2 * PI;
       if (++noteAt >= total) {
         noteAt = 0, phase = 0;
-        if (++noteNow >= noteCount) playDone = true;
+        if (++noteNow >= noteCount) alarmOn ? (void)(noteNow = 0) : (void)(playDone = true);
       }
     }
     out[2 * i] = out[2 * i + 1] = value;
@@ -87,15 +147,32 @@ int32_t fill(uint8_t *data, int32_t length) {
   asked = asked + frames;
   return length;
 }
+void streamOn() {
+  if (!streaming) esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY);  // its answer starts the stream
+}
 void play(std::initializer_list<Note> list) {
   if (state != CONNECTED) return say("ERROR not connected");
-  noteCount = 0;
+  noteCount = 0, alarmOn = false, soundOpen = soundEnding = false;
   int n = 0;
   for (const Note &note : list) notes[n++] = note;
   noteNow = 0, noteAt = 0, phase = 0, playDone = false, asked = 0, gaps = 0, lastAsk = 0;
   noteCount = n;
   say("PLAY start");
-  if (!streaming) esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY);  // its answer starts the stream
+  streamOn();
+}
+bool soundBegin(int rate, int channels) {
+  if (state != CONNECTED) { say("ERROR not connected"); return false; }
+  if (rate < 8000 || rate > 48000 || channels < 1 || channels > 2) { say("ERROR sound"); return false; }
+  soundOpen = false, noteCount = 0, alarmOn = false, playDone = false;
+  delay(5);                                     // the stream is done with the last one
+  if (!ring) ring = (uint8_t *)malloc(ROOM);
+  if (!ring) { say("ERROR no memory for sound"); return false; }
+  ringIn = ringOut = 0, soundRate = rate, soundChannels = channels, soundEnding = soundRuns = false, soundAt = 1, shortages = 0, asked = 0, gaps = 0, lastAsk = 0;
+  for (int c = 0; c < 2; c++) before[c] = after[c] = 0;
+  soundOpen = true;
+  say("PLAY start");
+  streamOn();
+  return true;
 }
 
 // ---- what Bluetooth reports
@@ -153,7 +230,7 @@ void onAudio(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *p) {
       state = CONNECTED;
       say("STATE connected %s", addressText(p->conn_stat.remote_bda));
     } else if (p->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
-      state = IDLE, streaming = false, noteCount = 0;
+      state = IDLE, streaming = false, noteCount = 0, alarmOn = false, soundOpen = soundEnding = false;
       say("STATE idle (%s)", p->conn_stat.disc_rsn == ESP_A2D_DISC_RSN_NORMAL ? "closed" : "lost or refused");
     }
   } else if (event == ESP_A2D_AUDIO_STATE_EVT) {
@@ -212,16 +289,65 @@ void bluetoothOff() {
   esp_bluedroid_deinit();
   btStop();
   state = OFF, streaming = false;
+  free(ring), ring = nullptr;
   say("STATE off");
 }
 
 // ---- commands
-void command(char *line) {
+unsigned damaged = 0;
+size_t updateSize = 0, updateDone = 0;
+bool bulk(const uint8_t *data, size_t length, bool good) {  // a packet arrived
+  if (updateSize) {
+    if (!good || Update.write((uint8_t *)data, length) != length) {
+      say("UPDATE failed: %s", good ? Update.errorString() : "damaged on the way");
+      Update.abort(), updateSize = 0;
+      return false;
+    }
+    updateDone += length;
+    say("TAKEN %u", (unsigned)updateDone);
+    if (updateDone >= updateSize) {
+      const bool ok = Update.end(true);
+      updateSize = 0;
+      say(ok ? "UPDATE ok" : "UPDATE failed: %s", Update.errorString());
+      if (ok) delay(200), ESP.restart();
+    }
+  } else if (soundOpen && ring) {
+    if (!good) damaged++, memset((uint8_t *)data, 0, length);  // a moment of silence, and the count stays right
+    if (ringIn - ringOut + length > ROOM) return false;
+    const size_t at = ringIn % ROOM, first = min(length, ROOM - at);
+    memcpy(ring + at, data, first);
+    memcpy(ring, data + first, length - first);
+    ringIn = ringIn + length;
+  }
+  return true;
+}
+void command(char *line, bool usb) {
   lastCommand = millis();
   char *rest = strchr(line, ' ');
   if (rest) *rest++ = 0;
   const auto is = [&](const char *word) { return !strcmp(line, word); };
-  if (is("scan")) {
+  if (is("hello")) {
+    say("HELLO %d", VERSION);
+  } else if (is("sound") && rest) {
+    int rate = 0, channels = 1;
+    sscanf(rest, "%d %d", &rate, &channels);
+    damaged = 0;
+    soundBegin(rate, channels);
+  } else if (is("end")) {
+    if (soundOpen) soundEnding = true;
+  } else if (is("alarm")) {
+    play({{659.3f, 0.2f}, {784.0f, 0.2f}, {1046.5f, 0.5f}, {0, 0.9f}});
+    if (state == CONNECTED) alarmOn = true;
+  } else if (is("update") && rest) {
+    bluetoothOff();
+    updateDone = 0, updateSize = atoi(rest);
+    if (!Update.begin(updateSize)) say("UPDATE failed: %s", Update.errorString()), updateSize = 0;
+    else say("UPDATE start");
+  } else if (is("baud") && rest && usb) {
+    say("BAUD");
+    Serial.flush();
+    Serial.updateBaudRate(atoi(rest));
+  } else if (is("scan")) {
     if (!bluetoothOn()) return;
     if (scanning) return say("ERROR already looking");
     foundCount = 0;
@@ -249,7 +375,7 @@ void command(char *line) {
     if (state != CONNECTED) return say("ERROR not connected");
     esp_avrc_ct_send_set_absolute_volume_cmd(1, constrain(atoi(rest), 0, 100) * 127 / 100);
   } else if (is("stop")) {
-    noteCount = 0;
+    noteCount = 0, alarmOn = false, soundOpen = soundEnding = false;
     if (streaming) esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_SUSPEND);
   } else if (is("disconnect")) {
     if (state == CONNECTED || state == CONNECTING) esp_a2d_source_disconnect(peer);
@@ -258,14 +384,16 @@ void command(char *line) {
     esp_bd_addr_t list[10];
     int n = 10;
     if (esp_bt_gap_get_bond_device_list(&n, list) != ESP_OK) n = 0;
-    for (int i = 0; i < n; i++) esp_bt_gap_remove_bond_device(list[i]);
-    say("FORGOT %d", n);
+    int gone = 0;
+    for (int i = 0; i < n; i++)
+      if (!rest || !strcasecmp(rest, addressText(list[i]))) esp_bt_gap_remove_bond_device(list[i]), gone++;
+    say("FORGOT %d", gone);
   } else if (is("off")) {
     bluetoothOff();
   } else if (is("status")) {
     const char *names[] = {"off", "idle", "connecting", "connected"};
-    say("STATUS %s%s, %u samples, %u gaps, volume control %s, free memory %u (least %u)", names[state], streaming ? " playing" : "", (unsigned)asked,
-        (unsigned)gaps, volumeWorks ? "yes" : "not seen", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap());
+    say("STATUS %s%s, %u samples, %u gaps, %u shortages, %u damaged, volume control %s, free memory %u (least %u)", names[state], streaming ? " playing" : "", (unsigned)asked,
+        (unsigned)gaps, (unsigned)shortages, damaged, volumeWorks ? "yes" : "not seen", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap());
   } else if (line[0]) {
     say("ERROR unknown: %s", line);
   }
@@ -275,23 +403,69 @@ void setup() {
   pinMode(DAC_MUTE, OUTPUT);
   digitalWrite(DAC_MUTE, LOW);
   outLock = xSemaphoreCreateMutex();
+  Serial.setRxBufferSize(8192);
   Serial.begin(115200);
-  say("READY desk-knob speaker 1");
+  Serial1.setRxBufferSize(8192);
+  Serial1.begin(LINK_BAUD, SERIAL_8N1, LINK_RX, LINK_TX);
+  gpio_pullup_en((gpio_num_t)LINK_RX);          // quiet while the main chip sleeps or restarts
+  say("READY desk-knob speaker %d", VERSION);
   lastCommand = millis();
 }
 
-void loop() {
-  static char line[80];
-  static int length = 0;
-  while (Serial.available()) {
-    const char c = Serial.read();
-    if (c == '\n' || c == '\r') {
-      line[length] = 0;
-      if (length) command(line);
-      length = 0;
-    } else if (length < (int)sizeof line - 1) {
-      line[length++] = c;
+struct Port {                                   // what has arrived on one of the two lines
+  HardwareSerial &serial;
+  bool usb;
+  char line[80];
+  int length = 0;
+  uint8_t packet[1024];
+  int packetAt = -1;                            // -1: not in a packet; 0 to 2: its head
+  int packetLength = 0;
+  uint8_t sum = 0, sumSaid = 0;
+  uint32_t lastMs = 0;
+  void read() {
+    if (packetAt >= 0 && millis() - lastMs > 200) packetAt = -1, length = 0;  // the rest never came
+    int most = 4096;
+    while (serial.available() && most > 0) {
+      lastMs = millis();
+      if (packetAt >= 3) {
+        const int got = serial.read(packet + packetAt - 3, min(serial.available(), packetLength - (packetAt - 3)));
+        for (int i = 0; i < got; i++) sum += packet[packetAt - 3 + i];
+        packetAt += got, most -= got;
+        if (packetAt - 3 == packetLength) {
+          lastCommand = millis();
+          bulk(packet, packetLength, sum == sumSaid);
+          packetAt = -1;
+        }
+        continue;
+      }
+      const uint8_t c = serial.read();
+      most--;
+      if (packetAt == 0) packetLength = c, packetAt = 1;
+      else if (packetAt == 1) packetLength |= c << 8, packetAt = packetLength > 0 && packetLength <= (int)sizeof packet ? 2 : -1;
+      else if (packetAt == 2) sumSaid = c, sum = 0, packetAt = 3;
+      else if (c == 1 && !length) packetAt = 0;
+      else if (c == '\n' || c == '\r') {
+        line[length] = 0;
+        if (length) command(line, usb);
+        length = 0;
+      } else if (c >= ' ' && length < (int)sizeof line - 1) line[length++] = c;
     }
+  }
+};
+Port usbPort{Serial, true}, linkPort{Serial1, false};
+
+void wakeOn(gpio_num_t pin, bool on) {          // low is the start of a character
+  if (on) gpio_wakeup_enable(pin, GPIO_INTR_LOW_LEVEL);
+  else gpio_wakeup_disable(pin), gpio_set_intr_type(pin, GPIO_INTR_DISABLE);
+}
+
+void loop() {
+  usbPort.read();
+  linkPort.read();
+  static uint32_t takenSaid = 0, takenMs = 0;
+  if (soundOpen && ringOut != takenSaid && millis() - takenMs > 30) {
+    takenSaid = ringOut, takenMs = millis();
+    say("TAKEN %u", (unsigned)takenSaid);
   }
   if (startWanted) {
     startWanted = false;
@@ -305,20 +479,21 @@ void loop() {
   if (doneAt && millis() - doneAt > 700) {      // the speaker still has some of the sound to play
     doneAt = 0;
     say("PLAY done, %u samples, %u gaps", (unsigned)asked, (unsigned)gaps);
-    if (noteNow >= noteCount && streaming) esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_SUSPEND);
+    if (!soundOpen && !alarmOn && noteNow >= noteCount && streaming) esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_SUSPEND);
   }
   if ((state == OFF || state == IDLE) && !scanning && millis() - lastCommand > IDLE_MS) {
     bluetoothOff();
     say("SLEEP");
     Serial.flush();
-    // Any character on the serial line wakes it; that first line is lost.
-    gpio_wakeup_enable(GPIO_NUM_3, GPIO_INTR_LOW_LEVEL);
+    Serial1.flush();
+    // Any character on either line wakes it; that first line is lost.
+    wakeOn(GPIO_NUM_3, true), wakeOn((gpio_num_t)LINK_RX, true);
     esp_sleep_enable_gpio_wakeup();
     esp_light_sleep_start();
-    gpio_wakeup_disable(GPIO_NUM_3);
+    wakeOn(GPIO_NUM_3, false), wakeOn((gpio_num_t)LINK_RX, false);
     lastCommand = millis();
-    length = 0;
+    usbPort.length = linkPort.length = 0;
     say("AWAKE");
   }
-  delay(5);
+  if (!Serial1.available()) delay(2);
 }

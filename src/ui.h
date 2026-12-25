@@ -38,7 +38,7 @@ constexpr int TIMER_CANCEL_MAX_X = 164, TIMER_BUTTONS_Y = 212;  // where a tap c
 constexpr int SWIPE_BACK_MOVE = 48;  // pixels sideways, on the forecast, to go back to the clock
 
 // One row of a settings submenu (Wi-Fi, Bluetooth). kind: a plain row, a switch (off, on), a remembered thing that a swipe can forget, or a row that does nothing now.
-enum MenuIcon { MI_NONE, MI_WIFI, MI_BLUETOOTH, MI_PLUS, MI_PC, MI_PHONE, MI_USB };
+enum MenuIcon { MI_NONE, MI_WIFI, MI_BLUETOOTH, MI_PLUS, MI_PC, MI_PHONE, MI_USB, MI_MUSIC };
 enum LinkKind { LINK_NONE, LINK_USB, LINK_WIFI, LINK_BLUETOOTH };
 enum MenuKind { MK_PLAIN, MK_SWITCH_OFF, MK_SWITCH_ON, MK_FORGET, MK_DIM };
 struct MenuRow {
@@ -203,6 +203,7 @@ class Ui {
     text(kSmall, x + vw + 8, cy + 17, unit, GREY);
   }
 
+  bool onSpeaker = false;  // what is called headphones below is a Bluetooth speaker now
   // The volume, of the PC or (headphones) of the knob's own headphone output; an icon says which.
   void volume(int percent, bool muted, const char *title, const char *artist, bool headphones = false, float ring = -1) {  // ring: where the ring is while it glides to percent
     clear();
@@ -216,8 +217,8 @@ class Ui {
       fitted(kSmall, 202, title, 262, WHITE);
       fitted(kTiny, 228, artist, 240, GREY);
     }
-    iconCentred(headphones ? 0xf025 : 0xf108, 180, media ? 64 : 96, muted ? GREY : LAVENDER, media ? 0.8f : 0.95f);
-    pill(media ? 272 : 256, muted ? "Muted" : headphones ? "Headphones" : "PC volume", muted ? RED : CARD, muted ? INK : WHITE);
+    iconCentred(headphones ? onSpeaker ? 0xf001 : 0xf025 : 0xf108, 180, media ? 64 : 96, muted ? GREY : LAVENDER, media ? 0.8f : 0.95f);
+    pill(media ? 272 : 256, muted ? "Muted" : headphones ? onSpeaker ? "Speaker" : "Headphones" : "PC volume", muted ? RED : CARD, muted ? INK : WHITE);
   }
 
   // The clock. timerLeft: seconds on a started timer, or -1 for none; the button beside the weather opens the timer.
@@ -851,7 +852,7 @@ class Ui {
 
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
   // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
-  static constexpr int SETTING_COUNT = 12, SETTING_STEP = 62;
+  static constexpr int SETTING_COUNT = 13, SETTING_STEP = 62;
   // A list that opens rises into its place (lift from 1 to 0), and one that is gone back to comes down (from -1); the outer rows from further.
   float lift = 0;
   int rowMiddle(float i, float selected) const { return 180 + lroundf((i - selected) * SETTING_STEP + lift * 44 * (1 + 0.3f * fabsf(i - selected))); }
@@ -873,11 +874,11 @@ class Ui {
   }
 
   void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, LinkKind linkKind = LINK_NONE, LinkKind linkFirst = LINK_USB, const char *bluetooth = "Not paired",
-                const char *battery = "", int percent = -1, bool external = false, const char *computer = "Automatic", bool volume = true, const char *sleep = "5 minutes") {
+                const char *battery = "", int percent = -1, bool external = false, const char *computer = "Automatic", bool volume = true, const char *sleep = "5 minutes", const char *speaker = "Not set up") {
     clear();
     if (link) linkLine(link, linkKind);
-    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Volume control", "Preferred link", "Computer", "Bluetooth", "Battery", "Screen timeout"};
-    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", volume ? "On" : "Off", linkFirst == LINK_USB ? "USB first" : linkFirst == LINK_WIFI ? "Wi-Fi first" : "Bluetooth first", computer, bluetooth, battery, sleep};
+    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Volume control", "Preferred link", "Computer", "Bluetooth", "Speaker", "Battery", "Screen timeout"};
+    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", volume ? "On" : "Off", linkFirst == LINK_USB ? "USB first" : linkFirst == LINK_WIFI ? "Wi-Fi first" : "Bluetooth first", computer, bluetooth, speaker, battery, sleep};
     for (int i = 0; i < SETTING_COUNT; i++) {
       const float away = rowAway(i, selected, SETTING_COUNT);
       if (away > 2.4f) continue;
@@ -1199,6 +1200,7 @@ class Ui {
     else if (icon == MI_BLUETOOTH) bluetoothRune(x, y, k, color);
     else if (icon == MI_USB) usbTrident(x, y, 1.3f * k, color);
     else if (icon == MI_PC) iconCentred(0xf108, x, y, color, k);
+    else if (icon == MI_MUSIC) iconCentred(0xf001, x, y, color, 0.66f * s);
     else if (icon == MI_PLUS) {
       stroke(x - 10 * k, y, x + 10 * k, y, 1.9f * k, color);
       stroke(x, y - 10 * k, x, y + 10 * k, 1.9f * k, color);
@@ -1300,7 +1302,7 @@ class Ui {
     }
   }
 
-  static constexpr int SETTING_VOLUME = 6, SETTING_LINKS = 7, SETTING_COMPUTER = 8, SETTING_BLUETOOTH = 9, SETTING_BATTERY = 10, SETTING_SLEEP = 11;
+  static constexpr int SETTING_VOLUME = 6, SETTING_LINKS = 7, SETTING_COMPUTER = 8, SETTING_BLUETOOTH = 9, SETTING_SPEAKER = 10, SETTING_BATTERY = 11, SETTING_SLEEP = 12;
   // The battery as a ring round the edge: green, then yellow, orange and red as it empties; its percentage stands at the bottom, over
   // the gap. On a cable the level cannot be measured: the ring stays empty.
   void batteryRing(int percent, bool external) {
@@ -1378,12 +1380,12 @@ class Ui {
   }
 
   void settingIcon(int which, int x, int y, float s, uint16_t color) {
-    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf028, 0xf0c1, 0xf108, 0, 0, 0xf186};
+    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf028, 0xf0c1, 0xf108, 0, 0xf001, 0, 0xf186};
     if (!codes[which]) {  // the Bluetooth rune: a spine with two arrowheads on the right
       bluetoothRune(x, y, 0.8f * s, color);
       return;
     }
-    iconCentred(codes[which], x, y, color, 0.8f * s);
+    iconCentred(codes[which], x, y, color, (which == SETTING_SPEAKER ? 0.66f : 0.8f) * s);
   }
 
   // Text to read, longer than the screen: wrapped once into lines, then scrolled by lines (scroll: the line at the top).
@@ -1649,7 +1651,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     char foot[40];
     snprintf(foot, sizeof foot, "%s · %d min left", t, freeMinutes);
     if (headphones > 0) {  // for a moment after the ring is turned
-      snprintf(foot, sizeof foot, "Headphones %d%%", headphones);
+      snprintf(foot, sizeof foot, "%s %d%%", onSpeaker ? "Speaker" : "Headphones", headphones);
       arcText(kTiny, 172, 0, foot, MINT);
     } else {
       arcText(kTiny, 172, 0, foot, rgb(110, 110, 120));  // along the bottom edge

@@ -39,6 +39,7 @@
 #include "remote.h"
 #include "lan.h"
 #include "usage.h"
+#include "speaker.h"
 #include <JPEGDEC.h>
 
 // Pins from the board schematic.
@@ -140,8 +141,9 @@ int awaySign = 0;  // the only way it may go: -1 left, 1 right, 0 either
 bool forecastView = false;  // so is the forecast
 int settingsSelected = 0;  // the setting the knob has chosen
 enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD, FLOW_WIFI, FLOW_SECURITY, FLOW_NAME, FLOW_BT, FLOW_PAIRCODE, FLOW_BATTERY,
-            FLOW_PLACE, FLOW_PLACEFIND, FLOW_PLACEWAIT, FLOW_PLACES, FLOW_COMPUTER, FLOW_LINKS };  // the menus opened from the settings page. PLACE: where the weather is for; typing a city or ZIP code, the search, what it found
+            FLOW_PLACE, FLOW_PLACEFIND, FLOW_PLACEWAIT, FLOW_PLACES, FLOW_COMPUTER, FLOW_LINKS, FLOW_SPEAKER, FLOW_SPEAKERVOL };  // the menus opened from the settings page. PLACE: where the weather is for; typing a city or ZIP code, the search, what it found
 Flow flow = FLOW_NONE;
+Speaker speaker;
 int listSelected = 0, chosen = 0;  // listSelected: Ui::LIST_BACK (-1) is the entry that goes back, before the first;  chosen: the network picked from the list, -1 for one typed in (hidden)
 char hiddenName[33] = "";  // the name typed for a hidden network
 float listScroll = 0;
@@ -679,11 +681,13 @@ void startRinging(const char *label) {
   ringing = dirty = true;
   ringStart = lastActivity = millis();
   ringBuzz = 0;
+  speaker.alarm(true);
   if (haveData) hostf("ALARM %s", label), hostf("RING");
 }
 
 void stopRinging() {
   ringing = false;
+  speaker.alarm(false);
   dirty = true;
   lastActivity = millis();
   if (haveData) hostf("STOP");
@@ -1276,7 +1280,7 @@ bool memoArrivalDone = false;  // the card was looked at when the page was chose
 bool revealDragging = false;  // a finger is sliding the memo
 bool memoRevealed = false;  // the middle memo has been swiped to show its delete button
 float memoRevealNow = 0;    // 0 to 1, glides towards that
-bool listFlow() { return flow == FLOW_LIST || flow == FLOW_WIFI || flow == FLOW_SECURITY || flow == FLOW_BT || flow == FLOW_BATTERY || flow == FLOW_PLACE || flow == FLOW_PLACES || flow == FLOW_COMPUTER || flow == FLOW_LINKS; }  // flows that are a scrolling list (listSelected)
+bool listFlow() { return flow == FLOW_LIST || flow == FLOW_WIFI || flow == FLOW_SECURITY || flow == FLOW_BT || flow == FLOW_BATTERY || flow == FLOW_PLACE || flow == FLOW_PLACES || flow == FLOW_COMPUTER || flow == FLOW_LINKS || flow == FLOW_SPEAKER; }  // flows that are a scrolling list (listSelected)
 bool typingFlow() { return flow == FLOW_PASSWORD || flow == FLOW_NAME || flow == FLOW_PLACEFIND; }
 int wifiRowIds[3];  // the Wi-Fi menu's rows: 0 the switch, 1 the saved network, 2 join a network
 int wifiRowCount() {
@@ -1299,6 +1303,18 @@ int btRowCount() {
   }
   return n;
 }
+int spRowIds[5 + Speaker::FOUND];  // the Speaker menu's rows: 0 the switch, 1 the speaker, 2 its volume, 3 look for one, 10 and up those found
+int spRowCount() {
+  int n = 0;
+  spRowIds[n++] = 0;
+  if (!speaker.enabled()) return n;
+  if (speaker.known()) spRowIds[n++] = 1, spRowIds[n++] = 2;
+  spRowIds[n++] = 3;
+  for (int i = 0; i < speaker.foundCount; i++)
+    if (strcmp(speaker.found[i].address, speaker.addressNow())) spRowIds[n++] = 10 + i;
+  return n;
+}
+bool spOnKnown() { return flow == FLOW_SPEAKER && listSelected >= 0 && listSelected < spRowCount() && spRowIds[listSelected] == 1; }  // the row that a swipe forgets
 Lan::Pc pcs[Lan::ROWS];  // the Computer menu: "Automatic", then these
 int pcCount = 0;
 char rowMoving[17] = "";  // the one that a finger holds and moves in the list
@@ -1395,12 +1411,14 @@ void rowDrop() {
   listSelected = max(rowOf(rowMoving), 0);
   haptic(EFFECT_TICK);
 }
-int flowCount() { return flow == FLOW_LINKS ? 3 : flow == FLOW_COMPUTER ? pcCount + 1 : flow == FLOW_LIST ? net.foundCount() + 1 : flow == FLOW_WIFI ? wifiRowCount() : flow == FLOW_BT ? btRowCount() : flow == FLOW_BATTERY ? (int)Power::ROWS : flow == FLOW_PLACES ? net.placeCount() : 2; }  // the last network row is "Hidden network"
+int flowCount() { return flow == FLOW_LINKS ? 3 : flow == FLOW_COMPUTER ? pcCount + 1 : flow == FLOW_LIST ? net.foundCount() + 1 : flow == FLOW_WIFI ? wifiRowCount() : flow == FLOW_BT ? btRowCount() : flow == FLOW_SPEAKER ? spRowCount() : flow == FLOW_BATTERY ? (int)Power::ROWS : flow == FLOW_PLACES ? net.placeCount() : 2; }  // the last network row is "Hidden network"
 uint32_t hpShownAt = 0, hpSaveAt = 0;  // the volume is kept two seconds after the last change
 int headphoneVolume = 30;  // 0 to 100, kept
 volatile bool playStop = false, playPaused = false, playBusy = false, playFinished = false;
 volatile uint32_t playSamples = 0;
 volatile uint32_t playTotal = 0;
+volatile bool playOnSpeaker = false, playWaits = false;  // a memo goes to the Bluetooth speaker; it is being connected
+int soundVolume() { return playOnSpeaker || (!playBusy && speaker.ready()) ? speaker.volume : headphoneVolume; }  // the one the ring turns on the memo pages
 
 // "Dec 22 · 6:46 PM" from a name like 2026-12-22_18-46-05.wav; any other name as it is.
 void memoTitle(const char *name, char *out, size_t size, bool hours24) {
@@ -1442,6 +1460,28 @@ void playTask(void *arg) {
   if (f && f.read(head, sizeof head) == sizeof head && !memcmp(head, "RIFF", 4) && !memcmp(head + 8, "WAVE", 4)) {
     const uint32_t rate = head[24] | head[25] << 8 | head[26] << 16 | head[27] << 24;
     playTotal = (f.size() - 44) / 2;
+    static int16_t in[512], stereo[1024];
+    size_t got;
+    playOnSpeaker = playWaits = speaker.ready();
+    if (playOnSpeaker && !speaker.open(rate, 1, playStop)) playOnSpeaker = false;  // not there: the headphone output
+    playWaits = false;
+    if (playOnSpeaker) {
+      bool whole = true;
+      while (!playStop && whole) {
+        if (playPaused) {
+          delay(20);
+          continue;
+        }
+        got = f.read((uint8_t *)in, sizeof in);
+        if (!got) break;
+        whole = speaker.write((uint8_t *)in, got, playStop);
+        playSamples = speaker.heard() / 2;
+      }
+      speaker.close(playStop || !whole);
+      f.close();
+      playFinished = true, playBusy = playOnSpeaker = false;
+      return vTaskDelete(nullptr);
+    }
     pinMode(0, OUTPUT);
     digitalWrite(0, HIGH);
     I2SClass out;
@@ -1449,8 +1489,6 @@ void playTask(void *arg) {
     const bool begun = out.begin(I2S_MODE_STD, rate, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
     Serial.printf("PLAY: %u Hz, output %s, volume %d\n", (unsigned)rate, begun ? "started" : "FAILED", headphoneVolume);
     if (begun) {
-      static int16_t in[512], stereo[1024];
-      size_t got;
       while (!playStop) {
         if (playPaused) {
           delay(20);
@@ -1844,6 +1882,23 @@ void parseLine(char *line) {
     Asking *a = claude->first();
     Serial.printf("CLAUDE %s, state %d, heard '%s', answer %d bytes in %d lines, asked: %s, over the page: %d, read to the end: %d, note '%s'\n", claude->online ? "there" : "not there", claude->state, claude->heard, (int)strlen(claude->answer), claude->lineCount, a ? a->text : "nothing", askShown, askEnd, claude->note);
     Serial.printf("REMOTE via %d, state %d, key %s, refused %lu\n", claudeVia, remote.state, remote.known() ? "known" : "none", (unsigned long)remote.refused);
+  } else if (!strncmp(line, "LAN S", 5)) {  // for testing the speaker: "LAN S" opens its page; "LAN S!" tests; "LAN S=30" its volume; "LAN S/file" updates the second chip from the card; "LAN S text" says that to it
+    speaker.echo = true;
+    if (!line[5]) page = PAGE_SETTINGS, flow = FLOW_SPEAKER, listSelected = 0, dirty = true;
+    if (line[5] == '!') speaker.chime();
+    if (line[5] == '=') speaker.setVolume(atoi(line + 6));
+    if (line[5] == '+' && speaker.foundCount) speaker.choose(speaker.found[0]);
+    if (line[5] == '-') speaker.forget();
+    if (line[5] == '?') speaker.scan();
+    if (line[5] == 'm') loadMemoList(), page = PAGE_MEMO, playMemo(0);
+    if (line[5] == 'r') ringing ? stopRinging() : startRinging("Test");
+    if (line[5] == ' ') speaker.command(line + 6);
+    if (line[5] == '/') {
+      File f = SD_MMC.open(line + 5);
+      const char *problem = speaker.update(f, [](int percent) { Serial.printf("SPEAKER update %d%%\n", percent); });
+      Serial.printf("SPEAKER update %s\n", problem ? problem : "ok");
+    }
+    Serial.printf("SPEAKER link %d, on %d, known %d, missing %d, version %d, found %d, playing %d, free %u\n", speaker.link, speaker.enabled(), speaker.known(), speaker.missing, speaker.version, speaker.foundCount, speaker.playing(), (unsigned)ESP.getFreeHeap());
   } else if (!strncmp(line, "LAN Z", 5)) {  // for testing: sleeps for that many seconds, cable or not
     const char *every = strchr(line, ' ') ? strchr(strchr(line, ' ') + 1, ' ') : nullptr;  // and a second number: checks for news that often
     napTestEnd = (millis() + atoi(line + 5) * 1000) | 1;
@@ -2216,6 +2271,7 @@ void drawPage(uint16_t *into, int p) {
   Drawing drawing(into);
   Ui &ui = drawing.ui;
   ui.lift = p == PAGE_SETTINGS ? listLift : 0;
+  ui.onSpeaker = playOnSpeaker || (!playBusy && speaker.ready());
   if (rollAt) ui.rollFrom = rollFrom, ui.rollMs = millis() - rollAt;
   if (p == PAGE_HOME && timerView && alarmEditing) ui.alarmEdit(alarmDraft, alarmField, net.is24Hour());
   else if (p == PAGE_HOME && timerView && alarmTab) {
@@ -2293,14 +2349,14 @@ void drawPage(uint16_t *into, int p) {
     ui.noEye = true;
     ui.keyboard("Typing on the PC", typed, false, keyGroup, keyMode, keyHot, "Enter");
   } else if (p == PAGE_SCROLL) ui.scroll(padKeyPressed);
-  else if (p == PAGE_MEMO && memoView != MV_RECORD && millis() - hpShownAt < 1500) ui.volume(headphoneVolume, false, "", "", true);
+  else if (p == PAGE_MEMO && memoView != MV_RECORD && millis() - hpShownAt < 1500) ui.volume(soundVolume(), false, "", "", true);
   else if (p == PAGE_MEMO && memoView == MV_LIST) {
     const char *titles[MEMO_LIST_MAX];
     for (int i = 0; i < memoListCount; i++) memoTitle(memoNames[i], memoTitles[i], sizeof memoTitles[i], net.is24Hour()), titles[i] = memoTitles[i];
-    ui.memoList(memoScroll, titles, memoLengths, memoListCount, millis() - hpShownAt < 1500 ? headphoneVolume : 0, memoRevealNow);
+    ui.memoList(memoScroll, titles, memoLengths, memoListCount, millis() - hpShownAt < 1500 ? soundVolume() : 0, memoRevealNow);
   } else if (p == PAGE_MEMO && memoView == MV_PLAY) {
-    ui.memoPlayer(memoTitles[playingIndex], playSamples / MEMO_RATE, playTotal / MEMO_RATE, !playPaused, millis() - hpShownAt < 1500 ? headphoneVolume : 0);
-  } else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, vuNeedle(memoState == MEMO_RECORDING), memoCount, memoFreeMinutes, memoNote, millis() - hpShownAt < 1500 ? headphoneVolume : 0);
+    ui.memoPlayer(playWaits ? "Connecting to speaker" : memoTitles[playingIndex], playSamples / MEMO_RATE, playTotal / MEMO_RATE, !playPaused, millis() - hpShownAt < 1500 ? soundVolume() : 0);
+  } else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, vuNeedle(memoState == MEMO_RECORDING), memoCount, memoFreeMinutes, memoNote, millis() - hpShownAt < 1500 ? soundVolume() : 0);
   else if (p == PAGE_SETTINGS && flow == FLOW_SCAN) ui.message("Looking for networks"), ui.backButton("Join");
   else if (p == PAGE_SETTINGS && flow == FLOW_WIFI) {
     const bool on = net.isEnabled();
@@ -2330,6 +2386,24 @@ void drawPage(uint16_t *into, int p) {
       }
     }
     ui.menu(listScroll, "Bluetooth", rows, n, memoRevealNow);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_SPEAKER) {
+    MenuRow rows[5 + Speaker::FOUND];
+    static char level[8];
+    snprintf(level, sizeof level, "%d%%", speaker.volume);
+    const int n = spRowCount();
+    for (int i = 0; i < n; i++) {
+      const int id = spRowIds[i];
+      if (id == 0) rows[i] = {"Speaker", speaker.enabled() ? "On" : "Off", MI_MUSIC, speaker.enabled() ? MK_SWITCH_ON : MK_SWITCH_OFF};
+      else if (id == 1) rows[i] = {speaker.name(), speaker.link == Speaker::CONNECTED ? "Connected" : speaker.link == Speaker::CONNECTING ? "Connecting" : speaker.missing ? "No answer" : speaker.failed() ? "Can't connect" : "Tap to test", MI_MUSIC, MK_FORGET}, rows[i].nameFirst = true;
+      else if (id == 2) rows[i] = {"Volume", level, MI_NONE, MK_PLAIN};
+      else if (id == 3) rows[i] = {speaker.scanning ? "Searching" : speaker.missing ? "No answer" : speaker.known() ? "Find another" : "Find a speaker", "", MI_PLUS, speaker.scanning ? MK_DIM : MK_PLAIN};
+      else rows[i] = {speaker.found[id - 10].name, "Tap to connect", MI_MUSIC, MK_PLAIN}, rows[i].nameFirst = true;
+    }
+    ui.menu(listScroll, "Speaker", rows, n, memoRevealNow);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_SPEAKERVOL) {
+    ui.onSpeaker = true;
+    ui.volume(speaker.volume, false, "", "", true);
+    ui.backButton("Speaker");
   } else if (p == PAGE_SETTINGS && flow == FLOW_COMPUTER) {
     MenuRow rows[1 + Lan::ROWS];
     const bool ranked = !lan.chosen()[0] && pcPaired() > 1;
@@ -2412,7 +2486,7 @@ void drawPage(uint16_t *into, int p) {
     if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
-    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), linkOrder[0], !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText(), volumeControl, sleepText());
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), linkOrder[0], !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText(), volumeControl, sleepText(), !speaker.enabled() ? "Off" : speaker.known() ? speaker.name() : "Not set up");
   } else if (!haveData && p != PAGE_HOME) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
@@ -2851,6 +2925,7 @@ void turnPage(int direction) {
 void settingsBack() {
   memoRevealed = false;
   switch (flow) {
+    case FLOW_SPEAKERVOL: flow = FLOW_SPEAKER, listSelected = 2; break;
     case FLOW_PAIRCODE: ble.confirm(false), flow = FLOW_BT; break;  // refused: back to the list
     case FLOW_PLACES:
     case FLOW_PLACEWAIT: flow = FLOW_PLACEFIND; break;  // what was typed is still there
@@ -3212,6 +3287,7 @@ void pollTouch() {
              (page == PAGE_MEMO && memoView == MV_LIST && memoListCount && Ui::listHit(startY, memoSelected, memoListCount) == memoSelected) ||
              (page == PAGE_SETTINGS && flow == FLOW_WIFI && listSelected >= 0 && wifiRowIds[listSelected] == 1 && Ui::listHit(startY, listSelected, wifiRowCount()) == listSelected) ||
              (page == PAGE_SETTINGS && flow == FLOW_COMPUTER && listSelected >= 1 && listSelected <= pcCount && pcs[listSelected - 1].paired && Ui::listHit(startY, listSelected, flowCount()) == listSelected) ||
+             (page == PAGE_SETTINGS && spOnKnown() && Ui::listHit(startY, listSelected, spRowCount()) == listSelected) ||
              (page == PAGE_SETTINGS && flow == FLOW_BT && listSelected >= 0 && btRowIds[listSelected] >= 10 && Ui::listHit(startY, listSelected, btRowCount()) == listSelected))) {
           drag = DRAG_REVEAL;  // the memo slides with the finger, off the red delete layer under it
           revealDragging = true;
@@ -3425,6 +3501,30 @@ void pollTouch() {
         }
         lastActivity = millis();
         dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_SPEAKER) {
+        if (memoRevealed) {
+          if (Ui::memoDeleteHit(startX, startY) && spOnKnown()) speaker.forget();
+          memoRevealed = false;
+        } else {
+          const int hit = Ui::listHit(startY, listSelected, spRowCount());
+          if (hit >= 0 && hit != listSelected) listSelected = hit;
+          else if (hit >= 0) {
+            const int id = spRowIds[hit];
+            if (id == 0) speaker.setEnabled(!speaker.enabled());
+            else if (id == 1) speaker.chime();
+            else if (id == 2) flow = FLOW_SPEAKERVOL, speaker.prepare();
+            else if (id == 3 && !speaker.scanning) speaker.scan();
+            else if (id >= 10) speaker.choose(speaker.found[id - 10]), listSelected = 1;
+          }
+        }
+        listSelected = constrain(listSelected, Ui::LIST_BACK, spRowCount() - 1);
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_SPEAKERVOL) {
+        settingsBack();  // a tap: done
+        speaker.chime();
+        lastActivity = millis();
+        dirty = true;
       } else if (page == PAGE_SETTINGS && flow == FLOW_COMPUTER) {
         if (memoRevealed) {
           if (Ui::memoDeleteHit(startX, startY) && listSelected >= 1 && listSelected <= pcCount) lan.forget(pcs[listSelected - 1].id), pcCount = lan.list(pcs);
@@ -3635,6 +3735,11 @@ void pollTouch() {
               for (int i = 0; i < pcCount; i++)
                 if (pcs[i].chosen) listSelected = i + 1;
               listScroll = listSelected;
+              memoRevealed = false, memoRevealNow = 0;
+              break;
+            case Ui::SETTING_SPEAKER:
+              flow = FLOW_SPEAKER;
+              listSelected = speaker.enabled() && speaker.known() ? 1 : 0, listScroll = listSelected;
               memoRevealed = false, memoRevealNow = 0;
               break;
             case Ui::SETTING_BLUETOOTH:
@@ -3882,6 +3987,7 @@ void setup() {
   photoPixels = (uint16_t *)ps_malloc(SCREEN * SCREEN * 2);
   cam.timer = settings.getInt("camTimer", 0);
   ble.begin(settings);
+  speaker.begin(settings);
   mountSd();
   loadWeather();  // the pictures on the SD card
 
@@ -3899,7 +4005,7 @@ char timeWas[8] = "";  // the time the clock showed last
 
 // The sleep: the screen and the radios go off and the processor stops, its memory kept. Not while it does something, nor with a cable.
 bool sleepDue() {
-  return sleepAfterS && millis() - lastActivity > sleepAfterS * 1000u && !power.external && power.percent >= 0 && !usbUp && !ringing && !askShown && !talking && !memoBusy && !playBusy && !putFile &&
+  return sleepAfterS && millis() - lastActivity > sleepAfterS * 1000u && !power.external && power.percent >= 0 && !usbUp && !ringing && !askShown && !talking && !memoBusy && !playBusy && !putFile && !speaker.playing() && !speaker.scanning &&
          claude->state != Claude::THINKING && claude->state != Claude::WORKING && !ble.pairing() && !net.scanBusy() && !net.easyCode()[0] && !cameraCountEnd && !cameraAsking && !sliding && !fingerDown && flow != FLOW_PAIRCODE;
 }
 
@@ -3940,6 +4046,7 @@ void sleepNow() {
   const bool dark = checking;
   ledcWrite(PIN_BACKLIGHT, 0);
   backlight = -1;
+  speaker.sleep();
   if (lan.linked()) lan.send("SLEEP"), delay(150);  // the computer keeps the notifications from here on
   net.sleep(true);
   while (!net.asleep() && !usedNow() && millis() - began < 15000) delay(10);  // a page being fetched is let finish
@@ -3954,7 +4061,7 @@ void sleepNow() {
     hapticWrite(0x01, 0x40);
     tud_disconnect();
     xSemaphoreTake(i2cLock, portMAX_DELAY);  // the touch task waits
-    for (const int pin : {PIN_TOUCH_INT, PIN_TOUCH_RST, PIN_KNOB_CW, PIN_KNOB_CCW, PIN_SDA, PIN_SCL, PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_RST, PIN_BACKLIGHT}) gpio_sleep_sel_dis((gpio_num_t)pin);  // they stay as they are
+    for (const int pin : {PIN_TOUCH_INT, PIN_TOUCH_RST, PIN_KNOB_CW, PIN_KNOB_CCW, PIN_SDA, PIN_SCL, PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_RST, PIN_BACKLIGHT, Speaker::PIN_TX}) gpio_sleep_sel_dis((gpio_num_t)pin);  // they stay as they are
     gpio_intr_disable((gpio_num_t)PIN_TOUCH_INT);
     for (const uint8_t pin : WAKERS) gpio_wakeup_enable((gpio_num_t)pin, GPIO_INTR_LOW_LEVEL);
     esp_sleep_enable_gpio_wakeup();
@@ -4059,6 +4166,16 @@ void loop() {
     if (cameraTakenUntil && millis() > cameraTakenUntil) cameraTakenUntil = 0, dirty = true;
     if (cameraNoteUntil && millis() > cameraNoteUntil) cameraNoteUntil = 0, dirty = true;
   }
+  if (speaker.tick() && page == PAGE_SETTINGS && (flow == FLOW_SPEAKER || flow == FLOW_NONE)) {
+    if (flow == FLOW_SPEAKER) listSelected = constrain(listSelected, Ui::LIST_BACK, spRowCount() - 1);
+    dirty = true;
+  }
+  static uint32_t soonAt = 0;
+  if (millis() - soonAt > 1000 && !checking) {  // connected a little ahead of a timer or an alarm
+    soonAt = millis();
+    const uint32_t next = alarms.next(epochNow(), net.zoneSeconds());
+    if ((timerRunning && timerSeconds() <= 12) || (next && next - epochNow() <= 12)) speaker.prepare();
+  }
   dialTick();
   statsGlide();
   lanTick();
@@ -4162,6 +4279,12 @@ void loop() {
       showVolume = showNote = false;
       lastActivity = millis();
       dirty = true;
+    } else if (page == PAGE_SETTINGS && flow == FLOW_SPEAKERVOL) {
+      speaker.setVolume(speaker.volume + steps * 2);
+      steps = 0;
+      showVolume = showNote = false;
+      lastActivity = millis();
+      dirty = true;
     } else if (page == PAGE_SETTINGS && (flow == FLOW_SCAN || flow == FLOW_PLACEWAIT)) {
       steps = 0;
     } else if (page == PAGE_SETTINGS) {
@@ -4184,7 +4307,8 @@ void loop() {
       lastActivity = millis();
       dirty = true;
     } else if (page == PAGE_MEMO && memoView != MV_RECORD) {  // the list and the player: the ring is the headphone volume
-      headphoneVolume = constrain(headphoneVolume + steps * 2, 0, 100);  // the ring is the headphone volume while one plays
+      if (soundVolume() == speaker.volume && speaker.ready() && (playOnSpeaker || !playBusy)) speaker.setVolume(speaker.volume + steps * 2);
+      else headphoneVolume = constrain(headphoneVolume + steps * 2, 0, 100);  // the ring is the headphone volume while one plays
       hpShownAt = millis();
       steps = 0;
       showVolume = showNote = false;
@@ -4244,7 +4368,7 @@ void loop() {
     if (!memoBusy && memoState != MEMO_READY) memoState = MEMO_READY;
     if (playBusy) playStop = true;  // leaving the page stops it
     memoView = MV_RECORD;
-    if (panel != PANEL_QUICK && !alarmListShown() && !(page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) {  // the same delete layer is on the Wi-Fi and Bluetooth lists
+    if (panel != PANEL_QUICK && !alarmListShown() && !(page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER || flow == FLOW_SPEAKER))) {  // the same delete layer is on the Wi-Fi and Bluetooth lists
       memoRevealed = false;
       revealDragging = false;
       memoRevealNow = 0;
@@ -4268,7 +4392,7 @@ void loop() {
       dirty = true;
     }
   }
-  if ((panel == PANEL_QUICK || alarmListShown() || (page == PAGE_MEMO && memoView == MV_LIST) || (page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
+  if ((panel == PANEL_QUICK || alarmListShown() || (page == PAGE_MEMO && memoView == MV_LIST) || (page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER || flow == FLOW_SPEAKER))) && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
     const float goal = memoRevealed ? 1.0f : 0.0f;
     memoRevealNow += (goal - memoRevealNow) * 0.4f;
     if (fabsf(goal - memoRevealNow) < 0.02f) memoRevealNow = goal;
