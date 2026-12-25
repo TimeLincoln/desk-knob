@@ -39,6 +39,7 @@
 #include "remote.h"
 #include "lan.h"
 #include "usage.h"
+#include "adpcm.h"
 #include "speaker.h"
 #include <JPEGDEC.h>
 
@@ -1068,11 +1069,24 @@ extern volatile bool playBusy;  // a memo is being played
 void readTask(void *) {
   static uint8_t *block = (uint8_t *)malloc(1024);
   bool good = block;
-  auto enough = [] { return readEnded || (readRate && readIn >= (uint32_t)readRate * 2); };  // a second in hand before it starts
-  for (const uint32_t since = millis(); good && !enough() && !readStop;) {
-    delay(10);
-    if (millis() - since > 10000) good = false;
-  }
+  uint32_t began = 0, moved = millis(), was = 0;
+  // A second in hand before it starts, if it comes clearly faster than it is spoken; on a weak Wi-Fi all of it, or as much as there is room for
+  auto enough = [&] {
+    if (readIn != was) was = readIn, moved = millis();
+    if (readEnded) return true;
+    if (!readRate) return false;
+    if (!began) began = millis() | 1;
+    const uint32_t second = readRate * 2, waiting = readIn - readOut;
+    if (waiting < second) return false;
+    return waiting + 2 * READ_ASK() > READ_ROOM || (uint64_t)readIn * 1000 > (uint64_t)second * 2 * (millis() - began);
+  };
+  auto gather = [&] {
+    while (good && !enough() && !readStop) {
+      delay(10);
+      if (millis() - moved > 15000) good = false;
+    }
+  };
+  gather();
   if (good && !readStop) good = speaker.open(readRate, 1, readStop, true);
   if (good && !readStop) {
     while (good && !readStop) {
@@ -1081,7 +1095,7 @@ void readTask(void *) {
       const size_t n = min<uint32_t>(waiting, 1024) & ~1u;
       if (!n) {
         if (readEnded) break;
-        delay(5);
+        gather();  // it ran dry: one pause instead of many
         continue;
       }
       for (size_t i = 0; i < n; i++) block[i] = readStore[(readOut + i) % READ_ROOM];
@@ -1105,15 +1119,15 @@ void readAloud() {
     reading = false;
     return;
   }
-  claudeSend("KP");
+  claudeSend(claudeVia == VIA_USB ? "KP" : "KP small");  // small: packed, for a weak Wi-Fi
 }
 void readTick() {
   static bool told = true;
   if (reading) told = false;
   if (!reading) {
     if (!told) {
-      char line[100];
-      snprintf(line, sizeof line, "KP 0 %s, %u lost%s", readHow, readLost, speaker.report);
+      char line[140];
+      snprintf(line, sizeof line, "KP 0 %s, %u lost%s, wifi %d dBm", readHow, readLost, speaker.report, net.state() == NET_ONLINE ? WiFi.RSSI() : 0);
       told = true, claudeSend(line);
     }
     return;
@@ -1142,22 +1156,25 @@ void readLine(const char *line) {  // KP <rate>, KP end <blocks>, KP 0 (it can't
   if (!p || line[3] < '0' || line[3] > '9') return;
   const uint32_t from = strtoul(line + 3, nullptr, 10) * READ_BLOCK;
   if (from < readIn || from - readOut + READ_BLOCK > READ_ROOM) return;
-  auto put = [](uint32_t at, uint8_t v) { readStore[at % READ_ROOM] = v; };
-  if (from > readIn) readLost += (from - readIn) / READ_BLOCK;
-  for (uint32_t at = readIn; at < from; at++) put(at, 0);
+  static uint8_t raw[READ_BLOCK];
+  static int16_t samples[READ_BLOCK / 2];
+  const bool small = *++p == '*';
+  if (small) p++;
+  const bool whole = strlen(p) % 4 == 0;
   uint32_t bits = 0, n = 0;
   int have = 0;
-  for (p++; *p && *p != '=' && n < READ_BLOCK; p++) {
+  for (; *p && *p != '=' && n < READ_BLOCK; p++) {
     const int v = *p >= 'A' && *p <= 'Z' ? *p - 'A' : *p >= 'a' && *p <= 'z' ? *p - 'a' + 26 : *p >= '0' && *p <= '9' ? *p - '0' + 52 : *p == '+' ? 62 : *p == '/' ? 63 : -1;
     if (v < 0) break;
     bits = bits << 6 | v, have += 6;
-    if (have >= 8) have -= 8, put(from + n++, bits >> have);
+    if (have >= 8) have -= 8, raw[n++] = bits >> have;
   }
-  if (n < READ_BLOCK) {  // the last one, or damaged: whole samples, then silence, so that the next one begins where it should
-    const bool last = n && strchr(line + 3, ' ') && (strlen(strchr(line + 3, ' ') + 1) % 4 == 0) && !(n & 1);
-    if (!last) n = 0, readLost++;
-    while (n < READ_BLOCK) put(from + n++, 0);
-  }
+  const uint8_t *sound = raw;
+  if (small && whole) n = 2 * adpcmUnpack(raw, n, samples, READ_BLOCK / 2), sound = (const uint8_t *)samples;
+  if (!whole || !n || (n & 1)) n = 0, readLost++;  // damaged: silence, so that the next one begins where it should
+  if (from > readIn) readLost += (from - readIn) / READ_BLOCK;
+  for (uint32_t at = readIn; at < from; at++) readStore[at % READ_ROOM] = 0;
+  for (uint32_t i = 0; i < READ_BLOCK; i++) readStore[(from + i) % READ_ROOM] = i < n ? sound[i] : 0;  // the last one may be short
   readIn = from + READ_BLOCK;
 }
 

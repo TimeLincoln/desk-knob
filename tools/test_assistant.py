@@ -1,5 +1,5 @@
 # The part of the assistant that every agent shares, with a pretend agent: python3 tools/test_assistant.py
-import base64, os, sys, tempfile, time
+import base64, math, os, struct, sys, tempfile, time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "host"))
 import knob_config
 import knob_assistant as a
@@ -105,6 +105,18 @@ got += k.take()
 assert got[-1] == "KP end 4" and b"".join(base64.b64decode(line.split()[2]) for line in got[:-1]) == sound
 s.line(k, "KP"), time.sleep(0.2), s.line(k, "KP 0")
 assert not s.aloud_to
+# packed for the air, and unpacked by the knob's own code
+wave = b"".join(struct.pack("<h", int(9000 * math.sin(i * i / 90000) + 4000 * math.sin(i / 3))) for i in range(7200))
+state = [0, 0]
+packed = b"".join(a.pack(wave[i:i + 720], state) for i in range(0, len(wave), 720))
+with tempfile.TemporaryDirectory() as d:
+    subprocess.run(["c++", "-O1", "-o", f"{d}/t", os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_adpcm.cpp")], check=True)
+    back = subprocess.run([f"{d}/t"], input=packed, capture_output=True, check=True).stdout
+one, two = (struct.unpack("<7200h", x) for x in (wave, back))
+assert len(packed) * 3.9 < len(wave) and sum((x - y) ** 2 for x, y in zip(one, two)) * 100 < sum(x * x for x in one)
+s.line(k, "KP small"), time.sleep(0.2), k.take(), s.line(k, "KP 720"), time.sleep(0.2)
+assert len(base64.b64decode(k.take()[0].removeprefix("KW 0 *"))) == 184
+s.line(k, "KP 0")
 s.give("Sent to web app."), k.take(), s.line(k, "KP")
 assert k.take() == ["KP 0"]
 import threading

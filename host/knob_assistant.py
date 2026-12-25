@@ -38,6 +38,7 @@ import re
 import secrets
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -83,12 +84,35 @@ def spoken(text):
     return " ".join(line if line[-1] in ".!?:;," else line + "." for line in lines if any(c.isalnum() for c in line))
 
 
+STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767]
+
+
+def pack(sound, state):
+    """Speech at a quarter of its size (IMA ADPCM), as src/adpcm.h unpacks it. state: [where the wave is, how large its steps are], kept between pieces."""
+    at, step = state
+    out, codes = bytearray(struct.pack("<hBB", at, step, 0)), []
+    for (sample,) in struct.iter_unpack("<h", sound):
+        s, off, code = STEPS[step], sample - at, 0
+        if off < 0:
+            code, off = 8, -off
+        by = s >> 3
+        for bit, part in ((4, s), (2, s >> 1), (1, s >> 2)):
+            if off >= part:
+                code, off, by = code | bit, off - part, by + part
+        at = max(-32768, min(32767, at - by if code & 8 else at + by))
+        step = max(0, min(88, step + (-1, -1, -1, -1, 2, 4, 6, 8)[code & 7]))
+        codes.append(code)
+    state[:] = at, step
+    return bytes(out) + bytes(a | b << 4 for a, b in zip(codes[::2], codes[1::2]))
+
+
 class Reading:
     """An answer read aloud for one knob, sent as it asks for more."""
     BLOCK = 720  # bytes in a line
 
-    def __init__(self, link, text):
+    def __init__(self, link, text, small=False):
         self.link, self.wanted, self.over = link, threading.Semaphore(0), False
+        self.state = [0, 0] if small else None  # packed, for the air
         threading.Thread(target=self.run, args=(text,), daemon=True).start()
 
     def more(self, count):
@@ -110,7 +134,9 @@ class Reading:
                 block = out.stdout.read(self.BLOCK)
                 if not block:
                     break
-                self.link.send(f"KW {n} {base64.b64encode(block).decode()}")
+                if self.state:
+                    block = pack(block.ljust(self.BLOCK, b"\0"), self.state)
+                self.link.send(f"KW {n} {'*' if self.state else ''}{base64.b64encode(block).decode()}")
                 n += 1
             self.link.send(f"KP end {n}")
         except (OSError, StopIteration, ValueError, KeyError) as e:
@@ -435,12 +461,12 @@ class Service:
             threading.Thread(target=self.look, daemon=True).start()
         elif what == "KP":  # read the answer aloud; so many bytes more; or 0, enough
             now = self.aloud_to.get(link)
-            if not rest:
+            if rest in ("", "small"):
                 if now:
                     now.stop()
                 text, self.to_say = self.to_say or self.aloud, None
                 if text:
-                    self.aloud_to[link] = Reading(link, text)
+                    self.aloud_to[link] = Reading(link, text, rest == "small")
                 else:
                     link.send("KP 0")
             elif now and rest.isdigit() and rest != "0":
