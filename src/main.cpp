@@ -2723,8 +2723,9 @@ void pollTouch() {
              (page == PAGE_SETTINGS && flow == FLOW_BT && listSelected >= 0 && btRowIds[listSelected] >= 10 && Ui::listHit(startY, listSelected, btRowCount()) == listSelected))) {
           drag = DRAG_REVEAL;  // the memo slides with the finger, off the red delete layer under it
           revealDragging = true;
-        } else if (page == PAGE_HOME && forecastView && !panel && !edgeTouch && startY > Ui::FORECAST_TOP) {
-          drag = DRAG_FORECAST;  // under the line: between today and the days
+        } else if (page == PAGE_HOME && forecastView && !panel && startY > Ui::FORECAST_TOP - 16) {
+          drag = DRAG_FORECAST;  // under the line, down to the edge: between today and the days
+          edgeTouch = false;     // no menu from this one: draw while it moves
           dragX = x;
           forecastBase = forecastSlide;
           forecastGlide = Glide();
