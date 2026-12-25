@@ -357,6 +357,7 @@ void dialTake(int p, int slot, int x, int y) {
   dialHeld = true;
   dialX = x, dialY = y;
 }
+const char *sessionsFoot();
 void dialDrop();
 void dialSwap(uint8_t *order, int a, int b) {
   uint8_t *pa = (uint8_t *)memchr(order, a, PAGE_COUNT), *pb = (uint8_t *)memchr(order, b, PAGE_COUNT);
@@ -847,9 +848,24 @@ int encode64(const uint8_t *raw, size_t got, char *to) {
   return n;
 }
 
+// What the Claude page shows: the button and the answers; the sessions; one of them; the limits.
+enum ClaudeView { CV_TALK, CV_LIST, CV_SESSION, CV_USAGE } claudeView = CV_TALK;
+char sessionOpen[9] = "";
+int sessSelected = 0;
+float sessScroll = 0;
+Glide sessGlide;
+uint32_t stopAskedAt = 0;  // the stop button of a session wants a second tap
+bool usageRow() { return usageKnown.five >= 0 || usageKnown.seven >= 0; }  // the list starts with the limits, if they are known
+int sessRows() { return claude->sessionCount + usageRow(); }
+
 void talkPump() {
   if (!talking) return;
-  if (!talkOpen) claudeSend("KA"), talkOpen = true;
+  if (!talkOpen) {
+    char start[16];
+    snprintf(start, sizeof start, claudeView == CV_SESSION ? "KA %s" : "KA", sessionOpen);
+    claudeSend(start);
+    talkOpen = true;
+  }
   char line[3 + 512 + 1] = "KD ";
   uint8_t raw[384];
   const uint32_t since = millis();
@@ -864,6 +880,7 @@ void talkPump() {
   }
   if (talkEnded && talkIn == talkOut) {
     claudeSend(memoSamples < MEMO_RATE / 2 || talkFailed ? "KX" : "KE");  // under half a second: a stray touch
+    if (memoSamples >= MEMO_RATE / 2 && !talkFailed) claudeView = CV_TALK;  // where the answer comes
     talking = talkOpen = false;
     dirty = true;
   }
@@ -877,6 +894,7 @@ void claudeLine(char *line) {
     lastActivity = millis();
     if (page != PAGE_CLAUDE) haptic(EFFECT_NOTE);  // an answer while the knob is elsewhere
   }
+  if (news == Claude::LIST) sessSelected = constrain(sessSelected, Ui::LIST_BACK, max(sessRows() - 1, 0));
   if (news != Claude::NOTHING) dirty = true;
 }
 
@@ -1388,6 +1406,7 @@ void parseLine(char *line) {
   if (line[0] == 'S') {
     Stats s;
     if (sscanf(line + 1, "%d %d %d %d %d %d", &s.cpu, &s.cpuTemp, &s.ram, &s.ramTenthsGb, &s.gpu, &s.gpuTemp) != 6) return;
+    memcpy(s.at, stats.at, sizeof s.at);
     stats = s;
     if (page == PAGE_STATS && !showVolume) dirty = true;
   } else if (line[0] == 'Q' && line[1] == ' ') {  // network speed, bytes per second down and up
@@ -1552,6 +1571,12 @@ void parseLine(char *line) {
     Asking *a = claude->first();
     Serial.printf("CLAUDE %s, state %d, heard '%s', answer %d bytes in %d lines, asked: %s, over the page: %d, read to the end: %d, note '%s'\n", claude->online ? "there" : "not there", claude->state, claude->heard, (int)strlen(claude->answer), claude->lineCount, a ? a->text : "nothing", askShown, askEnd, claude->note);
     Serial.printf("REMOTE via %d, state %d, key %s, refused %lu\n", claudeVia, remote.state, remote.known() ? "known" : "none", (unsigned long)remote.refused);
+  } else if (!strncmp(line, "LAN s", 5)) {  // for testing: opens the list (0), the limits (1), or the first session (2), and tells what is there
+    page = PAGE_CLAUDE;
+    claudeView = line[5] == '0' ? CV_LIST : line[5] == '1' ? CV_USAGE : CV_SESSION;
+    if (claude->sessionCount) strlcpy(sessionOpen, claude->sessions[0].id, sizeof sessionOpen);
+    lastActivity = millis(), dirty = true;
+    Serial.printf("VIEW %d, %d sessions, %d working, %d waiting, foot '%s'\n", claudeView, claude->sessionCount, claude->count(1), claude->count(2), sessionsFoot());
   } else if (!strncmp(line, "LAN ", 4)) {  // for testing: 1 as if there was no cable, 0 as it is; "LAN ?" tells; "LAN k" presses volume up
     if (line[4] == '1') lanTest = true;
     if (line[4] == '0') lanTest = false;
@@ -1859,6 +1884,34 @@ float vuNeedle(bool on) {
   return at;
 }
 
+// The rings of the PC's page glide from one reading to the next, about as long as the time between two.
+void statsGlide() {
+  static float speed[3];
+  static uint32_t ms = 0;
+  const bool seen = page == PAGE_STATS && !panel && !covered();
+  const uint32_t passed = millis() - ms;
+  if (seen && passed < 25) return;
+  ms = millis();
+  const int to[3] = {stats.cpu, stats.ram, stats.gpu};
+  for (int i = 0; i < 3; i++) {
+    float &at = stats.at[i];
+    if (at == to[i]) continue;
+    if (!seen || passed > 300 || (fabsf(to[i] - at) < 0.15f && fabsf(speed[i]) < 1)) at = to[i], speed[i] = 0;
+    else
+      for (uint32_t k = 0; k < passed; k++) speed[i] += (49 * (to[i] - at) - 14 * speed[i]) * 0.001f, at += speed[i] * 0.001f;
+    if (seen) dirty = true;
+  }
+}
+
+const char *sessionsFoot() {  // along the bottom of the Claude page
+  static char text[40];
+  const int all = claude->sessionCount, waiting = claude->count(2);
+  if (!all) return usageRow() ? "Usage" : "";
+  if (waiting) snprintf(text, sizeof text, "%d session%s · %d waiting", all, all > 1 ? "s" : "", waiting);
+  else snprintf(text, sizeof text, "%d session%s", all, all > 1 ? "s" : "");
+  return text;
+}
+
 void drawPage(uint16_t *into, int p) {
   Drawing drawing(into);
   Ui &ui = drawing.ui;
@@ -1869,9 +1922,48 @@ void drawPage(uint16_t *into, int p) {
   else if (p == PAGE_HOME && forecastView) wall.windDeg = windDegrees(wall.wind), ui.forecast(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, net.is24Hour(), forecastSlide);
   else if (p == PAGE_CLAUDE) {
     const Claude &c = *claude;
-    if (talking || !c.hasText() || c.state == Claude::PROBLEM)
+    if (!talking && claudeView == CV_LIST) {
+      MenuRow rows[Claude::SESSIONS + 1];
+      static char values[Claude::SESSIONS + 1][40];
+      int n = 0;
+      if (usageRow()) {
+        if (usage.fiveHour >= 0 && usage.sevenDay >= 0) snprintf(values[n], sizeof values[n], "%d%% · %d%%", usage.fiveHour, usage.sevenDay);
+        else snprintf(values[n], sizeof values[n], "%d%%", max(usage.fiveHour, usage.sevenDay));
+        rows[n] = {"Usage", values[n], MI_NONE, MK_PLAIN}, n++;
+      }
+      for (int i = 0; i < c.sessionCount; i++, n++) {
+        const Session &one = c.sessions[i];
+        const char *state = one.state == 2 ? "Waiting for you" : one.state == 1 ? "Working" : "Idle";
+        if (one.context >= 0 && one.state != 2) snprintf(values[n], sizeof values[n], "%s · %d%%", state, one.context);
+        else strlcpy(values[n], state, sizeof values[n]);
+        rows[n] = {one.name, values[n], MI_NONE, MK_PLAIN};
+      }
+      ui.menu(sessScroll, "Sessions", rows, n);
+      if (!n) ui.message("No sessions"), ui.backButton("Claude");
+    } else if (const Session *one = c.session(sessionOpen); !talking && claudeView == CV_SESSION && one) {
+      ui.session(one->name, one->state, one->context, one->cents, one->model, !one->canStop ? 0 : stopAskedAt ? 2 : 1);
+    } else if (!talking && claudeView == CV_USAGE) {
+      Ui::Limit two[2];
+      const uint32_t now = epochNow();
+      const bool live = usageKnown.live(now);
+      for (int i = 0; i < 2; i++) {
+        two[i].percent = i ? usage.sevenDay : usage.fiveHour;
+        strlcpy(two[i].reset, i ? usage.sevenReset : usage.fiveReset, sizeof two[i].reset);
+        if (!live) continue;
+        const UsageKnown::Pace p = UsageKnown::pace(two[i].percent, i ? usageKnown.sevenReset : usageKnown.fiveReset, i ? 7 * 86400 : 5 * 3600, now);
+        two[i].elapsed = p.elapsed;
+        if (p.outAt) {
+          const uint32_t left = (p.outAt - now) / 60;
+          two[i].over = true;
+          if (left >= 1440) snprintf(two[i].pace, sizeof two[i].pace, "Used up in %ud %uh", (unsigned)(left / 1440), (unsigned)(left / 60 % 24));
+          else if (left >= 60) snprintf(two[i].pace, sizeof two[i].pace, "Used up in %uh %um", (unsigned)(left / 60), (unsigned)(left % 60));
+          else snprintf(two[i].pace, sizeof two[i].pace, "Used up in %um", (unsigned)left);
+        } else if (p.percent >= 0 && two[i].percent < 100) snprintf(two[i].pace, sizeof two[i].pace, "On pace for %d%%", p.percent);
+      }
+      ui.limits(two, usage.live);
+    } else if (talking || !c.hasText() || c.state == Claude::PROBLEM)
       ui.claudeTalk(talking, memoSamples / MEMO_RATE, vuNeedle(talking), talkFailed ? "Microphone did not start" : c.state == Claude::PROBLEM ? c.note : c.state == Claude::THINKING || c.state == Claude::WORKING ? "One moment" : "",
-                    !talking && (c.state == Claude::THINKING || c.state == Claude::WORKING), millis());
+                    !talking && (c.state == Claude::THINKING || c.state == Claude::WORKING), millis(), sessionsFoot());
     else ui.claudeText(c.lines, c.lineCount, readScroll, c.state == Claude::THINKING || c.state == Claude::WORKING, c.note, millis());
   } else if (p == PAGE_DICE) drawDice(ui);
   else if (p == PAGE_CAMERA && cameraReview && photoHave) ui.photo(photoPixels, true);
@@ -2408,6 +2500,11 @@ void dialTick() {
   if (!dialHeld && still) dial.page = -1, dirty = true;
 }
 
+void claudeBack() {  // one step back in the views of the Claude page
+  claudeView = claudeView == CV_LIST ? CV_TALK : CV_LIST;
+  stopAskedAt = 0;
+}
+
 void panelTap(int x, int y) {
   lastActivity = millis();
   if (panel == PANEL_LAUNCHER) {
@@ -2449,6 +2546,8 @@ struct ShownList { int *selected = nullptr; float *scroll = nullptr; Glide *glid
 ShownList shownList() {
   ShownList l;
   if (askShown) l = {&askTop, &askScroll, &askGlide, 0, claude->first() ? Ui::scrollRange(claude->first()->lineCount, Ui::ASK_LINES) : 0, Ui::ASK_STEP, false};
+  else if (page == PAGE_CLAUDE && claudeView == CV_LIST) l = {&sessSelected, &sessScroll, &sessGlide, Ui::LIST_BACK, sessRows() - 1};
+  else if (page == PAGE_CLAUDE && claudeView != CV_TALK) return l;
   else if (page == PAGE_CLAUDE) l = {&readTop, &readScroll, &readGlide, 0, Ui::scrollRange(claude->lineCount, Ui::READ_LINES), Ui::READ_STEP, false};
   else if (page == PAGE_MEMO && memoView == MV_LIST) l = {&memoSelected, &memoScroll, &memoGlide, 0, memoListCount - 1};
   else if (page == PAGE_SETTINGS && listFlow()) l = {&listSelected, &listScroll, &listGlide, Ui::LIST_BACK, flowCount() - 1};
@@ -2516,7 +2615,8 @@ void pollTouch() {
     padY = y;
   }
   if (down && !wasDown && drag == NO_DRAG && page == PAGE_CLAUDE && !panel && !covered() && !memoBusy && !talking && !moved && claude->online &&
-      claude->state != Claude::THINKING && claude->state != Claude::WORKING && Ui::talkHit(x, y, claude->hasText() && claude->state != Claude::PROBLEM)) {
+      claude->state != Claude::THINKING && claude->state != Claude::WORKING && claudeView != CV_LIST && claudeView != CV_USAGE &&
+      Ui::talkHit(x, y, claudeView == CV_SESSION || (claude->hasText() && claude->state != Claude::PROBLEM))) {
     drag = DRAG_MEMO;  // the same for a question: it listens until the finger lifts
     edgeTouch = false;
     fallbackStep = 0;
@@ -2733,8 +2833,9 @@ void pollTouch() {
       lastActivity = millis();
     } else if (panel && !showNote && drag == NO_DRAG && !moved) {
       panelTap(startX, startY);
-    } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE) || (page == PAGE_MEMO && memoView != MV_RECORD) || (page == PAGE_CLAUDE && claude->hasText()) || (page == PAGE_SCROLL && pcKeys))) {
-      if (page == PAGE_CLAUDE) claude->clearText(), claudeSend("KN");  // away with it: the next question starts a new conversation
+    } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE) || (page == PAGE_MEMO && memoView != MV_RECORD) || (page == PAGE_CLAUDE && (claude->hasText() || claudeView != CV_TALK)) || (page == PAGE_SCROLL && pcKeys))) {
+      if (page == PAGE_CLAUDE && claudeView != CV_TALK) claudeBack();
+      else if (page == PAGE_CLAUDE) claude->clearText(), claudeSend("KN");  // away with it: the next question starts a new conversation
       if (page == PAGE_SCROLL) pcKeys = false, typed[0] = 0;
       if (page == PAGE_MEMO) {
         if (memoView == MV_PLAY) playStop = true;
@@ -3025,6 +3126,35 @@ void pollTouch() {
         }
         lastActivity = millis();
         dirty = true;
+      } else if (page == PAGE_CLAUDE && claudeView == CV_LIST) {
+        const int rows = sessRows(), hit = Ui::listHit(startY, sessSelected, rows);
+        if (rows ? Ui::backRowHit(startY, sessSelected, rows) : Ui::backHit(startX, startY)) claudeBack();
+        else if (hit >= 0 && hit != sessSelected) sessSelected = hit;
+        else if (hit == 0 && usageRow()) claudeView = CV_USAGE;
+        else if (hit >= 0) strlcpy(sessionOpen, claude->sessions[hit - usageRow()].id, sizeof sessionOpen), claudeView = CV_SESSION, stopAskedAt = 0;
+        haptic(EFFECT_TICK);
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_CLAUDE && claudeView != CV_TALK) {
+        const Session *one = claude->session(sessionOpen);
+        if (claudeView == CV_USAGE ? Ui::limitsBackHit(startX, startY) : Ui::backHit(startX, startY - 8)) claudeBack();
+        else if (claudeView == CV_SESSION && one && one->canStop && Ui::sessionStopHit(startX, startY)) {
+          haptic(EFFECT_CLICK);
+          if (stopAskedAt) {
+            char line[16];
+            snprintf(line, sizeof line, "KF %s", one->id);
+            claudeSend(line);
+            claudeBack();
+          } else stopAskedAt = millis() | 1;
+        }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_CLAUDE && !claude->hasText() && Ui::memoFooterHit(startX, startY) && sessionsFoot()[0]) {
+        claudeView = CV_LIST;
+        sessSelected = 0, sessScroll = 0, sessGlide = Glide();
+        haptic(EFFECT_TICK);
+        lastActivity = millis();
+        dirty = true;
       } else if (page == PAGE_CLAUDE) {
         if ((claude->state == Claude::THINKING || claude->state == Claude::WORKING) && Ui::talkHit(startX, startY, claude->hasText())) {  // the stop button
           claudeSend("KX");
@@ -3225,6 +3355,7 @@ void loop() {
     if (cameraNoteUntil && millis() > cameraNoteUntil) cameraNoteUntil = 0, dirty = true;
   }
   dialTick();
+  statsGlide();
   lanTick();
   const bool computer = usbUp || lan.linked() || (ble.connected() && !ble.phoneMode()), phone = ble.connected() && ble.phoneMode();
   static bool usbShown = false, bleShown = false;
@@ -3319,6 +3450,12 @@ void loop() {
       steps = 0;
     } else if (page == PAGE_SETTINGS) {
       settingsSelected = settingsGlide.turn(settingsSelected, steps, Ui::SETTING_COUNT);  // the knob goes through the list
+      steps = 0;
+      showVolume = showNote = false;
+      lastActivity = millis();
+      dirty = true;
+    } else if (page == PAGE_CLAUDE && claudeView != CV_TALK) {
+      if (claudeView == CV_LIST) sessSelected = sessGlide.turn(sessSelected + 1, steps, sessRows() + 1) - 1;
       steps = 0;
       showVolume = showNote = false;
       lastActivity = millis();
@@ -3509,6 +3646,16 @@ void loop() {
   if (forecastGlide.step(forecastSlide, forecastPage, 16, millis()) && page == PAGE_HOME && forecastView && !panel) dirty = true;
   if (readGlide.step(readScroll, readTop, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
   if (askGlide.step(askScroll, askTop, 24, millis()) && askShown) dirty = true;
+  if (sessGlide.step(sessScroll, sessSelected, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
+  if (page != PAGE_CLAUDE) claudeView = CV_TALK;
+  if (claudeView == CV_SESSION && !claude->session(sessionOpen) && !talking) claudeView = CV_LIST, dirty = true;  // it ended
+  if (stopAskedAt && millis() - stopAskedAt > 4000) stopAskedAt = 0, dirty = true;
+  if (claudeView != CV_TALK) {  // looked at: kept up to date
+    static uint32_t listedAt = 0;
+    if (!talking && claude->online && millis() - listedAt > 5000) listedAt = millis(), claudeSend("KL");
+    static uint32_t minuteAt = 0;
+    if (claudeView == CV_USAGE && millis() - minuteAt > 10000) minuteAt = millis(), dirty = true;
+  }
   if (page == PAGE_CLAUDE && !panel && !covered()) {  // it moves while it listens and thinks
     static uint32_t movedAt = 0;
     if ((talking || claude->state == Claude::THINKING || claude->state == Claude::WORKING) && millis() - movedAt >= (talking ? 25 : 40)) movedAt = millis(), dirty = true, lastActivity = millis();

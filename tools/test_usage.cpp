@@ -2,6 +2,7 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include "../src/usage.h"
+#include <cassert>
 static int bad = 0;
 #define CHECK(x) do { if (!(x)) printf("line %d: %s\n", __LINE__, #x), bad++; } while (0)
 int main() {
@@ -31,6 +32,13 @@ int main() {
   CHECK(k.show(0, fresh) && !strcmp(fresh.fiveReset, "resets in 3h 24m") && fresh.fiveHour == 34);
   CHECK(send(90, T + 1000, 78, T + 86400, T + 900, T + 900) && k.show(T + 1001, u) && u.fiveHour == 0 && !strcmp(u.fiveReset, "has reset"));  // a reset while live
   CHECK(send(-1, 0, 80, T + 86400, T + 1020, T + 1020) && k.show(T + 1020, u) && u.fiveHour == -1 && u.sevenDay == 80);
+  {  // half the time gone
+    const UsageKnown::Pace p = UsageKnown::pace(30, 1000000 + 9000, 18000, 1000000);
+    assert(p.elapsed == 0.5f && p.percent == 60 && !p.outAt);
+    const UsageKnown::Pace q = UsageKnown::pace(80, 1000000 + 9000, 18000, 1000000);
+    assert(q.percent == 160 && q.outAt == 1000000 + 2250);
+    assert(UsageKnown::pace(1, 1000000 + 17900, 18000, 1000000).percent == -1 && UsageKnown::pace(50, 999999, 18000, 1000000).percent == -1);
+  }
   puts(bad ? "usage FAILED" : "usage ok");
   return bad;
 }

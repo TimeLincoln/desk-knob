@@ -22,6 +22,20 @@ struct UsageKnown {
     return true;
   }
 
+  // How it goes on at this rate. window: how long the limit counts, in seconds. elapsed: how much of that has gone, 0 to 1.
+  struct Pace { float elapsed = 0; int percent = -1; uint32_t outAt = 0; };  // percent: at the end, -1 too early to say; outAt: when it is used up
+  static Pace pace(int used, uint32_t reset, uint32_t window, uint32_t now) {
+    Pace p;
+    if (used < 0 || !now || reset <= now || reset - now > window) return p;
+    const uint32_t gone = window - (reset - now);
+    p.elapsed = gone / (float)window;
+    if (p.elapsed < 0.05f) return p;
+    const float end = used / p.elapsed;
+    p.percent = end > 999 ? 999 : (int)(end + 0.5f);
+    if (end > 100 && used < 100) p.outAt = now + (uint32_t)((100 - used) * (gone / (float)used));
+    return p;
+  }
+
   bool live(uint32_t now) const { return now && now < seen + FRESH_S; }
 
   // What to show at a moment (0: the time is not known). True if it differs from what out had.

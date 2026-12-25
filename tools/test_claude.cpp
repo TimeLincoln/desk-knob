@@ -20,6 +20,11 @@ int main() {
   assert(!strcmp(k.answer, "one two") && k.complete && k.lineCount == 3);
   say("KT 0\tnew"), say("KE 1");
   assert(!strcmp(k.answer, "new"));
+  say("KL 2"), say("KI 0\t0a1b2c3d\t2\t40\t123\t1\tOpus\tone"), say("KI 1\t11111111\t1\t-1\t-1\t0\t\ttwo words");
+  assert(!k.sessionCount && say("KJ") == Claude::LIST && k.sessionCount == 2 && k.count(2) == 1 && k.count(1) == 1);
+  assert(k.session("0a1b2c3d")->canStop && k.session("0a1b2c3d")->cents == 123 && !strcmp(k.sessions[1].name, "two words") && k.sessions[1].context == -1 && !k.session(""));
+  say("KL 2"), say("KI 1\t22222222\t1\t-1\t-1\t0\t\tlost its first"), say("KL 0"), say("KJ");
+  assert(!k.sessionCount);
   // every character of a text is in a line, except the space or new line it was cut at
   const string text = "a b\x1e\x1e" + string(200, 'W') + " end";
   Ui::Line l[50];

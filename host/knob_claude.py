@@ -9,11 +9,13 @@ sessions that need permission for something can ask on the knob.
 
 Lines from the knob:                              Lines to the knob:
   KH                    hello: what is there?       KS <state>\t<note>    idle, hearing, thinking, working, problem
-  KA                    a question starts           KU <text>             what was heard
+  KA [session]          a question starts           KU <text>             what was heard
   KD <base64>           its sound, 16 kHz 16 bit    KT <n>\t<text>        the answer, in parts; part 0 starts a new one
   KE                    its end                     KE <parts>            the answer is complete
   KX                    never mind; stop              KP <id>\t<session>\t<tool>\t<1: all of it is shown>\t<parts>
   KN                    forget the conversation     KQ <id>\t<n>\t<text>  part of what KP asks permission for
+  KL                    which sessions are there?   KL <count>           the sessions follow, then KJ
+  KF <session>          stop that one               KI <n>\t<session>\t<0 idle, 1 working, 2 waiting>\t<context %>\t<cost, cents>\t<1: can be stopped>\t<model>\t<name>
   KY <id> <1|0>         allow or deny               KW <id>\t<text>       what it is for, in the session's own words
                                                     KO <id>               no longer asked
 In the texts \\x1e is a new line.
@@ -113,6 +115,35 @@ def sessions():
         return [s for s in json.loads(out) if isinstance(s, dict)]
     except ValueError:
         return []
+
+
+def session_usage():
+    """What claude-manager last saw of each session (context, cost, model), if it is there."""
+    try:
+        with open(f"{HOME}/.claude/.claude-manager/statusline.json") as f:
+            d = json.load(f).get("sessions")
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def session_state(s):
+    status = str(s.get("status") or s.get("state") or "")
+    return 2 if s.get("waitingFor") or status in ("waiting", "blocked") else 1 if status in ("busy", "working", "running") else 0
+
+
+def session_lines(found, usage):
+    """The sessions for the knob: the ones that wait first, then the ones at work."""
+    found = sorted(found, key=lambda s: (-session_state(s), str(s.get("name") or "").lower()))[:12]
+    lines = [f"KL {len(found)}"]
+    for i, s in enumerate(found):
+        u = usage.get(s.get("sessionId")) or {}
+        number = lambda v, by=1: round(v * by) if isinstance(v, (int, float)) else -1  # noqa: E731
+        model = re.sub(r"^Claude ", "", str((u.get("model") or {}).get("displayName") or ""))
+        name = s.get("name") or os.path.basename(str(s.get("cwd") or "")) or "Session"
+        lines.append("\t".join((f"KI {i}", str(s.get("sessionId"))[:8], str(session_state(s)), str(number(u.get("contextPercent"))), str(number(u.get("costUsd"), 100)),
+                                str(int(s.get("kind") == "background" and bool(s.get("id")))), tidy(model, 20), tidy(str(name), 44))))
+    return lines + ["KJ"]
 
 
 def session_name(session_id, cwd=""):
@@ -290,6 +321,8 @@ class Service:
         self.state, self.note, self.heard, self.answer = "idle", "", "", ""
         self.sound, self.sound_from = None, None
         self.claude, self.session = None, None
+        self.listed, self.listed_at, self.listed_lines, self.listing = [], 0, [], threading.Lock()
+        self.about = ""  # the session a question is about
         self.turn = 0  # answers to questions before the last "never mind" are dropped
 
     def say(self, line):
@@ -310,6 +343,50 @@ class Service:
         for line in self.answer_lines():
             self.say(line)
 
+    # the list of sessions
+    def look(self, most_age=4):
+        """Finds the sessions again if the last look is older than that, and tells every knob if something changed."""
+        with self.listing:
+            if time.monotonic() - self.listed_at < most_age and self.listed_lines:
+                return
+            try:
+                out = subprocess.run([CLAUDE, "agents", "--json"], capture_output=True, text=True, timeout=20).stdout
+                found = [s for s in json.loads(out) if isinstance(s, dict) and re.fullmatch(r"[0-9a-f-]{36}", str(s.get("sessionId"))) and s["sessionId"] != self.session]
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return
+            lines = session_lines(found, session_usage())
+            self.listed, self.listed_at = found, time.monotonic()
+            changed, self.listed_lines = lines != self.listed_lines, lines
+        if changed:
+            for line in lines:
+                self.say(line)
+
+    def watch(self):
+        """Looks when Claude Code has noted something about a session, while there is a knob to tell."""
+        seen = 0
+        while True:
+            time.sleep(5)
+            if not self.links:
+                continue
+            try:
+                now = max((e.stat().st_mtime_ns for e in os.scandir(f"{HOME}/.claude/sessions")), default=0)
+            except OSError:
+                now = 0
+            if now != seen or time.monotonic() - self.listed_at > 60:
+                seen = now
+                self.look()
+
+    def session_of(self, short):
+        found = [s for s in self.listed if re.fullmatch(r"[0-9a-f]{8}", short) and s["sessionId"].startswith(short)]
+        return found[0] if len(found) == 1 else None
+
+    def stop_session(self, short):
+        s = self.session_of(short)
+        if s and s.get("kind") == "background" and s.get("id"):
+            done = subprocess.run([CLAUDE, "stop", str(s["id"])], capture_output=True, text=True, timeout=30)
+            print("stopped a session" if not done.returncode else f"stop: {done.stderr.strip()[:200]}", flush=True)
+            self.look(0)
+
     # what the knob says
     def hello(self, link):
         link.send(f"KS {self.state}\t{self.note}")
@@ -321,6 +398,8 @@ class Service:
         for a in list(self.asked.values()):
             for line in a.lines():
                 link.send(line)
+        for line in self.listed_lines:
+            link.send(line)
 
     def line(self, link, line):
         what, rest = line[:2], line[3:]
@@ -328,8 +407,16 @@ class Service:
             self.hello(link)
         elif what == "KB":  # is this still here?
             link.send("KB")
+        elif what == "KL":
+            for line in self.listed_lines:
+                link.send(line)
+            threading.Thread(target=self.look, daemon=True).start()
+        elif what == "KF":
+            threading.Thread(target=self.stop_session, args=(rest,), daemon=True).start()
         elif what == "KA":
             self.sound, self.sound_from = bytearray(), link
+            about = self.session_of(rest)
+            self.about = str(about.get("name") or "") if about else ""
             self.show("hearing")
         elif what == "KD" and self.sound is not None and link is self.sound_from:
             if len(self.sound) < LONGEST * RATE * 2:
@@ -376,7 +463,7 @@ class Service:
             return self.show("problem", "I didn't hear anything")
         self.heard = tidy(text, 300)
         self.say(f"KU {self.heard}")
-        self.ask(text)
+        self.ask(f'(The user has the session "{self.about}" open on the screen, and most likely means that one.) {text}' if self.about else text)
 
     # its Claude
     def ask(self, text):
@@ -561,6 +648,7 @@ class Service:
         os.umask(old)
         server.listen(16)
         threading.Thread(target=self.tailscale, daemon=True).start()
+        threading.Thread(target=self.watch, daemon=True).start()
         print("ready", flush=True)
         while True:
             sock, _ = server.accept()

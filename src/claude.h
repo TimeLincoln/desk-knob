@@ -17,6 +17,12 @@ struct Asking {  // a session waits for permission
   bool ready() const { return id[0] && parts > 0 && got == parts; }
 };
 
+struct Session {  // one of the computer's Claude Code sessions
+  char id[9] = "", model[24] = "", name[48] = "";
+  int state = 0, context = -1, cents = -1;  // state: 0 idle, 1 working, 2 waiting for the user; -1: not known
+  bool canStop = false;
+};
+
 struct Claude {
   enum State { IDLE, HEARING, THINKING, WORKING, PROBLEM };
   static constexpr int ANSWER = 8000, LINES = 500, ASKED = 4;
@@ -27,6 +33,19 @@ struct Claude {
   Ui::Line lines[LINES];
   int lineCount = 0;
   Asking asked[ASKED];
+  static constexpr int SESSIONS = 12;
+  Session sessions[SESSIONS], coming[SESSIONS];
+  int sessionCount = 0, comingCount = 0;
+  int count(int state) const {
+    int n = 0;
+    for (int i = 0; i < sessionCount; i++) n += sessions[i].state == state;
+    return n;
+  }
+  const Session *session(const char *id) const {
+    for (int i = 0; i < sessionCount; i++)
+      if (id[0] && !strcmp(sessions[i].id, id)) return &sessions[i];
+    return nullptr;
+  }
 
   bool hasText() const { return heard[0] || answer[0]; }
   Asking *first() { return asked[0].ready() ? &asked[0] : nullptr; }
@@ -42,11 +61,12 @@ struct Claude {
     online = false;
     state = IDLE;
     for (Asking &a : asked) a.clear();
+    sessionCount = 0;
   }
   void clearText() { heard[0] = answer[0] = note[0] = 0, lineCount = 0, state = IDLE; }
 
   // Takes a line that starts with K; the return says what is new.
-  enum News { NOTHING, STATE, TEXT_NEW, TEXT_MORE, ASKS };
+  enum News { NOTHING, STATE, TEXT_NEW, TEXT_MORE, ASKS, LIST };
   News line(char *line) {
     char *rest = line[1] && line[2] == ' ' ? line + 3 : line + strlen(line);
     switch (line[1]) {
@@ -99,6 +119,23 @@ struct Claude {
           return ASKS;
         }
         return NOTHING;
+      case 'L':
+        comingCount = 0;
+        return NOTHING;
+      case 'I': {
+        if (atoi(field(rest)) != comingCount || comingCount >= SESSIONS) return NOTHING;
+        Session &s = coming[comingCount];
+        set(s.id, field(rest));
+        s.state = atoi(field(rest)), s.context = atoi(field(rest)), s.cents = atoi(field(rest));
+        s.canStop = atoi(field(rest)) == 1;
+        set(s.model, field(rest)), set(s.name, rest);
+        comingCount++;
+        return NOTHING;
+      }
+      case 'J':
+        for (int i = 0; i < comingCount; i++) sessions[i] = coming[i];
+        sessionCount = comingCount;
+        return LIST;
       case 'Z':  // the service stopped
         offline();
         return STATE;

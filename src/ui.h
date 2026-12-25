@@ -53,6 +53,7 @@ enum Page { PAGE_HOME, PAGE_STATS, PAGE_SCROLL, PAGE_MEDIA, PAGE_DICE, PAGE_MEMO
 struct Stats {
   int cpu = 0, cpuTemp = 0, ram = 0, ramTenthsGb = 0, gpu = 0, gpuTemp = 0;
   uint32_t netDown = 0, netUp = 0;  // bytes per second
+  float at[3] = {};  // where the rings for cpu, ram and gpu stand: they glide to a new reading
 };
 
 // A cover image: 16 bit pixels, as the screen has them.
@@ -155,7 +156,6 @@ class Ui {
     // blue for the CPU, green for the memory, purple for the graphics card; each turns its own warning colour near full: the CPU red, the memory orange, the graphics card yellow
     const uint16_t colors[3] = {rgb(86, 156, 255), rgb(112, 214, 128), rgb(190, 108, 240)};
     const uint16_t warning[3] = {rgb(236, 58, 58), rgb(255, 140, 40), rgb(255, 214, 64)};  // red, orange, yellow
-    const int percents[3] = {s.cpu, s.ram, s.gpu};
     const float radii[3] = {172, 164, 156};
     // the rings stop a little short of where the labels reach when they are all at their widest
     const char *labels[3] = {"CPU", "RAM", "GPU"}, *widest[3] = {"99%", "99%", "99%"};  // a full 100% pushes its neighbours a little, which is rare
@@ -165,11 +165,13 @@ class Ui {
     uint16_t shown[3];
     const char *rests[3] = {values[0], values[1], values[2]};
     for (int i = 0; i < 3; i++) {
-      shown[i] = percents[i] >= 90 ? warning[i] : colors[i];
+      const float at = fmaxf(0, fminf(100, s.at[i]));
+      shown[i] = mix(colors[i], warning[i], (int)(255 * fmaxf(0, fminf(1, (at - 87) / 3))));  // the warning from 90 on
       arc(180, 180, radii[i], 5, start, sweep, TRACK);
-      if (percents[i] > 0) arc(180, 180, radii[i], 5, start, sweep / 100 * (percents[i] > 100 ? 100 : percents[i]), shown[i]);
-      snprintf(values[i], sizeof values[i], "%d%%", percents[i]);
+      if (at > 0.3f) arc(180, 180, radii[i], 5, start, sweep / 100 * at, shown[i]);
+      snprintf(values[i], sizeof values[i], "%d%%", (int)lroundf(at));
     }
+    ticks(start, sweep, radii[2]);
     edgeLabels(labels, rests, shown, 3, widest);
     netRow(146, false, s.netDown, rgb(72, 212, 196));  // teal down, orange up
     netRow(216, true, s.netUp, rgb(255, 150, 70));
@@ -329,6 +331,14 @@ class Ui {
 
 
   // The 5 hour and 7 day limits as two bars round the edge, open at the bottom, with when they reset curved along the edge in the opening, the labels in the bars' colours and the times in white.
+  // Marks at 20, 40, 60 and 80% along the gauges at the edge. inner: the radius of the innermost one.
+  void ticks(float start, float sweep, float inner) {
+    for (int i = 1; i < 5; i++) {
+      const float a = (start + sweep * i / 5) / 57.29578f, sn = sinf(a), cs = cosf(a);
+      stroke(180 + (inner - 11) * sn, 180 - (inner - 11) * cs, 180 + (inner - 6) * sn, 180 - (inner - 6) * cs, 0.8f, rgb(130, 132, 142));
+    }
+  }
+
   void usageBars(const Usage &u) {
     struct Bar { int percent; float radius; uint16_t color; const char *label, *reset; };
     const Bar bars[] = {{u.fiveHour, 172, CORAL, "5h", u.fiveReset}, {u.sevenDay, 164, rgb(176, 156, 236), "7d", u.sevenReset}};
@@ -367,6 +377,7 @@ class Ui {
       arc(180, 180, b.radius, 5, 180 + halfGap, 360 - 2 * halfGap, TRACK);
       if (b.percent > 0) arc(180, 180, b.radius, 5, 180 + halfGap, (360 - 2 * halfGap) * (b.percent > 100 ? 100 : b.percent) / 100.0f, shade(b));
     }
+    if (n) ticks(180 + halfGap, 360 - 2 * halfGap, bars[1].percent < 0 ? 172 : 164);
     edgeLabels(labels, rests, colors, n, reserve, tagWidest, mix(GREY, WHITE, (int)(255 * u.live)));
   }
 
@@ -1286,8 +1297,9 @@ class Ui {
     const int side = radius * 7 / 10;
     box(180 - side / 2, cy - side / 2, side, side, side / 5, INK);
   }
-  void claudeTalk(bool recording, int seconds, float needle, const char *problem, bool busy = false, uint32_t at = 0) {
+  void claudeTalk(bool recording, int seconds, float needle, const char *problem, bool busy = false, uint32_t at = 0, const char *foot = "") {
     clear();
+    if (!recording && foot[0]) arcText(kTiny, 172, 0, foot, rgb(150, 150, 162));  // the way to the list of sessions
     if (busy) {
       stopButton(180, MIC_RADIUS, at);
       centered(kSmall, 62, "Claude", GREY);
@@ -1313,6 +1325,64 @@ class Ui {
       iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
     }
   }
+
+  // One session: what it does, how full its context is (along the edge), and a button to ask about it. stop: 0 can't, 1 can, 2 sure?
+  static bool sessionStopHit(int x, int y) { return abs(x - 180) < 92 && abs(y - 236) < 26; }
+  void session(const char *name, int state, int context, int cents, const char *model, int stop) {
+    clear();
+    const uint16_t hue = state == 2 ? rgb(255, 224, 130) : state == 1 ? CORAL : GREY;
+    if (context >= 0) {
+      arc(180, 180, 174, 5, 40, 280, TRACK);
+      if (context > 0) arc(180, 180, 174, 5, 40, 280 * fminf(1, context / 100.0f), context >= 80 ? RED : MINT);
+    }
+    backButton("Sessions", 30);
+    fitted(kMedium, 92, name, 260, WHITE);
+    centered(kSmall, 122, state == 2 ? "Waiting for you" : state == 1 ? "Working" : "Idle", hue);
+    char full[12] = "\u2013", cost[16] = "\u2013";
+    if (context >= 0) snprintf(full, sizeof full, "%d%%", context);
+    if (cents >= 0) snprintf(cost, sizeof cost, cents < 10000 ? "$%d.%02d" : "$%d", cents / 100, cents % 100);
+    const char *const names[] = {"Context", "Cost", "Model"}, *const values[] = {full, cost, model[0] ? model : "\u2013"};
+    for (int i = 0; i < 3; i++) {
+      centeredAt(kTiny, 84 + i * 96, 158, names[i], GREY);
+      char line[40];
+      cut(line, kTiny, values[i], 98);
+      centeredAt(kTiny, 84 + i * 96, 182, line, WHITE);
+    }
+    if (stop) {
+      box(180 - 88, 214, 176, 44, 22, stop == 2 ? rgb(255, 107, 107) : CARD);
+      centered(kSmall, 243, stop == 2 ? "Tap to stop" : "Stop session", stop == 2 ? INK : WHITE);
+    }
+    disc(180, TALK_Y, TALK_R, CORAL);
+    iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
+  }
+
+  // The Claude limits: each a ring with how much is used, and a mark for how much of its time has gone.
+  struct Limit { int percent = -1; float elapsed = 0; char reset[28] = "", pace[40] = ""; bool over = false; };
+  void limits(const Limit *two, float live) {
+    clear();
+    static const char *const names[] = {"5 hours", "7 days"};
+    const uint16_t hues[] = {CORAL, rgb(176, 156, 236)};
+    for (int i = 0; i < 2; i++) {
+      const Limit &l = two[i];
+      const float radius = i ? 158 : 172;
+      const uint16_t hue = mix(GREY, l.percent >= 90 ? RED : hues[i], (int)(255 * live));
+      const int y = i ? 212 : 106;
+      arc(180, 180, radius, 8, 0, 360, TRACK);
+      if (l.percent > 0) arc(180, 180, radius, 8, 0, 3.6f * (l.percent > 100 ? 100 : l.percent), hue);
+      if (l.elapsed > 0) {
+        const float a = l.elapsed * 6.28319f, sn = sinf(a), cs = cosf(a);
+        stroke(180 + (radius - 5) * sn, 180 - (radius - 5) * cs, 180 + (radius + 5) * sn, 180 - (radius + 5) * cs, 1.6f, WHITE);
+      }
+      char t[32];
+      if (l.percent < 0) snprintf(t, sizeof t, "%s", names[i]);
+      else snprintf(t, sizeof t, "%s  %d%%", names[i], l.percent);
+      centered(kMedium, y, t, hue);
+      centered(kTiny, y + 24, l.percent < 0 ? "Not known" : l.reset, GREY);
+      centered(kTiny, y + 46, l.pace, l.over ? rgb(255, 130, 120) : WHITE);
+    }
+    backButton("Sessions", 50);
+  }
+  static bool limitsBackHit(int x, int y) { return y <= 74 && abs(x - 180) <= 100; }
 
   // A session asks permission: who, for what in its own words, and exactly what it would do. end: all of it has been on the screen.
   static int askHit(int x, int y) { return y < 246 || y > 306 || x < 40 || x > 320 ? -1 : x < 180 ? 0 : 1; }  // 0 deny, 1 allow

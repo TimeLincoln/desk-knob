@@ -62,7 +62,7 @@ int main(int argc, char **) {
   const Shot shots[] = {
     {"Clock", 0}, {"sym1", 200}, {"sym2", 201}, {"sym3", 202}, {"bat1", 203}, {"bat2", 204}, {"bat3", 205}, {"bat4", 206}, {"Memo ready", 90}, {"Clock, no usage", 103}, {"n1", 104}, {"n2", 105}, {"n3", 106}, {"v0", 100}, {"v1", 101}, {"v2", 102}, {"s0", 98}, {"s1", 99}, {"l0", 95}, {"p0", 96}, {"p1", 97}, {"m1", 91}, {"m2", 92}, {"m3", 93}, {"m4", 94}, {"Live", 84}, {"LiveScrub", 85}, {"Long", 82}, {"LongScrub", 83}, {"Cold", 80}, {"Hot", 81}, {"Clock, timer running", 1}, {"Clock, limit nearly used", 2}, {"Menu (swipe up)", 3}, {"Menu, other slice", 4},
     {"Swipe down", 5}, {"Brightness", 6}, {"Forecast", 7}, {"Timer", 8}, {"Now playing", 9}, {"Nothing playing", 10},
-    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}, {"forecast days", 240}, {"forecast between", 241}, {"forecast night", 242}, {"Computer", 243}, {"Computers", 244}, {"Computer swiped", 245}, {"Computer moved", 246}, {"Dial dragged", 247}, {"Claude busy", 248}};
+    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}, {"forecast days", 240}, {"forecast between", 241}, {"forecast night", 242}, {"Computer", 243}, {"Computers", 244}, {"Computer swiped", 245}, {"Computer moved", 246}, {"Dial dragged", 247}, {"Claude busy", 248}, {"Claude, sessions there", 250}, {"Sessions", 251}, {"Session", 252}, {"Limits", 253}, {"Session stop", 254}};
   // (200 up: the clock's link symbols and the battery setting)
   const int N = sizeof shots / sizeof *shots;
   std::vector<uint8_t> out((size_t)SCREEN * N * SCREEN * 3);
@@ -128,13 +128,13 @@ int main(int argc, char **) {
       case 28: ui.media("Bohemian Rhapsody", "Queen", true, 150, 354, true); break;
       case 29: ui.media("A Very Long Song Title That Keeps Going On And On Forever", "Some Artist", false, 40, 300, true); break;
       case 30: ui.media("Strawberry Fields Forever", "The Beatles", true, 300, 330, true); break;
-      case 31: { Stats k = s; k.cpu = 94; k.ram = 93; k.gpu = 99; k.ramTenthsGb = 122; k.cpuTemp = 88; k.netDown = 0; k.netUp = 300; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
-      case 32: { Stats k = s; k.cpu = 8; k.ram = 71; k.netDown = 118000000; k.netUp = 2500000; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
-      case 33: { Stats k = s; k.cpu = 96; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
-      case 34: { Stats k = s; k.ram = 95; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
-      case 35: { Stats k = s; k.gpu = 98; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
-      case 36: { Stats k = s; k.cpu = 100; k.ram = 100; k.gpu = 100; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
-      case 37: { Stats k = s; k.cpu = 3; k.ram = 5; k.gpu = 0; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 31: { Stats k = s; k.cpu = 94; k.ram = 93; k.gpu = 99; k.ramTenthsGb = 122; k.cpuTemp = 88; k.netDown = 0; k.netUp = 300; k.at[0] = k.cpu, k.at[1] = k.ram, k.at[2] = k.gpu; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 32: { Stats k = s; k.cpu = 8; k.ram = 71; k.netDown = 118000000; k.netUp = 2500000; k.at[0] = k.cpu, k.at[1] = k.ram, k.at[2] = k.gpu; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 33: { Stats k = s; k.cpu = 96; k.at[0] = k.cpu, k.at[1] = k.ram, k.at[2] = k.gpu; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 34: { Stats k = s; k.ram = 95; k.at[0] = k.cpu, k.at[1] = k.ram, k.at[2] = k.gpu; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 35: { Stats k = s; k.gpu = 98; k.at[0] = k.cpu, k.at[1] = k.ram, k.at[2] = k.gpu; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 36: { Stats k = s; k.cpu = 100; k.ram = 100; k.gpu = 100; k.at[0] = k.cpu, k.at[1] = k.ram, k.at[2] = k.gpu; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
+      case 37: { Stats k = s; k.cpu = 3; k.ram = 5; k.gpu = 0; k.at[0] = k.cpu, k.at[1] = k.ram, k.at[2] = k.gpu; { ui.stats(k); ui.topLine(0, "10:48", true); } break; }
       case 40: ui.scrub("Bohemian Rhapsody", "Queen", 150, 354, true, &square); break;
       case 41: ui.scrub("A Long Song Title That Needs Fitting In", "Some Artist With A Long Name", 40, 300, true, &wide); break;
       case 42: ui.scrub("Déjà Vu (Extended Club Mix) 2026", "Some Artist", 83, 245, true, nullptr); break;
@@ -182,6 +182,21 @@ int main(int argc, char **) {
       case 6: ui.adjust("Brightness", 80, true, CREAM); break;
       case 7: ui.forecast(c, d, h, 1766600640, false, 0); break;
       case 243: ui.settings(7, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, false, "Off", "72%", 72, false, "desktop"); break;
+      case 250: ui.claudeTalk(false, 0, 0, "", false, 0, "4 sessions · 1 waiting"); break;
+      case 251: {
+        const MenuRow rows[4] = {{"Usage", "42% · 61%", MI_NONE, MK_PLAIN}, {"desk-knob", "Waiting for you", MI_NONE, MK_PLAIN}, {"weather-app", "Working · 38%", MI_NONE, MK_PLAIN}, {"notes", "Idle · 12%", MI_NONE, MK_PLAIN}};
+        ui.menu(1, "Sessions", rows, 4);
+        break;
+      }
+      case 252: ui.session("weather-app", 1, 38, 412, "Opus 5.6", 0); break;
+      case 254: ui.session("nightly tests of the importer", 2, 86, 1290, "Sonnet 5.6", 2); break;
+      case 253: {
+        Ui::Limit two[2];
+        two[0].percent = 42, two[0].elapsed = 0.55f, strcpy(two[0].reset, "resets in 2h 15m"), strcpy(two[0].pace, "On pace for 76%");
+        two[1].percent = 61, two[1].elapsed = 0.4f, two[1].over = true, strcpy(two[1].reset, "resets in 4d 5h"), strcpy(two[1].pace, "Used up in 1d 19h");
+        ui.limits(two, 1);
+        break;
+      }
       case 248: ui.claudeTalk(false, 0, 0, "One moment", true, 300); break;
       case 247: {
         const int order[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};

@@ -60,6 +60,10 @@ Hold the button on the Claude page and ask something: a Claude on your PC answer
 for permission from any session come up over whatever the knob shows. It works over USB, and over Tailscale when the knob is on Wi-Fi
 somewhere else. It needs some setting up: see [docs/claude.md](docs/claude.md).
 
+Tap the bottom of the page for your sessions, the ones that wait for you first. A session shows how full its context is, its cost and its model
+(these come from claude-manager); hold the button there to ask about that one. Background sessions can be stopped. The first row, **Usage**, shows
+both limits, and where they are heading at the present rate.
+
 ### The menu's order
 
 In the menu, hold a shortcut until it lifts, then drag it onto another: the two swap places. The knob remembers it.
