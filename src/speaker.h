@@ -80,7 +80,7 @@ class Speaker {
   }
 
   // A sound, from another task: open waits for the speaker and says whether it is there, write waits for room, close for the end.
-  bool open(int rate, int channels, const volatile bool &stop) {
+  bool open(int rate, int channels, const volatile bool &stop, bool far = false) {
     if (!ready()) return false;
     soundOpen = true;
     failedAt = tryAt = 0;
@@ -88,7 +88,7 @@ class Speaker {
     while (link != CONNECTED && !stop && ready() && millis() - began < 20000) prepare(), delay(20);
     if (link != CONNECTED || stop) return soundOpen = false;
     taken = sent = 0, finished = false;
-    window = min(48 * 1024, max(rate * channels * 2 * 2 / 5, 4 * PACKET));  // under half a second on the way, so that a pause is soon heard
+    window = min(48 * 1024, far ? 48 * 1024 : max(rate * channels * 2 * 2 / 5, 4 * PACKET));  // under half a second on the way, so that a pause is soon heard; far: as much as it holds, against the radio's holes
     say("sound %d %d", rate, channels);
     return true;
   }

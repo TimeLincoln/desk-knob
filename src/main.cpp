@@ -1073,7 +1073,7 @@ void readTask(void *) {
     delay(10);
     if (millis() - since > 10000) good = false;
   }
-  if (good && !readStop) good = speaker.open(readRate, 1, readStop);
+  if (good && !readStop) good = speaker.open(readRate, 1, readStop, true);
   if (good && !readStop) {
     while (good && !readStop) {
       const uint32_t waiting = readIn - readOut;

@@ -32,7 +32,7 @@ extern "C" bool btClassicInUse(void) { return true; }
 constexpr int DAC_MUTE = 32;                    // low keeps the headphone output silent; this chip doesn't use it
 constexpr int RATE = 44100;
 constexpr int LINK_RX = 18, LINK_TX = 23, LINK_BAUD = 2000000;  // to the main chip
-constexpr int VERSION = 4;
+constexpr int VERSION = 5;
 constexpr size_t ROOM = 48 * 1024;              // sound waiting to be played
 constexpr uint32_t IDLE_MS = 60000;             // with nothing connected and no command for this long, Bluetooth goes off and the chip sleeps
 
@@ -115,6 +115,9 @@ void fillSound(int16_t *out, int frames) {
   }
 }
 
+constexpr int FADE = RATE / 25;
+volatile int fadeLeft = 0;     // frames until a sound that is cut short is silent
+volatile uint32_t cutAt = 0;   // then the stream ends, once the speaker has played that
 int32_t fill(uint8_t *data, int32_t length) {
   if (!data || length <= 0) return 0;           // the stream is being emptied
   const uint32_t now = millis();
@@ -124,6 +127,15 @@ int32_t fill(uint8_t *data, int32_t length) {
   const int frames = length / 4;
   if (soundOpen) {
     fillSound(out, frames);
+    if (fadeLeft) {
+      int left = fadeLeft;
+      for (int i = 0; i < frames; i++) {
+        for (int c = 0; c < 2; c++) out[2 * i + c] = out[2 * i + c] * left / FADE;
+        if (left) left--;
+      }
+      fadeLeft = left;
+      if (!left) soundOpen = soundEnding = false;
+    }
     asked = asked + frames;
     return length;
   }
@@ -157,11 +169,13 @@ void play(std::initializer_list<Note> list) {
   int n = 0;
   for (const Note &note : list) notes[n++] = note;
   noteNow = 0, noteAt = 0, phase = 0, playDone = false, asked = 0, gaps = 0, lastAsk = 0;
+  cutAt = 0, fadeLeft = 0;
   noteCount = n;
   say("PLAY start");
   streamOn();
 }
 bool soundBegin(int rate, int channels) {
+  cutAt = 0, fadeLeft = 0;
   if (state != CONNECTED) { say("ERROR not connected"); return false; }
   if (rate < 8000 || rate > 48000 || channels < 1 || channels > 2) { say("ERROR sound"); return false; }
   soundOpen = false, noteCount = 0, alarmOn = false, playDone = false;
@@ -276,6 +290,7 @@ bool bluetoothOn() {
   if (!btStartMode(BT_MODE_CLASSIC_BT)) { say("ERROR radio did not start"); return false; }
   if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_UNINITIALIZED) e = esp_bluedroid_init();
   if (e == ESP_OK) e = esp_bluedroid_enable();
+  if (esp_bredr_tx_power_set(ESP_PWR_LVL_N0, ESP_PWR_LVL_P9) != ESP_OK) say("ERROR power");  // all it has: Wi-Fi is sent right beside it
   if (e != ESP_OK) { say("ERROR Bluetooth did not start: %s", esp_err_to_name(e)); return false; }
   esp_bt_gap_set_device_name("Desk Knob Sound");
   esp_bt_gap_register_callback(onGap);
@@ -401,8 +416,10 @@ void command(char *line, bool usb) {
     if (state != CONNECTED) return say("ERROR not connected");
     esp_avrc_ct_send_set_absolute_volume_cmd(1, constrain(atoi(rest), 0, 100) * 127 / 100);
   } else if (is("stop")) {
-    noteCount = 0, alarmOn = false, soundOpen = soundEnding = false;
-    if (streaming) esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_SUSPEND);
+    noteCount = 0, alarmOn = false;
+    if (soundOpen && soundRuns && streaming) fadeLeft = FADE;
+    else soundOpen = soundEnding = false;
+    cutAt = millis() | 1;
   } else if (is("disconnect")) {
     if (state == CONNECTED || state == CONNECTING) esp_a2d_source_disconnect(peer);
   } else if (is("forget")) {
@@ -496,6 +513,10 @@ void loop() {
   if (startWanted) {
     startWanted = false;
     esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START);
+  }
+  if (cutAt && millis() - cutAt > 400) {
+    cutAt = 0, fadeLeft = 0, soundOpen = soundEnding = false;
+    if (streaming) esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_SUSPEND);
   }
   static uint32_t doneAt = 0;
   if (playDone) {
