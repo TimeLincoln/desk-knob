@@ -69,6 +69,9 @@ def tidy(text, most=4000):
     return "".join(c if c == "\x1e" or c.isprintable() else " " for c in text.replace("\n", "\x1e"))[:most]
 
 
+TONE = "\x01tone "
+
+
 def spoken(text):
     """An answer as it should be read aloud."""
     text = re.sub(r"```.*?(```|\Z)", "\n", text, flags=re.S)  # code is for the eyes
@@ -121,6 +124,9 @@ class Reading:
 
 def say_aloud(text):
     """The sound's rate, and a program that writes the sound (16 bit, one channel) as it is made, on this computer."""
+    if text.startswith(TONE):  # to listen for faults: a steady note, so everything else that is heard is one
+        code = "import math,struct,sys\nfor i in range(22050*int(sys.argv[1])): sys.stdout.buffer.write(struct.pack('<h', int(8000*math.sin(i*2*math.pi*441/22050))))"
+        return 22050, subprocess.Popen([sys.executable, "-c", code, text[len(TONE):]], stdout=subprocess.PIPE)
     model = next(os.path.join(VOICE, f) for f in sorted(os.listdir(VOICE)) if f.endswith(".onnx"))
     with open(model + ".json") as f:
         rate = json.load(f)["audio"]["sample_rate"]
@@ -263,6 +269,7 @@ class Agent:
 class Service:
     def __init__(self):
         self.aloud, self.to_say, self.aloud_to, self.saying = "", None, {}, threading.Lock()  # the answer in words to be read aloud; for which knob it is being read
+        self.how = ""  # what the knob told of the last one
         self.lock = threading.RLock()
         self.links, self.asked = [], {}
         self.state, self.note, self.heard, self.answer = "idle", "", "", ""
@@ -293,17 +300,28 @@ class Service:
             self.say(line)
 
     def say_this(self, text):
-        """Has a text read aloud, after what is being read now."""
+        """Has a text read aloud, after what is being read now, and tells how that went."""
         with self.saying:
-            self.to_say = spoken(text)
-            for n in range(900):  # a knob that is still saying something, or is busy, doesn't take it up: asked again
-                if n % 10 == 0:
-                    self.say("KP go")
-                time.sleep(0.1)
-                if self.to_say is None:
-                    return "speaking"
+            how = self.say_once(text)
+            return self.say_once(text) if how.startswith("failed") else how
+
+    def say_once(self, text):
+        self.to_say = text if text.startswith(TONE) else spoken(text)
+        for n in range(900):  # a knob that is still saying something, or is busy, doesn't take it up: asked again
+            if n % 10 == 0:
+                self.say("KP go")
+            time.sleep(0.1)
+            if self.to_say is None:
+                break
+        else:
             self.to_say = None
-        return "nobody is listening: no knob, no speaker, or it is busy"
+            return "nobody is listening: no knob, no speaker, or it is busy"
+        self.how = "no word from the knob"
+        for _ in range(1800):
+            time.sleep(0.1)
+            if not self.aloud_to:
+                break
+        return self.how
 
     # the list of sessions
     def look(self, most_age=4):
@@ -425,8 +443,12 @@ class Service:
                     self.aloud_to[link] = Reading(link, text)
                 else:
                     link.send("KP 0")
-            elif now and rest.isdigit():
-                now.more(int(rest)) if rest != "0" else self.aloud_to.pop(link).stop()
+            elif now and rest.isdigit() and rest != "0":
+                now.more(int(rest))
+            elif now:  # "0" and how it went
+                self.aloud_to.pop(link).stop()
+                self.how = rest[2:]
+                print("read aloud:", self.how, flush=True)
         elif what == "KF":
             threading.Thread(target=self.stop_session, args=(rest,), daemon=True).start()
         elif what == "KR":
@@ -658,12 +680,14 @@ def say_on_knob(text):
         c.sendall(b"SAY " + json.dumps(text).encode() + b"\n")
         answer = c.makefile().readline().strip()
     print(answer)
-    return 0 if answer == "speaking" else 1
+    return 0 if answer.startswith("played") else 1
 
 
 def main():
     if sys.argv[1:2] == ["say"]:
         sys.exit(say_on_knob(" ".join(sys.argv[2:]) or sys.stdin.read()))
+    if sys.argv[1:2] == ["tone"]:  # for testing: a note of so many seconds
+        sys.exit(say_on_knob(TONE + str(int(sys.argv[2]))))
     service = Service()
 
     def end(*_):

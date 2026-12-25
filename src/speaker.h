@@ -22,6 +22,8 @@ class Speaker {
   bool aloud = true;       // the assistant's answers are read on it
   bool echo = false;        // for tests: what the second chip says goes to the computer
   int version = 0;
+  int wifiChannel = 0;      // that this chip uses: Bluetooth keeps out of it
+  char report[80] = "";     // how the last sound went
 
   void begin(Preferences &p) {
     prefs = &p;
@@ -83,7 +85,7 @@ class Speaker {
     soundOpen = true;
     failedAt = tryAt = 0;
     const uint32_t began = millis();
-    while (link != CONNECTED && !stop && ready() && millis() - began < 12000 && !(failedAt && millis() - began > 6000)) prepare(), delay(20);
+    while (link != CONNECTED && !stop && ready() && millis() - began < 20000) prepare(), delay(20);
     if (link != CONNECTED || stop) return soundOpen = false;
     taken = sent = 0, finished = false;
     window = min(48 * 1024, max(rate * channels * 2 * 2 / 5, 4 * PACKET));  // under half a second on the way, so that a pause is soon heard
@@ -158,6 +160,7 @@ class Speaker {
     }
     if (scanWanted && link != CONNECTING) scanWanted = false, scanning = changed = true, scanAt = now, say("scan");
     if (scanning && ago(now, scanAt) > 20000) scanning = false, changed = true;
+    if (version >= 4 && wifiChannel != channelSaid && link == CONNECTED) channelSaid = wifiChannel, say("avoid %d", wifiChannel);
     if (link == CONNECTED) {
       if (!wanted) {
         if (ago(now, droppedAt) > 3000) droppedAt = now, say("disconnect");
@@ -223,7 +226,7 @@ class Speaker {
   volatile bool finished = false;
   volatile uint32_t taken = 0, wantedAt = 0, tryAt = 0, failedAt = 0;
   uint32_t sent = 0, window = 0, volumeAt = 1, volumeSentAt = 0, scanAt = 0, droppedAt = 0, helloAt = 0, helloFrom = 0;
-  int volumeSent = -1, lineLength = 0, updateAnswer = 0;
+  int channelSaid = 0, volumeSent = -1, lineLength = 0, updateAnswer = 0;
   char address[18] = "", label[32] = "", forgetting[18] = "", line[120], raw[80] = "";
 
   void forgetWishes() { alarmWanted = chimeWanted = false, wantedAt = 0; }
@@ -268,6 +271,7 @@ class Speaker {
       if (link == ASLEEP) link = IDLE;
       news = true;
     } else if (starts("READY")) {  // it (re)started
+      channelSaid = 0;
       if (link >= CONNECTING) lost();
       awake = true, missing = false, link = IDLE;
     } else if (starts("SLEEP")) awake = false, link = ASLEEP, scanning = false, news = true;
@@ -276,7 +280,7 @@ class Speaker {
     else if (starts("STATE")) lost();
     else if (starts("ERROR busy")) dropWanted = true, droppedAt = 0, link = CONNECTED, tryAt = 0;  // it has another one: that goes first
     else if (starts("REMOTE ")) remoteUp = s[8] == 'n';
-    else if (starts("PLAY done")) finished = true;
+    else if (starts("PLAY done")) strlcpy(report, s + 9, sizeof report), finished = true;
     else if (starts("SCAN done")) scanning = false, news = true;
     else if (starts("UPDATE")) updateAnswer = starts("UPDATE start") ? 1 : starts("UPDATE ok") ? 2 : -1;
     else if (starts("SPEAKER ") && strlen(s) > 27) {

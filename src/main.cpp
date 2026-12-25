@@ -1055,9 +1055,10 @@ void noteCame() {
 
 bool agentChosen = false;  // an assistant was chosen on the computer: kept, for the Tailscale login while away
 // An answer read aloud: the computer makes the sound and sends it as it is asked for, and a task hands it to the speaker.
-constexpr size_t READ_BLOCK = 720, READ_ROOM = 256 * READ_BLOCK;  // a line's worth, by a number of its own; a line that is lost is a moment of silence
-constexpr uint32_t READ_ASK = 3 * READ_BLOCK, READ_AHEAD = 2 * READ_ASK;  // at most this is on its way: more than the USB buffer (8 KB of text) holds would be lost while the screen is drawn
+constexpr size_t READ_BLOCK = 720, READ_ROOM = 1456 * READ_BLOCK;  // a line's worth, by a number of its own; a line that is lost is a moment of silence
+uint32_t READ_ASK() { return (claudeVia == VIA_USB ? 3 : 24) * READ_BLOCK; }  // half of what may be on its way. Over the air nothing is lost, and the sooner it is all here the less the Wi-Fi disturbs the Bluetooth. By USB more than the USB buffer (8 KB of text) holds would be lost while the screen is drawn
 unsigned readLost = 0;
+const char *volatile readHow = "";  // how it went: played, stopped (here), failed (no speaker, or the sound stayed away)
 uint8_t *readStore = nullptr;
 volatile uint32_t readIn = 0, readOut = 0;
 uint32_t readAsked = 0;
@@ -1072,7 +1073,8 @@ void readTask(void *) {
     delay(10);
     if (millis() - since > 10000) good = false;
   }
-  if (good && !readStop && speaker.open(readRate, 1, readStop)) {
+  if (good && !readStop) good = speaker.open(readRate, 1, readStop);
+  if (good && !readStop) {
     while (good && !readStop) {
       const uint32_t waiting = readIn - readOut;
       if (!waiting && readEnded) break;
@@ -1088,6 +1090,7 @@ void readTask(void *) {
     }
     speaker.close(readStop || !good);
   }
+  readHow = readStop ? "stopped" : good ? "played" : "failed";
   readStop = true;
   reading = false;
   vTaskDeleteWithCaps(nullptr);
@@ -1096,7 +1099,7 @@ void readAloud() {
   if (reading || !speaker.ready() || !speaker.aloud || memoBusy || playBusy || ringing) return;
   if (!readStore) readStore = (uint8_t *)ps_malloc(READ_ROOM);
   if (!readStore) return;
-  readLost = 0, readIn = readOut = readAsked = readRate = 0, readEnded = readStop = false;
+  speaker.report[0] = 0, readLost = 0, readIn = readOut = readAsked = readRate = 0, readEnded = readStop = false;
   reading = true;
   if (xTaskCreatePinnedToCoreWithCaps(readTask, "read", 6144, nullptr, 3, nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
     reading = false;
@@ -1108,18 +1111,22 @@ void readTick() {
   static bool told = true;
   if (reading) told = false;
   if (!reading) {
-    if (!told) told = true, claudeSend("KP 0");
+    if (!told) {
+      char line[100];
+      snprintf(line, sizeof line, "KP 0 %s, %u lost%s", readHow, readLost, speaker.report);
+      told = true, claudeSend(line);
+    }
     return;
   }
   if (memoBusy || playBusy || ringing || !speaker.aloud || !claude->online) readStop = true;
   static uint32_t movedAt = 0, was = 0;
   if (readIn != was || !readRate) was = readIn, movedAt = millis();
   if (millis() - movedAt > 700 && readAsked != readIn) readAsked = readIn, movedAt = millis();  // what was asked for was lost
-  if (readRate && !readEnded && !readStop && readAsked - readOut + READ_ASK <= READ_ROOM && readAsked - readIn + READ_ASK <= READ_AHEAD) {
+  if (readRate && !readEnded && !readStop && readAsked - readOut + READ_ASK() <= READ_ROOM && readAsked - readIn + READ_ASK() <= 2 * READ_ASK()) {
     char line[16];
-    snprintf(line, sizeof line, "KP %u", (unsigned)READ_ASK);
+    snprintf(line, sizeof line, "KP %u", (unsigned)READ_ASK());
     claudeSend(line);
-    readAsked += READ_ASK;
+    readAsked += READ_ASK();
   }
 }
 void readLine(const char *line) {  // KP <rate>, KP end <blocks>, KP 0 (it can't), KW <number> <sound>
@@ -4304,6 +4311,7 @@ void loop() {
   static uint32_t soonAt = 0;
   if (millis() - soonAt > 1000 && !checking) {  // connected a little ahead of a timer or an alarm
     soonAt = millis();
+    speaker.wifiChannel = net.state() == NET_ONLINE ? WiFi.channel() : 0;
     const uint32_t next = alarms.next(epochNow(), net.zoneSeconds());
     if ((timerRunning && timerSeconds() <= 12) || (next && next - epochNow() <= 12)) speaker.prepare();
   }

@@ -10,6 +10,7 @@
 //   sound <rate> <channels>  16-bit sound follows in packets; end closes it -> TAKEN <bytes>, as it is played; PLAY done
 //   volume <0-100>  the speaker's own volume          -> VOLUME <0-100> when it confirms
 //   update <bytes>  new firmware follows in packets   -> TAKEN <bytes>; UPDATE ok, and it restarts, or UPDATE failed
+//   avoid <1-13>    the Wi-Fi channel in use beside it, whose part of the band Bluetooth then leaves alone; 0: none
 //   stop, disconnect, forget [addr], off, status, baud <rate> (USB only)
 // A packet: 0x01, length (2 bytes, low first, at most 1024), sum of the bytes (1), the bytes. For a sound, at most ROOM bytes may be on
 // the way; for an update one packet, as the chip is deaf while it writes its flash.
@@ -31,7 +32,7 @@ extern "C" bool btClassicInUse(void) { return true; }
 constexpr int DAC_MUTE = 32;                    // low keeps the headphone output silent; this chip doesn't use it
 constexpr int RATE = 44100;
 constexpr int LINK_RX = 18, LINK_TX = 23, LINK_BAUD = 2000000;  // to the main chip
-constexpr int VERSION = 3;
+constexpr int VERSION = 4;
 constexpr size_t ROOM = 48 * 1024;              // sound waiting to be played
 constexpr uint32_t IDLE_MS = 60000;             // with nothing connected and no command for this long, Bluetooth goes off and the chip sleeps
 
@@ -255,6 +256,19 @@ void onRemote(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *p) {
   }
 }
 
+int avoided = 0;
+void avoid() {                                  // 79 channels of 1 MHz from 2402; a Wi-Fi one is about 20 wide
+  if (state == OFF) return;
+  esp_bt_gap_afh_channels use;
+  memset(use, 0xff, sizeof use);
+  use[9] = 0x7f;
+  const int middle = 2412 + 5 * (avoided - 1) - 2402;
+  if (avoided)
+    for (int c = max(middle - 11, 0); c <= min(middle + 11, 78); c++) use[c / 8] &= ~(1 << c % 8);
+  const esp_err_t e = esp_bt_gap_set_afh_channels(use);
+  say("AVOID %d %s", avoided, esp_err_to_name(e));
+}
+
 // ---- Bluetooth on and off
 bool bluetoothOn() {
   if (state != OFF) return true;
@@ -276,6 +290,7 @@ bool bluetoothOn() {
   esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);  // nobody can find it or connect to it
   delay(300);
   state = IDLE;
+  if (avoided) avoid();
   return true;
 }
 void bluetoothOff() {
@@ -379,6 +394,9 @@ void command(char *line, bool usb) {
     play({{659.3f, 0.25f}, {784.0f, 0.25f}, {1046.5f, 0.6f}});
   } else if (is("tone")) {
     play({{440, constrain(rest ? (float)atof(rest) : 3.0f, 0.2f, 60.0f)}});
+  } else if (is("avoid") && rest) {
+    avoided = constrain(atoi(rest), 0, 13);
+    avoid();
   } else if (is("volume") && rest) {
     if (state != CONNECTED) return say("ERROR not connected");
     esp_avrc_ct_send_set_absolute_volume_cmd(1, constrain(atoi(rest), 0, 100) * 127 / 100);
@@ -486,7 +504,7 @@ void loop() {
   }
   if (doneAt && millis() - doneAt > 700) {      // the speaker still has some of the sound to play
     doneAt = 0;
-    say("PLAY done, %u samples, %u gaps", (unsigned)asked, (unsigned)gaps);
+    say("PLAY done, %u samples, %u gaps, %u shortages, %u damaged", (unsigned)asked, (unsigned)gaps, (unsigned)shortages, damaged);
     if (!soundOpen && !alarmOn && noteNow >= noteCount && streaming) esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_SUSPEND);
   }
   if ((state == OFF || state == IDLE) && !scanning && millis() - lastCommand > IDLE_MS) {

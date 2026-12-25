@@ -108,8 +108,8 @@ assert not s.aloud_to
 s.give("Sent to web app."), k.take(), s.line(k, "KP")
 assert k.take() == ["KP 0"]
 import threading
-k.take(), threading.Timer(0.3, lambda: s.line(k, "KP")).start()
-assert s.say_this("**Hello**") == "speaking" and k.take()[0] == "KP go" and s.to_say is None
+k.take(), threading.Timer(0.3, lambda: s.line(k, "KP")).start(), threading.Timer(1, lambda: s.line(k, "KP 0 played, 0 lost")).start()
+assert s.say_this("**Hello**") == "played, 0 lost" and k.take()[0] == "KP go" and s.to_say is None
 s.line(k, "KP 0"), time.sleep(0.2), k.take()
 knob_config.change(lambda c: c.update(assistant="none"))
 s.choose()
