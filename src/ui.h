@@ -818,7 +818,7 @@ class Ui {
         centered(kTiny, cy - 4, names[i], away < 0.3f ? rgb(70, 72, 80) : GREY);
         ticker(kSmall, 180, cy + 20, values[i], w - 2 * h - 10, away < 0.3f ? INK : WHITE);
       } else {
-        ticker(kTiny, 180, cy + 6, names[i], w - 2 * h - 4, ink);  // only its name until it is in the middle
+        ticker(kTiny, 180, cy + 6, names[i], w - 2 * h - 4, ink, false);  // only its name until it is in the middle
       }
     }
   }
@@ -853,7 +853,7 @@ class Ui {
         box(lx - 7 * s, cy - 1 * s, 14 * s, 11 * s, 2.5f * s, ink);
         arc(lx, cy - 1 * s, 4.5f * s, 2 * s, 270, 180, ink);
       }
-      ticker(middle ? kSmall : kTiny, 180, cy + (middle ? 8 : 6), names[i], w - 2 * h - 4, ink);
+      ticker(middle ? kSmall : kTiny, 180, cy + (middle ? 8 : 6), names[i], w - 2 * h - 4, ink, middle);
     }
   }
 
@@ -1208,7 +1208,7 @@ class Ui {
       (void)textX;
       const int mid = x0 + (rows[i].icon ? h + 6 : h / 2 + 6) + (room) / 2;
       auto centredAt = [&](const Font &f, int baseline, const char *t, uint16_t c) {
-        ticker(f, mid, baseline, t, room, c);
+        ticker(f, mid, baseline, t, room, c, middle);
       };
       if (middle) {
         centredAt(kTiny, cy - 4, rows[i].name, away < 0.3f || rows[i].lifted ? rgb(70, 72, 80) : GREY);
@@ -1589,7 +1589,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
       text(kTiny, x0 + w - h / 2 - lw + 4, cy + 6, length, away < 0.3f ? INK : GREY);
       const Font &f = middle ? kSmall : kTiny;
       const int room = w - h - lw - 18, wide = width(f, titles[i]);
-      ticker(f, left + (wide < room ? wide : room) / 2, cy + (middle ? 8 : 6), titles[i], room, ink);
+      ticker(f, left + (wide < room ? wide : room) / 2, cy + (middle ? 8 : 6), titles[i], room, ink, middle);
     }
   }
 
@@ -2046,7 +2046,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
       box(x, cy - h / 2, w, h, 24, lit(CARD));
       appIcon(list[i], x + 36, cy, 22, there);
       const int room = w - 84 - (list[i].seen ? 0 : 8), wide = width(kSmall, list[i].title);
-      ticker(kSmall, x + 70 + (wide < room ? wide : room) / 2, cy + 8, list[i].title, room, lit(list[i].seen ? GREY : WHITE));
+      ticker(kSmall, x + 70 + (wide < room ? wide : room) / 2, cy + 8, list[i].title, room, lit(list[i].seen ? GREY : WHITE), fabsf(row) < 0.5f);  // the upper one is the one the knob is on
       if (!list[i].seen) disc(x + w - 13, cy, 4, lit(LAVENDER));  // not read yet
     }
     const int top = lroundf(scroll), more = count - top - 2;
@@ -2562,12 +2562,12 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   // Text in the middle of a button. Too long for it: it stands a moment, then runs to the left, round and round.
   static inline uint32_t tickMs = 0;    // how long the list has stood still
   static inline bool ticking = false;  // something runs: draw again soon
-  void ticker(const Font &f, int middle, int baseline, const char *s, int room, uint16_t color) {
+  void ticker(const Font &f, int middle, int baseline, const char *s, int room, uint16_t color, bool runs = true) {  // runs: in a list, only the one that is selected
     const int w = width(f, s);
     if (w <= room) return text(f, middle - w / 2, baseline, s, color);
     constexpr int GAP = 34, STAND = 1400, PER_S = 38;
-    const uint32_t cycle = STAND + (w + GAP) * 1000 / PER_S, at = tickMs % cycle;
-    ticking = true;
+    const uint32_t cycle = STAND + (w + GAP) * 1000 / PER_S, at = runs ? tickMs % cycle : 0;
+    if (runs) ticking = true;
     running(f, middle - room / 2 + 7, baseline, s, room - 7, at < STAND ? 0 : (at - STAND) * PER_S / 1000, w + GAP, color);
   }
   void running(const Font &f, int x, int baseline, const char *s, int room, int gone, int again, uint16_t color) {
