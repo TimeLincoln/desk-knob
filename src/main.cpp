@@ -626,7 +626,8 @@ extern bool clockUnderReady;
 struct { uint32_t startedMs = 0, shownMs = 0, doneMs = 0, pictures = 0, slowest = 0; } boot;
 bool alarmListShown() { return page == PAGE_HOME && timerView && alarmTab && !alarmEditing; }
 void alarmsChanged(int row = -1) {  // saved, and the list stands on that one
-  settings.putBytes("alarms", &alarms.at, sizeof(Alarm) * alarms.count);
+  if (alarms.count) settings.putBytes("alarms", &alarms.at, sizeof(Alarm) * alarms.count);
+  else settings.remove("alarms");  // nothing is written for a length of 0, which would leave the last one there
   if (row >= 0) alarmSelected = row, alarmScroll = row, alarmGlide = Glide();
   alarmSelected = constrain(alarmSelected, 0, alarms.count);
   clockUnderReady = tabReady = false;
@@ -2821,6 +2822,7 @@ bool alarmTap(int x, int y) {
     const int hit = Ui::alarmEditHit(x, y, net.is24Hour());
     if (hit == 0 || hit == 1) alarmField = hit;
     else if (hit >= 2 && hit <= 8) alarmDraft.days ^= 1 << (hit - 2);
+    else if (hit == 10) alarmDraft.hour = (alarmDraft.hour + 12) % 24;
     else if (hit == 9) {
       alarmDraft.on = 1;
       alarmEditing = false;

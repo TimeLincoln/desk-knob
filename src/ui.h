@@ -634,48 +634,69 @@ class Ui {
     const float on = fmaxf(0, fminf(1, at));
     const int split = first + 2 * TABS_PAD;
     box(x, y, 360 - 2 * x, h, h / 2, CARD);
-    box(x + 2 + lroundf(on * (split - 2)), y + 2, lroundf(split + on * (second - first)) - 2, h - 4, h / 2 - 2, CREAM);
+    box(x + 2 + lroundf(on * (split - 2)), y + 2, lroundf(split + on * (second - first)) - 2, h - 4, h / 2 - 2, WHITE);
     text(kTiny, x + TABS_PAD, y + 20, "Timer", mix(INK, GREY, (int)(255 * on)));
     text(kTiny, x + split + TABS_PAD, y + 20, "Alarms", mix(GREY, INK, (int)(255 * on)));
   }
   static int timerTabHit(int x, int y) { return y > 78 || abs(x - 180) > 92 ? -1 : x > tabsLeft() + width(kTiny, "Timer") + 2 * TABS_PAD; }
   void onlyRows(int from, int to) { top = from, bottom = to; }
 
-  // Setting an alarm. field: what the ring turns, 0 the hour, 1 the minutes.
-  static constexpr int DAY_Y = 212, DAY_STEP = 40, ALARM_SAVE_Y = 292;
+  // Setting an alarm, all of it centred: the time, before or after noon, the days, Save. field: what the ring turns, 0 the hour, 1 the minutes.
+  static constexpr int ALARM_TIME_Y = 105, ALARM_HALF_Y = 166, DAY_Y = 206, DAY_STEP = 40, ALARM_SAVE_Y = 292;
+  static constexpr float ALARM_K = 0.88f;  // of the clock's digits, which are 71 high
+  // Where the drawn part of a glyph is, without the faint edge round it: columns and rows from where it is written.
+  struct Ink { int left = 999, top = 999, right = -999, bottom = -999; };
+  static Ink ink(const Font &f, char c) {
+    Ink i;
+    const char s[2] = {c, 0}, *p = s;
+    const Glyph *g = find(f, next(p));
+    if (!g) return Ink{0, 0, 0, 0};
+    for (int y = 0; y < g->h; y++)
+      for (int x = 0; x < g->w; x++)
+        if (f.data[g->offset + y * g->w + x] > 127) i.left = least(i.left, g->ox + x), i.right = most(i.right, g->ox + x + 1), i.top = least(i.top, g->oy + y), i.bottom = most(i.bottom, g->oy + y + 1);
+    return i;
+  }
   void alarmEdit(const Alarm &a, int field, bool clock24) {
+    constexpr int PAD = 14, GAP = 28;  // round the widest number, 00, on all sides; between the two boxes, for the colon
     clear();
-    fitted(kTiny, 44, a.label[0] ? a.label : a.id ? "Alarm" : "New alarm", 190, GREY);
-    char h[4], m[4];
-    snprintf(h, sizeof h, "%d", clock24 || a.hour % 12 ? (clock24 ? a.hour : a.hour % 12) : 12);
-    snprintf(m, sizeof m, "%02d", a.minute);
-    const char *half = clock24 ? "" : a.hour < 12 ? "AM" : "PM";
-    const int each = width(kNumber, "00") + 8;  // the boxes stay where they are while the numbers change
-    const int total = 2 * each + 14 + (half[0] ? 6 + width(kTiny, half) : 0), x = 180 - total / 2;
+    fitted(kTiny, 43, a.label[0] ? a.label : a.id ? "Edit alarm" : "New alarm", 180, GREY);
+    char n[2][4];
+    snprintf(n[0], sizeof n[0], "%d", clock24 ? a.hour % 24 : a.hour % 12 ? a.hour % 12 : 12);
+    snprintf(n[1], sizeof n[1], "%02d", a.minute % 60);
+    const Ink zero = ink(kClock, '0');  // as high as all of them
+    const int cy = ALARM_TIME_Y + (clock24 ? 13 : 0);  // without the line for noon the time takes its room
+    const int base = cy - lroundf((zero.top + zero.bottom) * ALARM_K / 2);
+    const int boxW = lroundf((width(kClock, "0") + zero.right - zero.left) * ALARM_K) + 2 * PAD, boxH = lroundf((zero.bottom - zero.top) * ALARM_K) + 2 * PAD;
     for (int i = 0; i < 2; i++) {
-      const int left = x + i * (each + 14);
-      if (i == field) box(left, 80, each, 82, 24, CHIP);
-      centeredAt(kNumber, left + each / 2, 144, i ? m : h, i == field ? WHITE : GREY);
+      const int cx = 180 + (i ? 1 : -1) * (GAP + boxW) / 2;
+      const char last[2] = {n[i][strlen(n[i]) - 1], 0};
+      const float from = ink(kClock, n[i][0]).left, to = width(kClock, n[i]) - width(kClock, last) + ink(kClock, last[0]).right;  // what is drawn of it
+      if (i == field) box(cx - boxW / 2, cy - boxH / 2, boxW, boxH, 26, CHIP);
+      textScaled(kClock, cx - lroundf((from + to) * ALARM_K / 2), base, n[i], i == field ? WHITE : GREY, ALARM_K);
     }
-    disc(x + each + 7, 110, 4, GREY);
-    disc(x + each + 7, 134, 4, GREY);
-    if (half[0]) text(kTiny, x + 2 * each + 20, 144, half, GREY);
+    textScaled(kClock, 180 - lroundf(width(kClock, ":") * ALARM_K / 2), base, ":", GREY, ALARM_K);
+    if (!clock24) {
+      const uint16_t dark = rgb(96, 92, 104);
+      centeredAt(kTiny, 180 - 20, ALARM_HALF_Y + 6, "AM", a.hour < 12 ? CREAM : dark);
+      centeredAt(kTiny, 180 + 20, ALARM_HALF_Y + 6, "PM", a.hour < 12 ? dark : CREAM);
+    }
     for (int i = 0; i < 7; i++) {
       const bool on = a.days >> i & 1;
       const char letter[2] = {"MTWTFSS"[i], 0};
-      disc(180 + (i - 3) * DAY_STEP, DAY_Y, 17, on ? LAVENDER : TRACK);
+      disc(180 + (i - 3) * DAY_STEP, DAY_Y, 17, on ? LAVENDER : CARD);
       centeredAt(kTiny, 180 + (i - 3) * DAY_STEP, DAY_Y + 6, letter, on ? INK : WHITE);
     }
-    char t[40];
-    fitted(kTiny, 254, Alarms::daysText(a.days, t, sizeof t), 270, GREY);
-    box(180 - 62, ALARM_SAVE_Y - 23, 124, 46, 23, CREAM);
+    char days[40];
+    fitted(kTiny, 248, Alarms::daysText(a.days, days, sizeof days), 270, GREY);
+    box(180 - 60, ALARM_SAVE_Y - 22, 120, 44, 22, CREAM);
     centered(kSmall, ALARM_SAVE_Y + 8, "Save", INK);
   }
-  // 0 the hour, 1 the minutes, 2 to 8 the days, 9 Save, or -1.
+  // 0 the hour, 1 the minutes, 2 to 8 the days, 9 Save, 10 the other side of noon, or -1.
   static int alarmEditHit(int x, int y, bool clock24) {
-    if (y > 66 && y < 170) return x > (clock24 ? 180 : 164);
+    if (y > 50 && y < (clock24 ? 174 : 152)) return x > 180;
+    if (!clock24 && y >= 152 && y < 182) return abs(x - 180) < 60 ? 10 : -1;
     if (abs(y - DAY_Y) < 24 && abs(x - 180) < 7 * DAY_STEP / 2) return 2 + (x - 180 + 7 * DAY_STEP / 2) / DAY_STEP;
-    return abs(y - ALARM_SAVE_Y) < 30 && abs(x - 180) < 80 ? 9 : -1;
+    return abs(y - ALARM_SAVE_Y) < 32 && abs(x - 180) < 80 ? 9 : -1;
   }
 
   void timer(int seconds, int total, bool started, bool running) {
