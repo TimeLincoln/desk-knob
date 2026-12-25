@@ -386,6 +386,15 @@ def main():
     knob_assistant.main()
 
 
+def connected():
+    """Whether Claude Code asks on the knob (the hook below is in its settings)."""
+    try:
+        with open(os.path.expanduser("~/.claude/settings.json")) as f:
+            return "desk-knob/knob_claude.py hook" in f.read()
+    except OSError:
+        return False
+
+
 def connect(on):
     """Add the hook to Claude Code's settings, or take it out; the rest of the file stays as it is."""
     path = os.path.expanduser("~/.claude/settings.json")

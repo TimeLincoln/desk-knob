@@ -669,7 +669,7 @@ class Claude:
 class Device:
     """The knob's own settings, Wi-Fi and Bluetooth, as it reports them. The settings app asks ("device", "set NAME<tab>VALUE") and reads
     the answer from knob_config.DEVICE."""
-    NAMES = "time24|fahrenheit|usbtop|usage|notify|btfirst|place|wifi|scan|bt|pairing|btphone|unbond"
+    NAMES = "time24|fahrenheit|usbtop|usage|notify|btfirst|links|place|wifi|scan|bt|pairing|btphone|unbond"
 
     def __init__(self, send):
         self.send = send
@@ -835,7 +835,7 @@ class Program:
         fd = self.lan.take() if self.lan else None
         if fd is None:
             return
-        if self.fd is not None and not self.wireless:
+        if self.fd is not None and not self.wireless and not self.wifi_first():
             return os.close(fd)  # the one on USB goes first
         if self.fd is not None:
             self.disconnected()
@@ -843,6 +843,11 @@ class Program:
         self.fd, self.wireless, self.inbox, self.cover_sent = fd, True, b"", None
         print("knob connected over the network", flush=True)
         self.device.connected(True, wireless=True)
+
+    def wifi_first(self):
+        """Whether the knob wants Wi-Fi even with the cable in."""
+        order = str(self.device.state["settings"].get("links") or "").split()
+        return "wifi" in order and "usb" in order and order.index("wifi") < order.index("usb")
 
     KEYS = {"cd": "play", "b5": "next", "b6": "previous"}
 
@@ -907,7 +912,7 @@ class Program:
             self.weather = Weather(self.config)
 
     def tick(self):
-        if self.wireless and self.fd is not None and (glob.glob(PORT_GLOB) or not self.config.get("wireless", True)):
+        if self.wireless and self.fd is not None and ((glob.glob(PORT_GLOB) and not self.wifi_first()) or not self.config.get("wireless", True)):
             self.disconnected()  # the cable goes first, or it was turned off
         if self.fd is None and not self.printing:
             self.connect()

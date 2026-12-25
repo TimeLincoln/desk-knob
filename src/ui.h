@@ -37,7 +37,7 @@ constexpr int TIMER_CANCEL_MAX_X = 164, TIMER_BUTTONS_Y = 212;  // where a tap c
 constexpr int SWIPE_BACK_MOVE = 48;  // pixels sideways, on the forecast, to go back to the clock
 
 // One row of a settings submenu (Wi-Fi, Bluetooth). kind: a plain row, a switch (off, on), a remembered thing that a swipe can forget, or a row that does nothing now.
-enum MenuIcon { MI_NONE, MI_WIFI, MI_BLUETOOTH, MI_PLUS, MI_PC, MI_PHONE };
+enum MenuIcon { MI_NONE, MI_WIFI, MI_BLUETOOTH, MI_PLUS, MI_PC, MI_PHONE, MI_USB };
 enum LinkKind { LINK_NONE, LINK_USB, LINK_WIFI, LINK_BLUETOOTH };
 enum MenuKind { MK_PLAIN, MK_SWITCH_OFF, MK_SWITCH_ON, MK_FORGET, MK_DIM };
 struct MenuRow {
@@ -754,12 +754,12 @@ class Ui {
     arcTextTop(kTiny, RADIUS, (first + 2 * DOT + GAP + width(kTiny, label) / 2.0f) / RADIUS, label, kind ? WHITE : GREY);
   }
 
-  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, LinkKind linkKind = LINK_NONE, bool bluetoothFirst = false, const char *bluetooth = "Not paired",
+  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, LinkKind linkKind = LINK_NONE, LinkKind linkFirst = LINK_USB, const char *bluetooth = "Not paired",
                 const char *battery = "", int percent = -1, bool external = false, const char *computer = "Automatic") {
     clear();
     if (link) linkLine(link, linkKind);
     static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Preferred link", "Computer", "Bluetooth", "Battery"};
-    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", bluetoothFirst ? "Bluetooth first" : "USB first", computer, bluetooth, battery};
+    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", linkFirst == LINK_USB ? "USB first" : linkFirst == LINK_WIFI ? "Wi-Fi first" : "Bluetooth first", computer, bluetooth, battery};
     for (int i = 0; i < SETTING_COUNT; i++) {
       const float away = rowAway(i, selected, SETTING_COUNT);
       if (away > 2.4f) continue;
@@ -1079,6 +1079,7 @@ class Ui {
     const float k = 0.8f * s;
     if (icon == MI_WIFI) iconCentred(0xf1eb, x, y, color, k);
     else if (icon == MI_BLUETOOTH) bluetoothRune(x, y, k, color);
+    else if (icon == MI_USB) usbTrident(x, y, 1.3f * k, color);
     else if (icon == MI_PC) iconCentred(0xf108, x, y, color, k);
     else if (icon == MI_PLUS) {
       stroke(x - 10 * k, y, x + 10 * k, y, 1.9f * k, color);

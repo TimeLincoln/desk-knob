@@ -14,7 +14,8 @@ itself, and gives them to a Claude (Sonnet) that can look at, message and start 
        models/download-ggml-model.sh small.en && mv models/ggml-small.en.bin ..
 
 3. `./install.sh` starts the service (`knob-claude`).
-4. To get permission requests on the knob: `python3 ~/.local/share/desk-knob/knob_claude.py connect` adds a hook to
+4. In the Desk Knob app, choose Claude on the **Assistant** page: only then does it get a place in the knob's menu.
+5. To get permission requests on the knob: `python3 ~/.local/share/desk-knob/knob_claude.py connect` adds a hook to
    `~/.claude/settings.json`; `disconnect` takes it out.
 5. To let it start sessions in a folder, run `claude` there once yourself and say that you trust the folder. It starts them with normal
    permission prompts and Remote Control on.

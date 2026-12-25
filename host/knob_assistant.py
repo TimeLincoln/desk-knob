@@ -351,7 +351,11 @@ class Service:
     # which agent
     def choose(self):
         """Takes the agent the user chose. The knob is told if that is another one than before."""
-        want = knob_config.load().get("assistant", "claude")
+        config = knob_config.load()
+        if "assistant" not in config and importlib.import_module("knob_claude").connected():  # set up before there was a choice
+            knob_config.change(lambda c: c.update(assistant="claude"))
+            config = knob_config.load()
+        want = config.get("assistant")
         if want not in AGENTS:
             want = ""
         if want == (self.agent.id if self.agent else ""):

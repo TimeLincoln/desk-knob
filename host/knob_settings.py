@@ -61,7 +61,7 @@ class Window(Adw.PreferencesWindow):
             display.add(group)
         self.add(display)
         links = Adw.PreferencesPage(title="Connections", icon_name="network-wireless-symbolic")
-        for group in (self.wifi_group(), self.bluetooth_group()):
+        for group in (self.links_group(), self.wifi_group(), self.bluetooth_group()):
             links.add(group)
             self.device_groups.append(group)
         self.add(links)
@@ -214,7 +214,7 @@ class Window(Adw.PreferencesWindow):
         page = Adw.PreferencesPage(title="Assistant", icon_name="user-available-symbolic")
         group = Adw.PreferencesGroup(title="Assistant", description="The coding agent the knob talks to. It gets a place in the knob's menu. "
                                      "You sign in to it on this computer, as usual; the knob never sees the account.")
-        chosen, first = self.config.get("assistant", "claude"), None
+        chosen, first = self.config.get("assistant", "none"), None
         for key, name, about in (("none", "None", "No assistant on the knob"), *((k, n, None) for k, n, _ in knob_config.ASSISTANTS)):
             there = key == "none" or knob_config.assistant_program(key)
             row = Adw.ActionRow(title=name, subtitle=about or ("Ready on this computer" if there else "Not installed on this computer"), sensitive=bool(there) or key == chosen)
@@ -375,6 +375,7 @@ class Window(Adw.PreferencesWindow):
         auto = known and not d["settings"].get("place")
         self.auto_button.set_visible(not auto)
         self.auto_row.set_subtitle(f"In use: {GLib.markup_escape_text(d['settings'].get('found') or 'looking')}" if auto else "From the internet address of the knob's Wi-Fi")
+        self.show_links(d["settings"].get("links") or "")
         clock = self.clock24()
         if clock != self.clock_shown:
             self.clock_shown = clock
@@ -480,6 +481,29 @@ class Window(Adw.PreferencesWindow):
         dialog.present(self)
 
     # Bluetooth
+    LINKS = {"usb": "USB", "wifi": "Wi-Fi", "bluetooth": "Bluetooth"}
+
+    def links_group(self):
+        group = Adw.PreferencesGroup(title="Preferred link", description="Which one the knob uses when it has more than one. On the knob: Settings, Preferred link.")
+        self.links_grp, self.link_rows, self.links_shown = group, [], None
+        return group
+
+    def show_links(self, text):
+        order = text.split()
+        if sorted(order) != sorted(self.LINKS) or order == self.links_shown:
+            return
+        self.links_shown, rows = order, []
+        for i, key in enumerate(order):
+            row = Adw.ActionRow(title=f"{i + 1}. {self.LINKS[key]}")
+            if i:
+                up = [*order[:i - 1], key, order[i - 1], *order[i + 1:]]
+                button = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Move up", valign=Gtk.Align.CENTER, css_classes=["flat"])
+                button.connect("clicked", lambda _, up=up: self.set_device("links", " ".join(up)))
+                row.add_suffix(button)
+            rows.append(row)
+        self.replace_rows(self.links_grp, self.link_rows, rows)
+        self.link_rows = rows
+
     def bluetooth_group(self):
         group = Adw.PreferencesGroup(title="Bluetooth")
         self.bt_switch = Adw.SwitchRow(title="Bluetooth")
@@ -488,9 +512,7 @@ class Window(Adw.PreferencesWindow):
         self.bt_pairing.connect("notify::active", lambda r, _: self.showing or self.set_device("pairing", int(r.get_active())))
         self.bt_target = Adw.ComboRow(title="Connects to", subtitle="Changing this restarts the knob and removes its paired devices", model=Gtk.StringList.new(["Computer", "Phone"]))
         self.bt_target.connect("notify::selected", self.change_target)
-        first = Adw.SwitchRow(title="Prefer Bluetooth", subtitle="When USB is connected too")
-        self.follow(first, "btfirst")
-        for row in (self.bt_switch, self.bt_pairing, self.bt_target, first):
+        for row in (self.bt_switch, self.bt_pairing, self.bt_target):
             group.add(row)
         self.bt_grp, self.bt_rows, self.bt_shown = group, [], []
         return group

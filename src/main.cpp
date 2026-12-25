@@ -71,7 +71,6 @@ std::atomic<int> knobSteps{0};
 
 Arduino_DataBus *bus =
     new Arduino_ESP32QSPI(PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_D0, PIN_LCD_D1, PIN_LCD_D2, PIN_LCD_D3, true);
-bool bluetoothFirst = false;  // which link to use when both are there: USB by default
 bool showUsage = true;  // the Claude limits as bars round the clock
 bool usbOnTop = true;  // turns the picture and touch half way round
 Arduino_TFT *lcd = new Arduino_ST77916(bus, PIN_LCD_RST, 0, true, SCREEN, SCREEN, 0, 0, 0, 0,
@@ -120,7 +119,7 @@ bool timerView = false;    // the timer is showing in place of the clock
 bool forecastView = false;  // so is the forecast
 int settingsSelected = 0;  // the setting the knob has chosen
 enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD, FLOW_WIFI, FLOW_SECURITY, FLOW_NAME, FLOW_BT, FLOW_PAIRCODE, FLOW_BATTERY,
-            FLOW_PLACE, FLOW_PLACEFIND, FLOW_PLACEWAIT, FLOW_PLACES, FLOW_COMPUTER };  // the menus opened from the settings page. PLACE: where the weather is for; typing a city or ZIP code, the search, what it found
+            FLOW_PLACE, FLOW_PLACEFIND, FLOW_PLACEWAIT, FLOW_PLACES, FLOW_COMPUTER, FLOW_LINKS };  // the menus opened from the settings page. PLACE: where the weather is for; typing a city or ZIP code, the search, what it found
 Flow flow = FLOW_NONE;
 int listSelected = 0, chosen = 0;  // listSelected: Ui::LIST_BACK (-1) is the entry that goes back, before the first;  chosen: the network picked from the list, -1 for one typed in (hidden)
 char hiddenName[33] = "";  // the name typed for a hidden network
@@ -189,12 +188,41 @@ uint8_t *photoBuf = nullptr;
 uint16_t *photoPixels = nullptr;  // SCREEN x SCREEN, RGB565
 size_t photoLeft = 0, photoGot = 0;
 JPEGDEC &jpeg = *new (ps_malloc(sizeof(JPEGDEC))) JPEGDEC;  // 18 KB, in the slower memory
-bool useBle() { return ble.connected() && !ble.phoneMode() && (!usbUp || bluetoothFirst); }
+// Which link to a computer goes first when there are more: a setting. The mouse and the keyboard only go over USB and Bluetooth.
+const char *const LINK_IDS[] = {"", "usb", "wifi", "bluetooth"}, *const LINK_NAMES[] = {"", "USB", "Wi-Fi", "Bluetooth"};
+LinkKind linkOrder[3] = {LINK_USB, LINK_BLUETOOTH, LINK_WIFI};
+bool before(LinkKind a, LinkKind b) {
+  for (LinkKind k : linkOrder)
+    if (k == a || k == b) return k == a;
+  return false;
+}
+const char *linkOrderText() {
+  static char text[32];
+  snprintf(text, sizeof text, "%s %s %s", LINK_IDS[linkOrder[0]], LINK_IDS[linkOrder[1]], LINK_IDS[linkOrder[2]]);
+  return text;
+}
+bool setLinkOrder(const char *text) {  // "usb wifi bluetooth"; each once, or it is refused
+  LinkKind order[3];
+  char word[3][12];
+  if (sscanf(text, "%11s %11s %11s", word[0], word[1], word[2]) != 3) return false;
+  unsigned seen = 0;
+  for (int i = 0; i < 3; i++)
+    for (int k = LINK_USB; k <= LINK_BLUETOOTH; k++)
+      if (!strcmp(word[i], LINK_IDS[k])) order[i] = (LinkKind)k, seen |= 1 << k;
+  if (seen != 0b1110) return false;
+  memcpy(linkOrder, order, sizeof linkOrder);
+  return true;
+}
+void keepLinkOrder() { settings.putString("links", linkOrderText()); }
+bool useBle() { return ble.connected() && !ble.phoneMode() && (!usbUp || before(LINK_BLUETOOTH, LINK_USB)); }
+// The computer over Wi-Fi is the one shown and controlled. With a cable in, only if Wi-Fi goes before it: the cable may just be the power.
+bool useLan() { return lan.linked() && (!usbUp || lanTest || before(LINK_WIFI, LINK_USB)); }
+bool keysByBle() { return useBle() && !(useLan() && before(LINK_WIFI, LINK_BLUETOOTH)); }  // volume and media keys, which go over all three
 bool canSend() { return useBle() ? true : hid.ready(); }
 char usbHost[32] = "";  // the name of the computer on the cable, once its program has said it
 LinkKind linkKind() {
   if (phoneUp && !usbUp) return LINK_BLUETOOTH;
-  return !linkUp ? LINK_NONE : useBle() ? LINK_BLUETOOTH : lan.linked() && (!usbUp || lanTest) ? LINK_WIFI : LINK_USB;
+  return !linkUp ? LINK_NONE : keysByBle() ? LINK_BLUETOOTH : useLan() ? LINK_WIFI : LINK_USB;
 }
 const char *linkName() {  // who is on the other end
   switch (linkKind()) {
@@ -223,7 +251,8 @@ void hostf(const char *format, ...) {
   va_start(args, format);
   vsnprintf(text, sizeof text, format, args);
   va_end(args);
-  Serial.println(text);
+  const bool forShown = !strncmp(text, "MEDIA", 5) || !strncmp(text, "SEEK", 4) || !strncmp(text, "RING", 4) || !strncmp(text, "STOP", 4) || !strncmp(text, "KEY", 3);
+  if (!forShown || !useLan() || lanTest) Serial.println(text);  // not to a computer that only gives power
   if (Stream *line = ble.line()) line->println(text);
   if (lan.linked()) lan.send(text);
 }
@@ -326,7 +355,7 @@ void present() {
 }
 
 bool claudeThere();
-bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS ? linkUp : p == PAGE_SCROLL ? usbUp || useBle() : p == PAGE_CLAUDE ? claudeThere() : true; }
+bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS ? linkUp : p == PAGE_SCROLL ? useBle() || (usbUp && (!useLan() || !strcmp(usbHost, lan.peer()))) : p == PAGE_CLAUDE ? claudeThere() : true; }
 uint8_t pageOrder[PAGE_COUNT];  // the menu's order, which holding and dragging changes; kept
 void loadPageOrder() {
   uint8_t kept[PAGE_COUNT];
@@ -897,7 +926,9 @@ void noteCame() {
   haptic(EFFECT_NOTE);
 }
 
+bool agentChosen = false;  // an assistant was chosen on the computer: kept, for the Tailscale login while away
 void claudeLine(char *line) {
+  if (line[1] == 'Z' && agentChosen) settings.putBool("agent", agentChosen = false);
   const Claude::News news = claude->line(line);
   if (news == Claude::TEXT_NEW) readTop = 0, readScroll = 0, readGlide = Glide();
   if (news == Claude::TEXT_MORE) {
@@ -915,6 +946,7 @@ void claudeLine(char *line) {
     }
   if (news == Claude::LIST) sessSelected = constrain(sessSelected, Ui::LIST_BACK, max(sessRows() - 1, 0));
   if (news == Claude::AGENT) {
+    if (!agentChosen) settings.putBool("agent", agentChosen = true);
     strlcpy(Ui::agentName, claude->name, sizeof Ui::agentName);
     Ui::agentColor = rgb(claude->color >> 16 & 255, claude->color >> 8 & 255, claude->color & 255);
     Ui::agentPrompt = strcmp(claude->agent, "claude");
@@ -938,7 +970,7 @@ void askTick() {
   if (askShown && !askEnd && askScroll > Ui::scrollRange(a->lineCount, Ui::ASK_LINES) - 0.2f) askEnd = dirty = true;
 }
 
-bool claudeThere() { return claude && (claude->online || remote.state == Remote::LOGIN); }
+bool claudeThere() { return claude && (claude->online || (agentChosen && remote.state == Remote::LOGIN)); }
 
 void claudeGone() {
   if (talking) memoStop = true, talkOut = talkIn.load(), talking = talkOpen = false;
@@ -951,6 +983,7 @@ void claudeGone() {
 void remoteTick() {
   static uint32_t usbAt = 0;
   if ((claudeVia == VIA_USB && !usbUp) || (claudeVia == VIA_LAN && !lan.linked())) claudeGone();
+  if (claudeVia == VIA_USB && useLan()) claudeGone();  // the other computer's goes on
   if (claudeVia == VIA_USB || claudeVia == VIA_LAN || (usbUp && !awayTest)) usbAt = millis();
   remote.want(claudeVia != VIA_USB && claudeVia != VIA_LAN && millis() - usbAt > 8000 && net.state() == NET_ONLINE);
   if (claudeVia == VIA_TAILSCALE && remote.state != Remote::LINKED) claudeGone();
@@ -1098,7 +1131,7 @@ bool memoArrivalDone = false;  // the card was looked at when the page was chose
 bool revealDragging = false;  // a finger is sliding the memo
 bool memoRevealed = false;  // the middle memo has been swiped to show its delete button
 float memoRevealNow = 0;    // 0 to 1, glides towards that
-bool listFlow() { return flow == FLOW_LIST || flow == FLOW_WIFI || flow == FLOW_SECURITY || flow == FLOW_BT || flow == FLOW_BATTERY || flow == FLOW_PLACE || flow == FLOW_PLACES || flow == FLOW_COMPUTER; }  // flows that are a scrolling list (listSelected)
+bool listFlow() { return flow == FLOW_LIST || flow == FLOW_WIFI || flow == FLOW_SECURITY || flow == FLOW_BT || flow == FLOW_BATTERY || flow == FLOW_PLACE || flow == FLOW_PLACES || flow == FLOW_COMPUTER || flow == FLOW_LINKS; }  // flows that are a scrolling list (listSelected)
 bool typingFlow() { return flow == FLOW_PASSWORD || flow == FLOW_NAME || flow == FLOW_PLACEFIND; }
 int wifiRowIds[3];  // the Wi-Fi menu's rows: 0 the switch, 1 the saved network, 2 join a network
 int wifiRowCount() {
@@ -1123,83 +1156,101 @@ int btRowCount() {
 }
 Lan::Pc pcs[Lan::ROWS];  // the Computer menu: "Automatic", then these
 int pcCount = 0;
-char pcMoving[17] = "";  // the one that a finger holds and moves in the list
-char pcPushed[17] = "";  // the one that last made room for it, sliding to its new place
-bool pcHeld = false;  // the finger is still down
-float pcGrown = 0, pcOffset = 0, pcPushedBy = 0;  // how far they are from their places, in rows
-int pcFingerY = 0, pcGrab = 0;  // where the finger is, and how far from the row's middle it took hold
+char rowMoving[17] = "";  // the one that a finger holds and moves in the list
+char rowPushed[17] = "";  // the one that last made room for it, sliding to its new place
+bool rowLinks = false;  // it is one of the links, not a computer
+bool rowHeld = false;  // the finger is still down
+float rowGrown = 0, rowOffset = 0, rowPushedBy = 0;  // how far they are from their places, in rows
+int rowFingerY = 0, rowGrab = 0;  // where the finger is, and how far from the row's middle it took hold
 int pcPaired() {
   int n = 0;
   while (n < pcCount && pcs[n].paired) n++;
   return n;
 }
-int pcRow(const char *id) {  // its row in the menu, or -1
-  for (int i = 0; i < pcCount; i++)
-    if (!strcmp(pcs[i].id, id)) return i + 1;
+void reportSettings();
+// The lists whose rows can be held and moved: the computers (under "Automatic") and the links.
+int rowFirst() { return flow == FLOW_LINKS ? 0 : 1; }
+int rowLast() { return flow == FLOW_LINKS ? 2 : flow == FLOW_COMPUTER ? pcPaired() : 0; }
+const char *rowId(int row) { return flow == FLOW_LINKS ? LINK_IDS[linkOrder[row]] : pcs[row - 1].id; }
+int rowOf(const char *id) {  // its row in the menu, or -1
+  for (int i = rowFirst(); i <= (flow == FLOW_LINKS ? 2 : pcCount); i++)
+    if (!strcmp(rowId(i), id)) return i;
   return -1;
 }
-void pcMoved() {  // put down where it is
-  if (!pcMoving[0]) return;
-  pcMoving[0] = pcPushed[0] = 0;
-  pcHeld = false;
-  lan.keepOrder();
+bool rowShift(const char *id, int by) {
+  if (flow != FLOW_LINKS) {
+    const bool moved = lan.move(id, by);
+    pcCount = lan.list(pcs);
+    return moved;
+  }
+  const int row = rowOf(id);
+  if (row < 0 || row + by < 0 || row + by > 2) return false;
+  std::swap(linkOrder[row], linkOrder[row + by]);
+  return true;
+}
+void rowPutDown() {  // put down where it is
+  if (!rowMoving[0]) return;
+  rowMoving[0] = rowPushed[0] = 0;
+  rowHeld = false;
+  if (rowLinks) keepLinkOrder(), reportSettings();
+  else lan.keepOrder();
   dirty = true;
 }
-void pcTake(int row, int y) {
-  strlcpy(pcMoving, pcs[row - 1].id, sizeof pcMoving);
-  pcPushed[0] = 0;
-  pcHeld = true;
-  pcFingerY = y;
-  pcGrab = y - 180 - lroundf((row - listScroll) * Ui::SETTING_STEP);
-  pcOffset = pcGrown = 0;
+void rowTake(int row, int y) {
+  rowLinks = flow == FLOW_LINKS;
+  strlcpy(rowMoving, rowId(row), sizeof rowMoving);
+  rowPushed[0] = 0;
+  rowHeld = true;
+  rowFingerY = y;
+  rowGrab = y - 180 - lroundf((row - listScroll) * Ui::SETTING_STEP);
+  rowOffset = rowGrown = 0;
   haptic(EFFECT_CLICK);
   dirty = true;
 }
 // While one is held it follows the finger and changes places with those it passes; let go, it settles.
-void pcDrag() {
+void rowDrag() {
   static uint32_t scrolledAt = 0, steppedAt = 0;
   const float settle = powf(0.5f, min(millis() - steppedAt, (uint32_t)100) / 35.0f);
   steppedAt = millis();
-  if (!pcMoving[0]) return;
-  const int last = pcPaired();
-  int row = pcRow(pcMoving);
-  if (row < 1) return pcMoved();
-  const float goal = pcHeld ? 1 : 0;
-  if (pcGrown != goal) pcGrown = fabsf(goal - pcGrown) < 0.02f ? goal : goal + (pcGrown - goal) * settle, dirty = true;
-  if (pcHeld) {
-    const int way = pcFingerY < 95 ? -1 : pcFingerY > 265 ? 1 : 0;  // near the top or bottom the list moves on
-    if (way && millis() - scrolledAt > 350 && listSelected + way >= 1 && listSelected + way <= last) listSelected += way, scrolledAt = millis();
-    const float at = constrain(listScroll + (pcFingerY - 180 - pcGrab) / (float)Ui::SETTING_STEP, 0.7f, last + 0.3f);
+  if (!rowMoving[0]) return;
+  const int first = rowFirst(), last = rowLast();
+  int row = rowOf(rowMoving);
+  if (row < first) return rowPutDown();
+  const float goal = rowHeld ? 1 : 0;
+  if (rowGrown != goal) rowGrown = fabsf(goal - rowGrown) < 0.02f ? goal : goal + (rowGrown - goal) * settle, dirty = true;
+  if (rowHeld) {
+    const int way = rowFingerY < 95 ? -1 : rowFingerY > 265 ? 1 : 0;  // near the top or bottom the list moves on
+    if (way && millis() - scrolledAt > 350 && listSelected + way >= first && listSelected + way <= last) listSelected += way, scrolledAt = millis();
+    const float at = constrain(listScroll + (rowFingerY - 180 - rowGrab) / (float)Ui::SETTING_STEP, first - 0.3f, last + 0.3f);
     while (fabsf(at - row) > 0.55f) {
       const int by = at > row ? 1 : -1;
-      if (row + by < 1 || row + by > last) break;
-      strlcpy(pcPushed, pcs[row + by - 1].id, sizeof pcPushed);
-      if (!lan.move(pcMoving, by)) break;
-      pcPushedBy = by;
+      if (row + by < first || row + by > last) break;
+      strlcpy(rowPushed, rowId(row + by), sizeof rowPushed);
+      if (!rowShift(rowMoving, by)) break;
+      rowPushedBy = by;
       haptic(EFFECT_TICK);
-      pcCount = lan.list(pcs);
       row += by;
     }
-    if (pcOffset != at - row) pcOffset = at - row, dirty = true;
+    if (rowOffset != at - row) rowOffset = at - row, dirty = true;
     lastActivity = millis();
   } else {
-    pcOffset *= settle;
+    rowOffset *= settle;
     dirty = true;
-    if (fabsf(pcOffset) < 0.02f && !pcGrown) return pcMoved();
+    if (fabsf(rowOffset) < 0.02f && !rowGrown) return rowPutDown();
   }
-  if (pcPushed[0]) {
-    pcPushedBy *= settle;
-    if (fabsf(pcPushedBy) < 0.02f) pcPushed[0] = 0;
+  if (rowPushed[0]) {
+    rowPushedBy *= settle;
+    if (fabsf(rowPushedBy) < 0.02f) rowPushed[0] = 0;
     dirty = true;
   }
 }
-void pcDrop() {
-  if (!pcHeld) return;
-  pcHeld = false;
-  listSelected = max(pcRow(pcMoving), 0);
+void rowDrop() {
+  if (!rowHeld) return;
+  rowHeld = false;
+  listSelected = max(rowOf(rowMoving), 0);
   haptic(EFFECT_TICK);
 }
-int flowCount() { return flow == FLOW_COMPUTER ? pcCount + 1 : flow == FLOW_LIST ? net.foundCount() + 1 : flow == FLOW_WIFI ? wifiRowCount() : flow == FLOW_BT ? btRowCount() : flow == FLOW_BATTERY ? (int)Power::ROWS : flow == FLOW_PLACES ? net.placeCount() : 2; }  // the last network row is "Hidden network"
+int flowCount() { return flow == FLOW_LINKS ? 3 : flow == FLOW_COMPUTER ? pcCount + 1 : flow == FLOW_LIST ? net.foundCount() + 1 : flow == FLOW_WIFI ? wifiRowCount() : flow == FLOW_BT ? btRowCount() : flow == FLOW_BATTERY ? (int)Power::ROWS : flow == FLOW_PLACES ? net.placeCount() : 2; }  // the last network row is "Hidden network"
 uint32_t hpShownAt = 0, hpSaveAt = 0;  // the volume is kept two seconds after the last change
 int headphoneVolume = 30;  // 0 to 100, kept
 volatile bool playStop = false, playPaused = false, playBusy = false, playFinished = false;
@@ -1352,7 +1403,8 @@ void reportSettings() {
   flag("usbtop", usbOnTop, "usbOnTop");
   flag("usage", showUsage, "usage");
   flag("notify", notifyWanted, "notify");
-  flag("btfirst", bluetoothFirst, "btFirst");
+  flag("btfirst", before(LINK_BLUETOOTH, LINK_USB), "links");  // for programs from before "links"
+  hostf("CFG links\t%s\t%d", linkOrderText(), settings.isKey("links"));
   hostf("CFG place\t%s\t%d", net.chosenPlace(), settings.isKey("place"));
   hostf("CFG found\t%s\t1", net.place());  // the name of the place in use, also when it is found automatically
   hostf("CFG wifi\t%d %d\t%s", net.isEnabled(), net.state(), net.network());
@@ -1374,7 +1426,14 @@ void changeSetting(const char *name, const char *value) {
   else if (is("usbtop")) setUsbOnTop(on);
   else if (is("usage")) settings.putBool("usage", showUsage = on), clockUnderReady = false;
   else if (is("notify")) settings.putBool("notify", notifyWanted = on);
-  else if (is("btfirst")) settings.putBool("btFirst", bluetoothFirst = on);
+  else if (is("links")) {
+    if (setLinkOrder(value)) keepLinkOrder();
+  } else if (is("btfirst")) {
+    if (on != before(LINK_BLUETOOTH, LINK_USB)) {
+      for (LinkKind &k : linkOrder) k = k == LINK_USB ? LINK_BLUETOOTH : k == LINK_BLUETOOTH ? LINK_USB : k;
+      keepLinkOrder();
+    }
+  }
   else if (is("place")) net.setPlace(value);
   else if (is("wifi")) net.setEnabled(on);
   else if (is("scan")) net.requestScan(), scanFor = 1;
@@ -1609,8 +1668,9 @@ void parseLine(char *line) {
     if (line[4] == 'f') lan.forget(line + 5);
     if (line[4] == 'd' && line[5]) {  // "LAN d3 -70": a finger holds row 3 and goes up 70; "LAN d" lifts it
       int row = 0, by = 0;
-      if (sscanf(line + 5, "%d %d", &row, &by) == 2 && row >= 1 && row <= pcPaired()) listScroll = listSelected = row, pcTake(row, 180), pcFingerY = 180 + by;
-    } else if (line[4] == 'd') pcDrop();
+      if (sscanf(line + 5, "%d %d", &row, &by) == 2 && row >= rowFirst() && row <= rowLast()) listScroll = listSelected = row, rowTake(row, 180), rowFingerY = 180 + by;
+    } else if (line[4] == 'd') rowDrop();
+    if (line[4] == 'p') page = PAGE_SETTINGS, flow = FLOW_LINKS, listSelected = 0, dirty = true, Serial.printf("LINKS %s\n", linkOrderText());
     if (line[4] == 'm') page = PAGE_SETTINGS, flow = FLOW_COMPUTER, dirty = true;
     if (line[4] == 'h') page = PAGE_HOME, dirty = true;
     Serial.printf("LAN linked %d, link '%s' by %d, claude via %d, volume %d, song %d letters, cover %d, error %d, computers %d:", lan.linked(), linkName(), linkKind(), claudeVia, volume, (int)strlen(title), artReady, lan.lastFailure(), pcCount);
@@ -1802,9 +1862,9 @@ void lanTick() {
   static uint32_t cableAt = 0, listedAt = 0;
   if (usbUp && !lanTest) cableAt = millis();
   const bool menu = page == PAGE_SETTINGS && flow == FLOW_COMPUTER;
-  if (pcMoving[0] && !menu) pcMoved();
-  pcDrag();
-  lan.want((!cableAt || millis() - cableAt > 3000) && net.state() == NET_ONLINE, menu);
+  if (rowMoving[0] && !(page == PAGE_SETTINGS && flow == (rowLinks ? FLOW_LINKS : FLOW_COMPUTER))) rowPutDown();
+  rowDrag();
+  lan.want((!cableAt || millis() - cableAt > 3000 || before(LINK_WIFI, LINK_USB)) && net.state() == NET_ONLINE, menu);
   if (millis() - listedAt > (menu ? 500 : 5000) && !memoRevealed && !revealDragging) {
     static Lan::Pc now[Lan::ROWS];
     listedAt = millis();
@@ -1863,6 +1923,7 @@ void readSerial() {
       if (!strncmp(line, "KK ", 3)) remote.learn(line);  // the keys: over the cable only
       else if (!strncmp(line, "LK ", 3)) lan.learn(line);
       else if (!strncmp(line, "HOST ", 5)) strlcpy(usbHost, line + 5, sizeof usbHost), dirty = true;
+      else if (useLan() && !lanTest && (line[0] == 'K' || !strncmp(line, "FH ", 3) || !strncmp(line, "UL ", 3) || (line[0] && line[1] == ' ' && strchr("SQVMJCZWFNUA", line[0])))) {}  // what this computer would show: the one over Wi-Fi goes first
       else if (line[0] == 'K') claudeVia = VIA_USB, awayTest = false, claudeLine(line);
       else parseLine(line);
       len = 0;
@@ -1922,7 +1983,7 @@ void statsGlide() {
   }
 }
 
-int wifiSign() { return lan.linked() ? 2 : net.state() == NET_ONLINE; }
+int wifiSign() { return useLan() ? 2 : net.state() == NET_ONLINE; }
 
 const char *sessionsFoot() {  // along the bottom of the Claude page
   static char text[40];
@@ -2042,13 +2103,23 @@ void drawPage(uint16_t *into, int p) {
     rows[0] = {"Automatic", pcPaired() > 1 ? "In list order" : "Any paired PC", MI_NONE, lan.chosen()[0] ? MK_SWITCH_OFF : MK_SWITCH_ON};
     for (int i = 0; i < pcCount; i++) {
       const Lan::Pc &c = pcs[i];
-      const bool moving = !strcmp(c.id, pcMoving);
+      const bool moving = !strcmp(c.id, rowMoving);
       if (ranked && c.paired) snprintf(names[i], sizeof names[i], "%d · %s", i + 1, c.name);
       else strlcpy(names[i], c.name, sizeof names[i]);
       rows[i + 1] = {names[i], !c.paired ? "Pair by USB" : c.connected ? "Connected" : c.seen ? "Available" : net.state() == NET_ONLINE ? "Not found" : "Needs Wi-Fi", MI_PC,
-                     !c.paired ? MK_DIM : c.chosen ? MK_SWITCH_ON : MK_SWITCH_OFF, c.paired, moving, moving ? pcOffset : !strcmp(c.id, pcPushed) ? pcPushedBy : 0, moving ? pcGrown : 0};
+                     !c.paired ? MK_DIM : c.chosen ? MK_SWITCH_ON : MK_SWITCH_OFF, c.paired, moving, moving ? rowOffset : !strcmp(c.id, rowPushed) ? rowPushedBy : 0, moving ? rowGrown : 0};
     }
     ui.menu(listScroll, "Computer", rows, pcCount + 1, memoRevealNow);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_LINKS) {
+    MenuRow rows[3];
+    for (int i = 0; i < 3; i++) {
+      const LinkKind k = linkOrder[i];
+      const char *id = LINK_IDS[k];
+      const bool moving = !strcmp(id, rowMoving), there = k == LINK_USB ? usbUp : k == LINK_WIFI ? lan.linked() : ble.connected();
+      rows[i] = {LINK_NAMES[k], linkKind() == k ? "In use" : there ? "Connected" : "Not connected", k == LINK_USB ? MI_USB : k == LINK_WIFI ? MI_WIFI : MI_BLUETOOTH, MK_PLAIN, false,
+                 moving, moving ? rowOffset : !strcmp(id, rowPushed) ? rowPushedBy : 0, moving ? rowGrown : 0};
+    }
+    ui.menu(listScroll, "Hold and drag", rows, 3);
   } else if (p == PAGE_SETTINGS && flow == FLOW_BATTERY) {
     MenuRow rows[Power::ROWS];
     char values[Power::ROWS][32];
@@ -2107,14 +2178,14 @@ void drawPage(uint16_t *into, int p) {
     if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
-    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), bluetoothFirst, !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText());
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), linkOrder[0], !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText());
   } else if (!haveData && p != PAGE_HOME) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
     ui.scrub(title, artist, mediaSeconds(), mediaLength, mediaCanSeek, &art, mediaLive);
   } else if (p == PAGE_MEDIA) ui.media(title, artist, mediaPlaying, mediaSeconds(), mediaLength, mediaCanSeek, mediaLive);
   else if (p == PAGE_HOME) wall.windDeg = windDegrees(wall.wind), ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr),
-      ui.linkSymbols(power.external, usbUp && !lan.linked(), ble.connected(), (unread > 0) + (claude->count(2) > 0), showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), wifiSign());
+      ui.linkSymbols(power.external, usbUp && !useLan(), ble.connected(), (unread > 0) + (claude->count(2) > 0), showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), wifiSign());
   else ui.stats(stats);
   if (p != PAGE_SETTINGS || flow == FLOW_NONE) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS, p == PAGE_HOME && !forecastView && !timerView ? claude->count(2) : 0);
 }
@@ -2312,8 +2383,8 @@ void updateBacklight() {
 }
 
 void sendKey(uint16_t usage) {
-  if (useBle()) return ble.consumer(usage);
-  if (!hid.ready() || lanTest) {  // over Wi-Fi the knob is no keyboard: the computer's program does it
+  if (keysByBle()) return ble.consumer(usage);
+  if (!hid.ready() || useLan()) {  // over Wi-Fi the knob is no keyboard: the computer's program does it
     if (lan.linked()) hostf("KEY %x", usage);
     return;
   }
@@ -2722,11 +2793,11 @@ void pollTouch() {
         dirty = true;
       }
     }
-    if (drag == NO_DRAG && !moved && millis() - startMs > 450 && page == PAGE_SETTINGS && flow == FLOW_COMPUTER && !panel && !covered() && !memoRevealed && !pcMoving[0] && pcPaired() > 1) {
+    if (drag == NO_DRAG && !moved && millis() - startMs > 450 && page == PAGE_SETTINGS && (flow == FLOW_COMPUTER || flow == FLOW_LINKS) && !panel && !covered() && !memoRevealed && !rowMoving[0] && rowLast() > rowFirst()) {
       const int hit = Ui::listHit(startY, listSelected, flowCount());  // held: it can be moved to another place in the order
-      if (hit >= 1 && hit <= pcPaired()) {
+      if (hit >= rowFirst() && hit <= rowLast()) {
         drag = DRAG_ROW;
-        pcTake(hit, y);
+        rowTake(hit, y);
       }
     }
     if (drag == NO_DRAG && !covered() && (edgeTouch ? (abs(y - startY) >= 8 || abs(x - startX) >= 36)  // along the edge a finger first slides sideways a little: wait for a real direction
@@ -2769,7 +2840,7 @@ void pollTouch() {
       moved = true;
       lastActivity = millis();
     }
-    if (drag == DRAG_ROW) pcFingerY = y;
+    if (drag == DRAG_ROW) rowFingerY = y;
     if (drag == DRAG_PAGE) dialX = x, dialY = y;
     if (drag == DRAG_REVEAL) {
       memoRevealNow = constrain((memoRevealed ? 1.0f : 0.0f) + (startX - x) / (float)MEMO_DELETE_ROOM, 0.0f, 1.0f);
@@ -2792,7 +2863,7 @@ void pollTouch() {
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_ROW) {
-      pcDrop();
+      rowDrop();
     } else if (drag == DRAG_PAGE) {
       dialDrop();
     } else if (drag == DRAG_RING) {
@@ -2960,6 +3031,11 @@ void pollTouch() {
           else if (hit == 0) lan.choose("");
           else if (hit > 0 && pcs[hit - 1].paired) lan.choose(pcs[hit - 1].id);
         }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_LINKS) {
+        const int hit = Ui::listHit(startY, listSelected, 3);
+        if (hit >= 0) listSelected = hit;
         lastActivity = millis();
         dirty = true;
       } else if (page == PAGE_SETTINGS && flow == FLOW_PAIRCODE) {
@@ -3132,7 +3208,10 @@ void pollTouch() {
               setUsbOnTop(!usbOnTop);
               break;
             case 5: settings.putBool("usage", showUsage = !showUsage); clockUnderReady = false; break;
-            case 6: settings.putBool("btFirst", bluetoothFirst = !bluetoothFirst); break;
+            case 6:  // which link goes first
+              flow = FLOW_LINKS;
+              listSelected = 0, listScroll = 0;
+              break;
             case Ui::SETTING_BATTERY:
               flow = FLOW_BATTERY;
               listSelected = 0, listScroll = 0;
@@ -3321,7 +3400,8 @@ void setup() {
       delete kept;
     }
   }
-  bluetoothFirst = settings.getBool("btFirst", false);
+  agentChosen = settings.getBool("agent", false);
+  if (!setLinkOrder(settings.getString("links", "").c_str()) && settings.getBool("btFirst", false)) setLinkOrder("bluetooth usb wifi");  // the setting it was before
 
   net.begin(settings);
   remote.begin(settings);
@@ -3469,7 +3549,7 @@ void loop() {
     } else if (page == PAGE_SETTINGS && typingFlow()) {
       steps = 0;  // nothing to turn on the keyboard
       lastActivity = millis();
-    } else if (pcMoving[0]) {
+    } else if (rowMoving[0]) {
       steps = 0;  // a finger is moving a row
     } else if (page == PAGE_SETTINGS && listFlow()) {
       listSelected = listGlide.turn(listSelected + 1, steps, flowCount() + 1) - 1;  // from the entry that goes back

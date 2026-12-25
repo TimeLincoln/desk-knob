@@ -62,7 +62,7 @@ int main(int argc, char **) {
   const Shot shots[] = {
     {"Clock", 0}, {"sym1", 200}, {"sym2", 201}, {"sym3", 202}, {"bat1", 203}, {"bat2", 204}, {"bat3", 205}, {"bat4", 206}, {"Memo ready", 90}, {"Clock, no usage", 103}, {"n1", 104}, {"n2", 105}, {"n3", 106}, {"v0", 100}, {"v1", 101}, {"v2", 102}, {"s0", 98}, {"s1", 99}, {"l0", 95}, {"p0", 96}, {"p1", 97}, {"m1", 91}, {"m2", 92}, {"m3", 93}, {"m4", 94}, {"Live", 84}, {"LiveScrub", 85}, {"Long", 82}, {"LongScrub", 83}, {"Cold", 80}, {"Hot", 81}, {"Clock, timer running", 1}, {"Clock, limit nearly used", 2}, {"Menu (swipe up)", 3}, {"Menu, other slice", 4},
     {"Swipe down", 5}, {"Brightness", 6}, {"Forecast", 7}, {"Timer", 8}, {"Now playing", 9}, {"Nothing playing", 10},
-    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}, {"forecast days", 240}, {"forecast between", 241}, {"forecast night", 242}, {"Computer", 243}, {"Computers", 244}, {"Computer swiped", 245}, {"Computer moved", 246}, {"Dial dragged", 247}, {"Claude busy", 248}, {"Claude, sessions there", 250}, {"Sessions", 251}, {"Session", 252}, {"Limits", 253}, {"Session stop", 254}, {"Clock, sessions waiting", 260}, {"Clock, and notifications", 261}, {"Clock, PC over Wi-Fi", 262}, {"Clock, Wi-Fi and Bluetooth", 263}, {"Clock, Wi-Fi, notification", 264}};
+    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}, {"forecast days", 240}, {"forecast between", 241}, {"forecast night", 242}, {"Computer", 243}, {"Computers", 244}, {"Computer swiped", 245}, {"Computer moved", 246}, {"Dial dragged", 247}, {"Claude busy", 248}, {"Claude, sessions there", 250}, {"Sessions", 251}, {"Session", 252}, {"Limits", 253}, {"Session stop", 254}, {"Clock, sessions waiting", 260}, {"Clock, and notifications", 261}, {"Clock, PC over Wi-Fi", 262}, {"Clock, Wi-Fi and Bluetooth", 263}, {"Clock, Wi-Fi, notification", 264}, {"Preferred link", 265}, {"Preferred link, dragged", 266}};
   // (200 up: the clock's link symbols and the battery setting)
   const int N = sizeof shots / sizeof *shots;
   std::vector<uint8_t> out((size_t)SCREEN * N * SCREEN * 3);
@@ -73,8 +73,8 @@ int main(int argc, char **) {
       case 200: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, false, true); break;
       case 201: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, true, true); ui.topLine(3, ""); break;
       case 202: ui.clock(c, -1, 0, false, nullptr); ui.linkSymbols(true, true, false, false, false); break;
-      case 203: ui.settings(9, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, false, "Off", "Last seen 72%", 72, true); break;
-      case 226: ui.settings(9.25f, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, false, "Off", "72%", 72, false); break;
+      case 203: ui.settings(9, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "Last seen 72%", 72, true); break;
+      case 226: ui.settings(9.25f, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false); break;
       case 223: case 224: case 225: case 227: { MenuRow rows[3] = {{"Wi-Fi", "On", MI_WIFI, MK_SWITCH_ON}, {"Connected", "Home", MI_WIFI, MK_FORGET}, {"Join a network", "", MI_PLUS, MK_PLAIN}}; ui.menu(shots[n].kind == 223 ? -1 : shots[n].kind == 225 ? -1.25f : shots[n].kind == 227 ? 2.25f : -0.4f, "Wi-Fi", rows, 3); break; }
       case 230: ui.claudeTalk(false, 0, 0, ""); break;
       case 231: ui.claudeTalk(true, 4, 0.42f, ""); break;
@@ -114,7 +114,7 @@ int main(int argc, char **) {
         for (int i = 0; i < Power::ROWS; i++) p.value(i, values[i], 32), rows[i] = {Power::name(i), values[i], MI_NONE, MK_PLAIN};
         ui.menu(shots[n].kind == 205 ? 5 : 1, "Battery", rows, Power::ROWS); break;
       }
-      case 204: ui.settings(9, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, false, "Off", "72%", 72, false); break;
+      case 204: ui.settings(9, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false); break;
       case 1: ui.clock(c, 272, 300, true, &u); break;
       case 18: ui.clock(c, 70, 300, true, &u); break;
       case 20: { Clock k = c; k.icon = ICON_SUN; strcpy(k.sky, "Sunny"); ui.clock(k, -1, 0, false, &u); break; }
@@ -181,12 +181,18 @@ int main(int argc, char **) {
       case 5: ui.quickPanel(notes, 3, true, false); break;
       case 6: ui.adjust("Brightness", 80, true, CREAM); break;
       case 7: ui.forecast(c, d, h, 1766600640, false, 0); break;
-      case 243: ui.settings(7, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, false, "Off", "72%", 72, false, "desktop"); break;
+      case 243: ui.settings(7, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, LINK_USB, "Off", "72%", 72, false, "desktop"); break;
       case 260: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, 1, true); ui.topLine(0, "", false, 1); break;
       case 261: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, 2, true); ui.topLine(3, "", false, 2); break;
       case 262: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(false, false, false, 0, true, 2); break;
       case 263: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, false, true, 0, true, 1); break;
       case 264: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, false, true, 1, true, 2); ui.topLine(3, ""); break;
+      case 265: case 266: {
+        const bool drag = shots[n].kind == 266;
+        const MenuRow rows[3] = {{"USB", "In use", MI_USB, MK_PLAIN, false, false, drag ? 0.4f : 0.0f}, {"Wi-Fi", "Connected", MI_WIFI, MK_PLAIN, false, drag, drag ? -0.5f : 0.0f, drag ? 1.0f : 0.0f}, {"Bluetooth", "Not connected", MI_BLUETOOTH, MK_PLAIN}};
+        ui.menu(drag ? 1 : 0, "Hold and drag", rows, 3);
+        break;
+      }
       case 250: ui.claudeTalk(false, 0, 0, "", false, 0, "4 sessions · 1 waiting"); break;
       case 251: {
         const MenuRow rows[4] = {{"Usage", "42% · 61%", MI_NONE, MK_PLAIN}, {"desk-knob", "Waiting for you", MI_NONE, MK_PLAIN}, {"weather-app", "Working · 38%", MI_NONE, MK_PLAIN}, {"notes", "Idle · 12%", MI_NONE, MK_PLAIN}};

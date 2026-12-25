@@ -21,7 +21,7 @@ The report, which the knob also sends when something is changed on it:
 | `CFG end` | the report is complete |
 
 Settings: `time24`, `fahrenheit`, `usbtop` (USB port on top), `usage` (Claude usage on the clock), `notify` (show the computer's
-notifications), `btfirst` (Bluetooth before USB), each `0` or `1`; and `place`, `<latitude> <longitude> <name>`, or empty to find it from
+notifications), `btfirst` (Bluetooth before USB; older), each `0` or `1`; `links`, which link goes first (`usb bluetooth wifi`, in any order); and `place`, `<latitude> <longitude> <name>`, or empty to find it from
 the Wi-Fi address.
 
 `SET` also takes `wifi 0/1`, `bt 0/1`, `pairing 0/1`, `unbond <address>`, `btphone 0/1` (the knob restarts and its pairings go) and
