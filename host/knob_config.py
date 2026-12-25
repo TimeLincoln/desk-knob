@@ -102,6 +102,20 @@ def place_value(name, latitude, longitude):
     return f"{latitude:.2f} {longitude:.2f} " + " ".join(name.split(",")[0].split()).encode()[:31].decode(errors="ignore")
 
 
+MOST_ALARMS = 12  # that a knob has room for
+
+
+def alarm_value(alarm):
+    """An alarm as the knob takes it: "<id> <time> <on> <days> <label>", with id 0 to add it."""
+    label = " ".join((alarm.get("label") or "").split()).encode()[:42].decode(errors="ignore")
+    return f"{alarm.get('id', 0)} {alarm['time']} {int(bool(alarm.get('enabled')))} {sum(1 << d for d in alarm.get('days') or [])} {label}".rstrip()
+
+
+def alarms(config, device):
+    """The alarms: the knob's own, or with older firmware (which leaves them to the PC) those saved here."""
+    return device.get("alarms") or [] if "alarms" in (device.get("settings") or {}) else config.get("alarms", [])
+
+
 def legacy_settings(config):
     """What an older version saved on the PC, under the knob's names."""
     old = {}

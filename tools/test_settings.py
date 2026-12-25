@@ -41,6 +41,22 @@ assert d.command("set wifi\t0") and d.command("device") and not d.command("set n
 assert sent == ["SET wifi\t0\n", "CFG?\n"], sent
 assert not d.line(b"MEDIA play")
 assert knob_config.with_device({"clock": 24}, {}) == {"clock": 24}  # old firmware: as before
+mine = [{"time": "07:30", "label": "Get up", "days": [0, 1, 2, 3, 4], "enabled": True}, {"time": "21:00", "label": "", "days": [], "enabled": False}]
+knob_config.change(lambda c: c.update(alarms=mine))
+d.connected(False), d.connected(True), sent.clear()
+feed(report(0, 1, ""))  # older firmware: the PC keeps them
+assert not sent and knob_config.alarms(knob_config.load(), knob_config.device()) == mine
+d.connected(False), d.connected(True), sent.clear()
+feed(report(0, 1, "", ["CFG alarms\t0\t0"]))
+assert sent == ["SET alarm\t0 07:30 1 31 Get up\n", "SET alarm\t0 21:00 0 0\n"], sent
+assert knob_config.load()["alarms"] == mine  # not gone before the knob has them
+sent.clear()
+feed(report(0, 1, "", ["CFG alarm\t1 07:30 1 31\tGet up", "CFG alarms\t1\t1"]))
+assert not sent and knob_config.load()["alarms"] == mine[1:]
+feed(report(0, 1, "", ["CFG alarm\t1 07:30 1 31\tGet up", "CFG alarm\t2 21:00 0 0\t", "CFG alarms\t2\t1"]))
+assert not sent and knob_config.load()["alarms"] == []
+assert knob_config.alarms(knob_config.load(), knob_config.device()) == [{"id": 1, **mine[0]}, {"id": 2, **mine[1]}]
+assert d.command("set alarm\t2 21:15 1 64 Bins") and d.command("set alarmdel\t1") and sent == ["SET alarm\t2 21:15 1 64 Bins\n", "SET alarmdel\t1\n"], sent
 now_s = int(__import__("time").time())
 knob_stats.CLAUDE_USAGE = os.path.join(home, "u.json")
 assert knob_stats.usage_known_line() is None  # no file: the knob keeps what it has

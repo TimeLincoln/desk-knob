@@ -43,7 +43,7 @@ class Window(Adw.PreferencesWindow):
 
         clocks = Adw.PreferencesPage(title="Alarms & timer", icon_name="alarm-symbolic")
         clocks.add(self.timer_group())
-        self.alarms = Adw.PreferencesGroup(title="Alarms", description="The PC has to be on and awake for an alarm to ring.")
+        self.alarms = Adw.PreferencesGroup(title="Alarms", description="Kept in the knob, which rings them by itself. The PC plays the sound too while it is connected.")
         add = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Add alarm", css_classes=["flat"])
         add.connect("clicked", lambda _: self.edit_alarm(None))
         self.alarms.set_header_suffix(add)
@@ -380,7 +380,7 @@ class Window(Adw.PreferencesWindow):
         self.auto_row.set_subtitle(f"In use: {GLib.markup_escape_text(d['settings'].get('found') or 'looking')}" if auto else "From the internet address of the knob's Wi-Fi")
         self.show_links(d["settings"].get("links") or "")
         clock = self.clock24()
-        if clock != self.clock_shown:
+        if clock != self.clock_shown or self.alarms_shown != knob_config.alarms(self.config, d):
             self.clock_shown = clock
             self.show_alarms()
         # Wi-Fi
@@ -572,7 +572,8 @@ class Window(Adw.PreferencesWindow):
         for row in self.alarm_rows:
             self.alarms.remove(row)
         self.alarm_rows = []
-        for alarm in sorted(self.config.get("alarms", []), key=lambda a: a["time"]):
+        self.alarms_shown = knob_config.alarms(self.config, self.device)
+        for alarm in sorted(self.alarms_shown, key=lambda a: a["time"]):
             row = Adw.ActionRow(title=self.time_text(alarm["time"]), activatable=True,
                                 subtitle=GLib.markup_escape_text(
                                     " · ".join(filter(None, (alarm.get("label"), days_text(alarm.get("days")))))))
@@ -595,6 +596,16 @@ class Window(Adw.PreferencesWindow):
 
     def replace_alarm(self, old, new):
         """old=None adds, new=None deletes."""
+        if "alarms" in self.device["settings"]:  # they are in the knob, which answers with the new list
+            if not self.device["connected"]:
+                self.toast("Connect the knob to change its alarms")
+            elif not old and len(self.alarms_shown) >= knob_config.MOST_ALARMS:
+                self.toast(f"The knob has room for {knob_config.MOST_ALARMS} alarms")
+            elif new:
+                self.set_device("alarm", knob_config.alarm_value({**new, "id": old["id"] if old else 0}))
+            else:
+                self.set_device("alarmdel", old["id"])
+            return
         def edit(config):
             alarms = config.setdefault("alarms", [])
             if old in alarms:
@@ -630,7 +641,7 @@ class Window(Adw.PreferencesWindow):
             time_box.append(w)
         box.append(time_box)
 
-        label = Gtk.Entry(text=a.get("label", ""), placeholder_text="Label (optional)", max_length=50)
+        label = Gtk.Entry(text=a.get("label", ""), placeholder_text="Label (optional)", max_length=42)
         box.append(label)
         day_box = Gtk.Box(halign=Gtk.Align.CENTER, css_classes=["linked"])
         toggles = [Gtk.ToggleButton(label=d, active=i in a.get("days", [])) for i, d in enumerate(DAYS)]

@@ -9,6 +9,7 @@
 #include "font.h"
 #include "font_narrow.h"
 #include "canvas.h"
+#include "alarms.h"
 
 // The weather pictures: small animated bitmaps, loaded from the SD card into memory when the knob starts (src/main.cpp, loadWeather).
 // Colour is RGB565 and alpha 8 bit, frames one after another, WEATHER_ART pixels square. See tools/make_weather.py.
@@ -47,6 +48,7 @@ struct MenuRow {
   bool lifted = false;  // held by a finger, to be put in another place
   float offset = 0;  // how far from its place it is drawn, in rows
   float grown = 0;  // 0 to 1: larger while it is held
+  bool nameFirst = false;  // the name is the large line, the value the small one under it
 };
 enum Page { PAGE_HOME, PAGE_STATS, PAGE_SCROLL, PAGE_MEDIA, PAGE_DICE, PAGE_MEMO, PAGE_CAMERA, PAGE_CLAUDE, PAGE_SETTINGS, PAGE_COUNT };
 
@@ -623,13 +625,60 @@ class Ui {
     }
   }
 
+  // The timer has the alarms beside it: both names at the top, the one that is shown lit.
+  void timerTabs(bool alarms) {
+    constexpr int GAP = 18, Y = 44;
+    const int w = width(kTiny, "Timer"), x = 180 - (w + GAP + width(kTiny, "Alarms")) / 2;
+    text(kTiny, x, Y, "Timer", alarms ? rgb(110, 106, 118) : CREAM);
+    text(kTiny, x + w + GAP, Y, "Alarms", alarms ? CREAM : rgb(110, 106, 118));
+  }
+  static int timerTabHit(int x, int y) { return y > 62 || abs(x - 180) > 90 ? -1 : x > 176; }
+
+  // Setting an alarm. field: what the ring turns, 0 the hour, 1 the minutes.
+  static constexpr int DAY_Y = 212, DAY_STEP = 40, ALARM_SAVE_Y = 292;
+  void alarmEdit(const Alarm &a, int field, bool clock24) {
+    clear();
+    fitted(kTiny, 44, a.label[0] ? a.label : a.id ? "Alarm" : "New alarm", 190, GREY);
+    char h[4], m[4];
+    snprintf(h, sizeof h, "%d", clock24 || a.hour % 12 ? (clock24 ? a.hour : a.hour % 12) : 12);
+    snprintf(m, sizeof m, "%02d", a.minute);
+    const char *half = clock24 ? "" : a.hour < 12 ? "AM" : "PM";
+    const int each = width(kNumber, "00") + 8;  // the boxes stay where they are while the numbers change
+    const int total = 2 * each + 14 + (half[0] ? 6 + width(kTiny, half) : 0), x = 180 - total / 2;
+    for (int i = 0; i < 2; i++) {
+      const int left = x + i * (each + 14);
+      if (i == field) box(left, 80, each, 82, 24, CHIP);
+      centeredAt(kNumber, left + each / 2, 144, i ? m : h, i == field ? WHITE : GREY);
+    }
+    disc(x + each + 7, 110, 4, GREY);
+    disc(x + each + 7, 134, 4, GREY);
+    if (half[0]) text(kTiny, x + 2 * each + 20, 144, half, GREY);
+    for (int i = 0; i < 7; i++) {
+      const bool on = a.days >> i & 1;
+      const char letter[2] = {"MTWTFSS"[i], 0};
+      disc(180 + (i - 3) * DAY_STEP, DAY_Y, 17, on ? LAVENDER : TRACK);
+      centeredAt(kTiny, 180 + (i - 3) * DAY_STEP, DAY_Y + 6, letter, on ? INK : WHITE);
+    }
+    char t[40];
+    fitted(kTiny, 254, Alarms::daysText(a.days, t, sizeof t), 270, GREY);
+    box(180 - 62, ALARM_SAVE_Y - 23, 124, 46, 23, CREAM);
+    centered(kSmall, ALARM_SAVE_Y + 8, "Save", INK);
+  }
+  // 0 the hour, 1 the minutes, 2 to 8 the days, 9 Save, or -1.
+  static int alarmEditHit(int x, int y, bool clock24) {
+    if (y > 66 && y < 170) return x > (clock24 ? 180 : 164);
+    if (abs(y - DAY_Y) < 24 && abs(x - 180) < 7 * DAY_STEP / 2) return 2 + (x - 180 + 7 * DAY_STEP / 2) / DAY_STEP;
+    return abs(y - ALARM_SAVE_Y) < 30 && abs(x - 180) < 80 ? 9 : -1;
+  }
+
   void timer(int seconds, int total, bool started, bool running) {
     clear();
     arc(180, 180, 171, 5, 0, 360, TRACK);
     if (total > 0) arc(180, 180, 171, 5, 0, 360.0f * seconds / total, CREAM);
     char t[12];
     snprintf(t, sizeof t, "%d:%02d", seconds / 60, seconds % 60);
-    centered(kSmall, 92, started && !running ? "Paused" : "Timer", GREY);
+    timerTabs(false);
+    if (started && !running) centered(kSmall, 92, "Paused", GREY);
     centered(kNumber, 180, t, started && !running ? GREY : WHITE);
     int cx = 180;
     if (started) {  // cancel, left of pause
@@ -1167,18 +1216,18 @@ class Ui {
   }
   static bool backHit(int x, int y) { return y <= 47 && abs(x - 180) <= 100; }  // larger than it looks: it is near the edge
 
-  void menu(float selected, const char *title, const MenuRow *rows, int count, float reveal = 0) {
+  void menu(float selected, const char *title, const MenuRow *rows, int count, float reveal = 0, bool tabs = false) {  // tabs: at the top are the names of the timer's pages, and there is no Back
     clear();
-    centered(kTiny, 30, title, GREY);
-    backRow(selected, count);
+    if (tabs) timerTabs(true);
+    else centered(kTiny, 30, title, GREY), backRow(selected, count);
     int held = count;  // drawn last, over the others
     for (int i = 0; i < count; i++)
       if (rows[i].lifted) held = i;
     for (int n = 0; n < count; n++) {
       const int i = n < held ? n : n + 1 < count ? n + 1 : held;
       const float at = i + rows[i].offset;
-      const float away = rowAway(at, selected, count, LIST_BACK);
-      if (away > 2.4f) continue;
+      const float away = rowAway(at, selected, count, tabs ? 0 : LIST_BACK);
+      if (away > (tabs && at < selected ? 1.4f : 2.4f)) continue;
       auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
       const float k = 1 + rows[i].grown * 0.1f;
       const int full = between(296, 256, 180) * k, h = between(60, 50, 42) * k, cy = rowMiddle(at, selected);
@@ -1210,7 +1259,10 @@ class Ui {
       auto centredAt = [&](const Font &f, int baseline, const char *t, uint16_t c) {
         ticker(f, mid, baseline, t, room, c, middle);
       };
-      if (middle) {
+      if (middle && rows[i].nameFirst) {
+        centredAt(kSmall, rows[i].value && rows[i].value[0] ? cy + 1 : cy + 8, rows[i].name, ink);
+        if (rows[i].value && rows[i].value[0]) centredAt(kTiny, cy + 20, rows[i].value, away < 0.3f ? rgb(70, 72, 80) : GREY);
+      } else if (middle) {
         centredAt(kTiny, cy - 4, rows[i].name, away < 0.3f || rows[i].lifted ? rgb(70, 72, 80) : GREY);
         if (rows[i].value && rows[i].value[0]) centredAt(kSmall, cy + 20, rows[i].value, ink);
       } else {

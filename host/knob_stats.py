@@ -16,7 +16,7 @@ Lines sent:
   N <app>\t<title>\t<text>           (a new desktop notification)
   U <5h %>\t<reset>\t<7d %>\t<reset>\t<note>   (Claude usage, for firmware before UL)
   UL <5h %> <reset> <7d %> <reset> <when reported> <now>   (Claude usage; % -1 if unknown, times in seconds since 1970)
-  A <label>                         (an alarm is going off)
+  A <label>                         (an alarm is going off; only to older firmware, newer knobs ring their own)
   T <seconds>                       (start the timer)
   R <1 = USB port on top, 0 = at the bottom>
   P <pages in order, one character each ("0" + its number), "-" after those only in the app list>
@@ -669,11 +669,11 @@ class Claude:
 class Device:
     """The knob's own settings, Wi-Fi and Bluetooth, as it reports them. The settings app asks ("device", "set NAME<tab>VALUE") and reads
     the answer from knob_config.DEVICE."""
-    NAMES = "time24|fahrenheit|usbtop|usage|volume|notify|btfirst|links|place|wifi|scan|bt|pairing|btphone|unbond"
+    NAMES = "time24|fahrenheit|usbtop|usage|volume|notify|btfirst|links|place|wifi|scan|bt|pairing|btphone|unbond|alarmdel|alarm"
 
     def __init__(self, send):
         self.send = send
-        self.state = {"connected": False, "settings": {}, "wifi": {}, "bluetooth": {}, "networks": [], "scans": 0}
+        self.state = {"connected": False, "settings": {}, "wifi": {}, "bluetooth": {}, "networks": [], "scans": 0, "alarms": []}
         self.coming, self.chosen, self.found, self.migrated = None, {}, [], False
         self.write()
 
@@ -721,10 +721,11 @@ class Device:
                 self.state.update(self.coming or {})
                 self.write()
             self.coming = None
+            self.move_alarms()
             self.migrate()
             return True
         if self.coming is None:
-            self.coming, self.chosen = {"settings": {}, "wifi": {}, "bluetooth": {"devices": []}}, {}
+            self.coming, self.chosen = {"settings": {}, "wifi": {}, "bluetooth": {"devices": []}, "alarms": []}, {}
         name, *fields = text[4:].split("\t")
         fields += ["", ""]
         flags = fields[0].split(" ")
@@ -734,9 +735,27 @@ class Device:
             self.coming["bluetooth"].update(on=flags[0] == "1", phone=flags[1] == "1", pairing=int(flags[2]), peer=fields[1])
         elif name == "bond" and len(flags) == 2:
             self.coming["bluetooth"]["devices"].append({"address": flags[0], "connected": flags[1] == "1", "name": fields[1]})
+        elif name == "alarm" and len(flags) == 4:
+            self.coming["alarms"].append({"id": int(flags[0]), "time": flags[1], "enabled": flags[2] == "1", "days": [d for d in range(7) if int(flags[3]) >> d & 1], "label": fields[1]})
         else:
             self.coming["settings"][name], self.chosen[name] = fields[0], fields[1] == "1"
         return True
+
+    def move_alarms(self):
+        """The alarms an older version saved on this PC go to a knob that keeps them itself. One leaves the file once the knob has it."""
+        if "alarms" not in self.state["settings"]:
+            return
+        mine = knob_config.load().get("alarms") or []
+        if not mine:
+            return
+        same = lambda a: knob_config.alarm_value({**a, "id": 0, "enabled": True})  # noqa: E731
+        there = {same(a) for a in self.state["alarms"]}
+        moved = [a for a in mine if same(a) in there]
+        if moved:
+            knob_config.change(lambda c: c.update(alarms=[a for a in c.get("alarms", []) if a not in moved]))
+        if not self.migrated:
+            for a in [a for a in mine if a not in moved][:knob_config.MOST_ALARMS - len(there)]:
+                self.send(f"SET alarm\t{knob_config.alarm_value({**a, 'id': 0})}\n")
 
     def migrate(self):
         """Give a knob that never had a setting chosen the one an older version saved on this PC."""
@@ -878,6 +897,8 @@ class Program:
                 pass
             elif m := re.fullmatch(rb"KEY ([0-9a-f]{1,3})", line):
                 self.key(m[1].decode())
+            elif m := re.fullmatch(rb"ALARM (.+)", line):
+                subprocess.Popen(["notify-send", "-a", knob_config.APP_NAME, m[1].decode(errors="replace"), "On the desk knob"])
             elif line == b"RING":
                 self.ringer.start()
             elif line == b"STOP":

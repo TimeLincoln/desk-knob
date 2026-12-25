@@ -18,6 +18,7 @@ The report, which the knob also sends when something is changed on it:
 | `CFG wifi\t<on> <state>\t<network>` | state: 0 off, 1 no network chosen, 2 connecting, 3 connected, 4 can't connect. The password is never sent. |
 | `CFG bt\t<on> <phone mode> <seconds left of pairing mode>\t<connected device>` | |
 | `CFG bond\t<address> <connected>\t<name>` | one for each paired device |
+| `CFG alarm\t<id> <HH:MM> <on> <days>\t<label>` | one for each alarm, by time; days is a sum: Monday 1, Tuesday 2, Wednesday 4 ... Sunday 64, or 0 to ring once |
 | `CFG end` | the report is complete |
 
 Settings: `time24`, `fahrenheit`, `usbtop` (USB port on top), `usage` (Claude usage on the clock), `volume` (the ring changes the volume), `notify` (show the computer's
@@ -30,6 +31,12 @@ the Wi-Fi address.
 `SET easy\t1` is for a phone with Wi-Fi Easy Connect: the knob leaves its network and answers `NET easy\t<DPP code>`. The phone sends the
 network it chooses straight to the knob, encrypted, and the knob joins it. It ends with `NET easy\tgot` or `NET easy\tfailed` (also after
 two minutes, or `SET easy\t0`), and then the knob goes back to the network it had.
+
+## Alarms
+
+The knob keeps up to 12 alarms and rings them by its own clock, with or without a computer. `SET alarm\t<id> <HH:MM> <on> <days> <label>`
+changes one, or adds one if the id is 0 (the label is at most 42 bytes); `SET alarmdel\t<id>` deletes one. When one rings a connected
+computer gets `ALARM <label>` and `RING`, and `STOP` at the end. An alarm that rings once is then switched off.
 
 ## Time and weather
 

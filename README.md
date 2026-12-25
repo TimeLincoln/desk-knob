@@ -13,7 +13,7 @@ it to the left to delete it. Taps and the ring on each page:
 
 | Page | Ring | Tap |
 | --- | --- | --- |
-| **Home**: clock, weather, and your Claude usage as bars round the edge | volume (minutes in the timer) | the time opens the timer, the weather the 3 day forecast; swipe sideways to go back |
+| **Home**: clock, weather, and your Claude usage as bars round the edge | volume (minutes in the timer) | the time opens the timer (swipe left there for the alarms, which the knob rings by itself), the weather the 3 day forecast; swipe sideways to go back |
 | **PC stats**: processor, memory, graphics, network | volume | |
 | **Now playing**: title, artist, cover, position | scrub (in the scrub view) | previous, play/pause, next; the title opens the scrub view |
 | **Scroll**: a touchpad and scroll wheel | scroll | tap to click; tap the keyboard button to type on the PC with the knob's wedge keyboard (swipe sideways to leave) |
@@ -39,7 +39,7 @@ power: then it shows dashes until Wi-Fi or a PC tells the time.
 
 The knob shows the time and weather by itself once it has Wi-Fi (Settings, then Wi-Fi: the keyboard picks a network and types its
 password; or the settings app). While it is connected its own time and weather go before the PC's.
-Location in Settings is found from the Wi-Fi address, or searched for by city or ZIP code; it needs Wi-Fi. The PC program adds the stats, media, volume, Claude usage and alarms.
+Location in Settings is found from the Wi-Fi address, or searched for by city or ZIP code; it needs Wi-Fi. The PC program adds the stats, media, volume and Claude usage.
 
 ### Voice memos and the SD card
 
@@ -100,7 +100,7 @@ expect to fix things on first use. Desktop notifications are not supported on Wi
 
 Volume, mute, media keys and the scroll wheel are plain USB, so they work on a computer without the program too.
 The settings are kept in the knob, so they are the same on every computer: the app shows them, with its Wi-Fi and Bluetooth, and asks the
-knob to change them ([docs/settings.md](docs/settings.md)). Only the alarms are saved on each PC, which rings them.
+knob to change them ([docs/settings.md](docs/settings.md)). So are the alarms, which it rings by itself.
 
 - **PC stats** read Intel and AMD processors, and AMD graphics. Other graphics cards show 0.
 - **Claude usage** needs claude-manager, whose saved usage file it reads. Turn it off in Settings if you don't use it: the clock then

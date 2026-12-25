@@ -86,6 +86,9 @@ class Settings(tk.Tk):
             value.set(values.get(name) == "1")
         self.units.set("celsius" if values.get("fahrenheit") == "0" else "fahrenheit")
         self.target.set("phone" if bt.get("phone") else "computer")
+        if self.shown.get("alarms") != self.sorted_alarms():
+            self.shown["alarms"] = self.sorted_alarms()
+            self.show_alarms()
         place = knob_config.with_device(self.config_data, d["settings"]).get("place", "")
         if self.shown.get("place") != place:
             self.shown["place"] = place
@@ -167,7 +170,7 @@ class Settings(tk.Tk):
         ttk.Spinbox(row, from_=1, to=99, width=5, textvariable=self.minutes).pack(side="left", padx=6)
         ttk.Button(row, text="Start", command=self.start_timer).pack(side="left")
         ttk.Separator(f).pack(fill="x", pady=12)
-        ttk.Label(f, text="Alarms (the PC has to be on and awake for one to ring)").pack(anchor="w")
+        ttk.Label(f, text="Alarms, kept in the knob, which rings them by itself").pack(anchor="w")
         self.alarm_list = tk.Listbox(f, height=8)
         self.alarm_list.pack(fill="both", expand=True, pady=6)
         self.alarm_list.bind("<Double-Button-1>", lambda _: self.edit_alarm(self.selected_alarm()))
@@ -188,7 +191,7 @@ class Settings(tk.Tk):
             messagebox.showinfo("Desk Knob", "The knob program is not running.")
 
     def sorted_alarms(self):
-        return sorted(self.config_data.get("alarms", []), key=lambda a: a["time"])
+        return sorted(knob_config.alarms(self.config_data, self.device), key=lambda a: a["time"])
 
     def show_alarms(self):
         self.alarm_list.delete(0, "end")
@@ -203,6 +206,16 @@ class Settings(tk.Tk):
         return alarms[pick[0]] if pick and pick[0] < len(alarms) else None
 
     def replace_alarm(self, old, new):
+        if "alarms" in self.device["settings"]:  # in the knob, which answers with the new list
+            if not self.device["connected"]:
+                messagebox.showinfo("Desk Knob", "Connect the knob to change its alarms.")
+            elif not old and len(self.sorted_alarms()) >= knob_config.MOST_ALARMS:
+                messagebox.showinfo("Desk Knob", f"The knob has room for {knob_config.MOST_ALARMS} alarms.")
+            elif new:
+                self.tell("set alarm\t" + knob_config.alarm_value({**new, "id": old["id"] if old else 0}))
+            else:
+                self.tell(f"set alarmdel\t{old['id']}")
+            return
         def edit(config):
             alarms = config.setdefault("alarms", [])
             if old in alarms:
@@ -249,7 +262,7 @@ class Settings(tk.Tk):
                 t = f"{int(hours.get()):02}:{int(minutes.get()):02}"
             except ValueError:
                 return
-            self.replace_alarm(alarm, {"time": t, "label": label.get().strip()[:50], "enabled": True,
+            self.replace_alarm(alarm, {"time": t, "label": label.get().strip()[:42], "enabled": True,
                                        "days": [i for i, v in enumerate(days) if v.get()]})
             win.destroy()
         ttk.Button(top, text="Save", command=save).grid(row=4, column=0, columnspan=3, pady=6)

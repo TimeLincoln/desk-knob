@@ -117,6 +117,16 @@ int timerLeftS = 0;        // while paused
 uint32_t timerEndMs = 0;   // while running
 bool timerRunning = false;
 bool timerView = false;    // the timer is showing in place of the clock
+// Beside the timer: the alarms, which the knob keeps and rings. A sideways swipe goes between the two.
+Alarms alarms;
+bool alarmTab = false;      // the list of them is showing, in place of the timer
+bool alarmEditing = false;  // on top of the list, one is being set
+Alarm alarmDraft;
+int alarmField = 0;  // what the ring turns: 0 the hour, 1 the minutes
+int alarmSelected = 0;  // the row in the middle; the last one adds an alarm
+float alarmScroll = 0;
+enum AwayTo { AWAY_CLOCK, AWAY_TAB, AWAY_LIST } awayTo = AWAY_CLOCK;  // what is under the screen that is swiped off
+int awaySign = 0;  // the only way it may go: -1 left, 1 right, 0 either
 bool forecastView = false;  // so is the forecast
 int settingsSelected = 0;  // the setting the knob has chosen
 enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD, FLOW_WIFI, FLOW_SECURITY, FLOW_NAME, FLOW_BT, FLOW_PAIRCODE, FLOW_BATTERY,
@@ -125,7 +135,7 @@ Flow flow = FLOW_NONE;
 int listSelected = 0, chosen = 0;  // listSelected: Ui::LIST_BACK (-1) is the entry that goes back, before the first;  chosen: the network picked from the list, -1 for one typed in (hidden)
 char hiddenName[33] = "";  // the name typed for a hidden network
 float listScroll = 0;
-Glide listGlide, settingsGlide, memoGlide, liftGlide, volumeGlide;
+Glide alarmGlide, listGlide, settingsGlide, memoGlide, liftGlide, volumeGlide;
 float listLift = 0;      // a list on its way in
 float volumeRing = -1;   // the volume ring on its way to the volume
 char rollFrom[8] = "";   // the time before the last change
@@ -607,13 +617,44 @@ void timerTurn(int steps) {
 bool covered();
 void panelTap(int x, int y);
 void slideBeginSideways();
+bool alarmTap(int x, int y);
+extern bool clockUnderReady;
 struct { uint32_t startedMs = 0, shownMs = 0, doneMs = 0, pictures = 0, slowest = 0; } boot;
+bool alarmListShown() { return page == PAGE_HOME && timerView && alarmTab && !alarmEditing; }
+void alarmsChanged(int row = -1) {  // saved, and the list stands on that one
+  settings.putBytes("alarms", &alarms.at, sizeof(Alarm) * alarms.count);
+  if (row >= 0) alarmSelected = row, alarmScroll = row, alarmGlide = Glide();
+  alarmSelected = constrain(alarmSelected, 0, alarms.count);
+  clockUnderReady = false;
+  dirty = true;
+}
+void alarmsLoad() {
+  const size_t had = settings.isKey("alarms") ? settings.getBytesLength("alarms") : 0;
+  if (had && had % sizeof(Alarm) == 0 && had <= sizeof alarms.at && settings.getBytes("alarms", &alarms.at, had) == had) alarms.count = had / sizeof(Alarm);
+}
+void alarmOpen(int row) {  // to set it; the last row is a new one
+  if (row >= alarms.count && alarms.count >= Alarms::MOST) return;
+  alarmDraft = row < alarms.count ? alarms.at[row] : Alarm();
+  alarmField = 0;
+  alarmEditing = true;
+}
+void alarmTurn(int steps) {
+  static uint32_t turnedAt = 0;
+  if (alarmField == 0) alarmDraft.hour = ((alarmDraft.hour + steps) % 24 + 24) % 24;
+  else {
+    int m = alarmDraft.minute;
+    if (millis() - turnedAt < 60) m = steps > 0 ? (m / 5 + 1) * 5 : (m + 4) / 5 * 5 - 5;  // turned quickly: five at a time
+    else m += steps;
+    alarmDraft.minute = (m % 60 + 60) % 60;
+  }
+  turnedAt = millis();
+}
 void startRinging(const char *label) {
   strlcpy(ringLabel, label, sizeof ringLabel);
   ringing = dirty = true;
   ringStart = lastActivity = millis();
   ringBuzz = 0;
-  if (haveData) hostf("RING");
+  if (haveData) hostf("ALARM %s", label), hostf("RING");
 }
 
 void stopRinging() {
@@ -1447,6 +1488,11 @@ void reportSettings() {
   flag("volume", volumeControl, "volume");
   flag("notify", notifyWanted, "notify");
   flag("btfirst", before(LINK_BLUETOOTH, LINK_USB), "links");  // for programs from before "links"
+  for (int i = 0; i < alarms.count; i++) {
+    const Alarm &a = alarms.at[i];
+    hostf("CFG alarm\t%d %02d:%02d %d %d\t%s", a.id, a.hour, a.minute, a.on, a.days, a.label);
+  }
+  hostf("CFG alarms\t%d\t%d", alarms.count, settings.isKey("alarms"));
   hostf("CFG links\t%s\t%d", linkOrderText(), settings.isKey("links"));
   hostf("CFG place\t%s\t%d", net.chosenPlace(), settings.isKey("place"));
   hostf("CFG found\t%s\t1", net.place());  // the name of the place in use, also when it is found automatically
@@ -1476,7 +1522,12 @@ void changeSetting(const char *name, const char *value) {
   else if (is("usage")) settings.putBool("usage", showUsage = on), clockUnderReady = false;
   else if (is("volume")) setVolumeControl(on);
   else if (is("notify")) settings.putBool("notify", notifyWanted = on);
-  else if (is("links")) {
+  else if (is("alarm")) {
+    Alarm a;
+    if (Alarms::parse(value, a) && alarms.put(a) >= 0) alarmsChanged();
+  } else if (is("alarmdel")) {
+    if (alarms.remove(atoi(value))) memoRevealed = memoRevealed && !alarmListShown(), alarmsChanged();
+  } else if (is("links")) {
     if (setLinkOrder(value)) keepLinkOrder();
   } else if (is("btfirst")) {
     if (on != before(LINK_BLUETOOTH, LINK_USB)) {
@@ -1732,6 +1783,11 @@ void parseLine(char *line) {
     if (line[4] == 'a' && noteOpen) {  // the open notification goes off to one side
       slideBeginSideways();
       slideHeld = false, slideTarget = -SCREEN;
+    }
+    if (line[4] == 'A') {  // "LAN A180 180": a tap on the timer's screens; "LAN A" says how they stand
+      int x = 0, y = 0;
+      if (sscanf(line + 5, "%d %d", &x, &y) == 2) page = PAGE_HOME, timerView = true, alarmTap(x, y);
+      else Serial.printf("ALARMS %d, tab %d, editing %d, row %d, field %d, draft %d:%02d days %d\n", alarms.count, alarmTab, alarmEditing, alarmSelected, alarmField, alarmDraft.hour, alarmDraft.minute, alarmDraft.days);
     }
     if (line[4] == 'r') knobSteps += atoi(line + 5);
     if (line[4] == 'w' && panel == PANEL_QUICK) noteSwiped = atoi(line + 5), memoRevealed = true;
@@ -2064,7 +2120,21 @@ void drawPage(uint16_t *into, int p) {
   Ui &ui = drawing.ui;
   ui.lift = p == PAGE_SETTINGS ? listLift : 0;
   if (rollAt) ui.rollFrom = rollFrom, ui.rollMs = millis() - rollAt;
-  if (p == PAGE_HOME && timerView)
+  if (p == PAGE_HOME && timerView && alarmEditing) ui.alarmEdit(alarmDraft, alarmField, net.is24Hour());
+  else if (p == PAGE_HOME && timerView && alarmTab) {
+    MenuRow rows[Alarms::MOST + 1];
+    char times[Alarms::MOST][12], notes[Alarms::MOST][80];
+    for (int i = 0; i < alarms.count; i++) {
+      const Alarm &a = alarms.at[i];
+      char days[32];
+      snprintf(notes[i], sizeof notes[i], "%s%s%s", Alarms::daysText(a.days, days, sizeof days), a.label[0] ? " \u00b7 " : "", a.label);
+      rows[i] = {Alarms::timeText(a, net.is24Hour(), times[i], sizeof times[i]), notes[i], MI_NONE, a.on ? MK_SWITCH_ON : MK_SWITCH_OFF};
+      rows[i].slides = rows[i].nameFirst = true;
+    }
+    rows[alarms.count] = {alarms.count < Alarms::MOST ? "Add alarm" : "No room for more", "", alarms.count < Alarms::MOST ? MI_PLUS : MI_NONE, MK_PLAIN};
+    rows[alarms.count].nameFirst = true;
+    ui.menu(alarmScroll, "", rows, alarms.count + 1, memoRevealNow, true);
+  } else if (p == PAGE_HOME && timerView)
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
   else if (p == PAGE_HOME && forecastView) ui.animMs = millis(), wall.windDeg = windDegrees(wall.wind), ui.forecast(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, net.is24Hour(), forecastSlide);
   else if (p == PAGE_CLAUDE) {
@@ -2252,7 +2322,7 @@ void drawPage(uint16_t *into, int p) {
   else if (p == PAGE_HOME) wall.windDeg = windDegrees(wall.wind), ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr),
       ui.linkSymbols(power.external, usbUp && !useLan(), ble.connected(), (unread > 0) + (claude->count(2) > 0), showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), wifiSign());
   else ui.stats(stats);
-  if (p != PAGE_SETTINGS || flow == FLOW_NONE) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS, p == PAGE_HOME && !forecastView && !timerView ? claude->count(2) : 0);
+  if ((p != PAGE_SETTINGS || flow == FLOW_NONE) && !(p == PAGE_HOME && timerView)) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS, p == PAGE_HOME && !forecastView && !timerView ? claude->count(2) : 0);
 }
 
 void drawPanel(uint16_t *into, Panel which) {
@@ -2363,6 +2433,14 @@ void drawClockUnder(uint16_t *into) {
     cameraReview = review;
     return;
   }
+  if (awayTo != AWAY_CLOCK && timerView) {  // under one of the timer's screens: another of them
+    const bool tab = alarmTab, editing = alarmEditing;
+    if (awayTo == AWAY_TAB) alarmTab = !alarmTab;
+    alarmEditing = false;
+    drawPage(into, PAGE_HOME);
+    alarmTab = tab, alarmEditing = editing;
+    return;
+  }
   const bool forecast = forecastView, timer = timerView;
   forecastView = timerView = false;
   drawPage(into, PAGE_HOME);
@@ -2386,6 +2464,8 @@ void slideTo(int step) {
 void slideFinish() {
   if (slideSideways) {
     if (slideTarget != 0 && panel) noteOpen = false;  // a notification: the others are left
+    else if (slideTarget != 0 && timerView && awayTo == AWAY_TAB) alarmTab = !alarmTab, clockUnderReady = false;
+    else if (slideTarget != 0 && timerView && awayTo == AWAY_LIST) alarmEditing = false, clockUnderReady = false;
     else if (slideTarget != 0) forecastView = timerView = cameraReview = false;  // away: the clock (or the camera) is what is left
     if (slideToPage) page = slidePage, slideToPage = false, clockUnderReady = false;
     slideSideways = false;
@@ -2679,6 +2759,46 @@ void claudeBack() {  // one step back in the views of the Claude page
   stopAskedAt = 0;
 }
 
+// A tap on the timer's screens, if it is about the alarms or the names at the top.
+bool alarmTap(int x, int y) {
+  if (alarmEditing) {
+    const int hit = Ui::alarmEditHit(x, y, net.is24Hour());
+    if (hit == 0 || hit == 1) alarmField = hit;
+    else if (hit >= 2 && hit <= 8) alarmDraft.days ^= 1 << (hit - 2);
+    else if (hit == 9) {
+      alarmDraft.on = 1;
+      alarmEditing = false;
+      alarmsChanged(alarms.put(alarmDraft));
+      reportSettings();
+    }
+  } else if (const int tab = Ui::timerTabHit(x, y); tab >= 0) {
+    if (tab != alarmTab) {  // the same slide as a swipe
+      awayTo = AWAY_TAB, clockUnderReady = false;
+      slideBeginSideways();
+      slideHeld = false, slideTarget = tab ? -SCREEN : SCREEN;
+    }
+  } else if (!alarmTab) {
+    return false;
+  } else {
+    const int hit = Ui::listHit(y, alarmSelected, alarms.count + 1);
+    if (memoRevealed) {
+      if (hit == alarmSelected && Ui::memoDeleteHit(x, y) && hit < alarms.count) alarms.remove(alarms.at[hit].id), memoRevealNow = 0, alarmsChanged(), reportSettings();
+      memoRevealed = false;  // any other tap puts the button away
+    } else if (hit >= 0 && hit != alarmSelected) {
+      alarmSelected = hit;
+    } else if (hit >= 0 && hit < alarms.count && x > 236) {  // its switch
+      alarms.at[hit].on ^= 1;
+      alarmsChanged();
+      reportSettings();
+    } else if (hit >= 0) {
+      alarmOpen(hit);
+    }
+  }
+  lastActivity = millis();
+  dirty = true;
+  return true;
+}
+
 void panelTap(int x, int y) {
   lastActivity = millis();
   if (panel == PANEL_LAUNCHER) {
@@ -2736,7 +2856,8 @@ ShownList shownList() {
     if (!range) return l;
     if (noteOpen) l = {&noteLineTop, &noteLineScroll, &noteLineGlide, 0, range, Ui::READ_STEP, false};
     else l = {&noteTop, &noteScroll, &noteGlide, 0, range, Ui::NOTE_STEP};
-  } else if (page == PAGE_CLAUDE && claudeView == CV_LIST) l = {&sessSelected, &sessScroll, &sessGlide, Ui::LIST_BACK, sessRows() - 1};
+  } else if (alarmListShown()) l = {&alarmSelected, &alarmScroll, &alarmGlide, 0, alarms.count};
+  else if (page == PAGE_CLAUDE && claudeView == CV_LIST) l = {&sessSelected, &sessScroll, &sessGlide, Ui::LIST_BACK, sessRows() - 1};
   else if (page == PAGE_CLAUDE && claudeView != CV_TALK) return l;
   else if (page == PAGE_CLAUDE) l = {&readTop, &readScroll, &readGlide, 0, Ui::scrollRange(claude->lineCount, Ui::READ_LINES), Ui::READ_STEP, false};
   else if (page == PAGE_MEMO && memoView == MV_LIST) l = {&memoSelected, &memoScroll, &memoGlide, 0, memoListCount - 1};
@@ -2913,7 +3034,8 @@ void pollTouch() {
           drag = DRAG_REVEAL;
           revealDragging = true;
         } else if (!panel && !edgeTouch && (memoRevealed || x < startX) &&
-            ((page == PAGE_MEMO && memoView == MV_LIST && memoListCount && Ui::listHit(startY, memoSelected, memoListCount) == memoSelected) ||
+            ((alarmListShown() && alarmSelected < alarms.count && Ui::listHit(startY, alarmSelected, alarms.count) == alarmSelected) ||
+             (page == PAGE_MEMO && memoView == MV_LIST && memoListCount && Ui::listHit(startY, memoSelected, memoListCount) == memoSelected) ||
              (page == PAGE_SETTINGS && flow == FLOW_WIFI && listSelected >= 0 && wifiRowIds[listSelected] == 1 && Ui::listHit(startY, listSelected, wifiRowCount()) == listSelected) ||
              (page == PAGE_SETTINGS && flow == FLOW_COMPUTER && listSelected >= 1 && listSelected <= pcCount && pcs[listSelected - 1].paired && Ui::listHit(startY, listSelected, flowCount()) == listSelected) ||
              (page == PAGE_SETTINGS && flow == FLOW_BT && listSelected >= 0 && btRowIds[listSelected] >= 10 && Ui::listHit(startY, listSelected, btRowCount()) == listSelected))) {
@@ -2929,6 +3051,10 @@ void pollTouch() {
         } else if (panel ? panel == PANEL_QUICK && noteOpen : (page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) {
           drag = DRAG_AWAY;  // swipe it off, either way, to the clock (or the notifications)
           dragX = x;
+          const bool right = x > startX;
+          const AwayTo to = panel || !timerView ? AWAY_CLOCK : alarmEditing ? AWAY_LIST : right == alarmTab ? AWAY_TAB : AWAY_CLOCK;  // the alarms are to the right of the timer
+          if (to != awayTo) awayTo = to, clockUnderReady = false;
+          awaySign = panel || !timerView || alarmEditing ? 0 : right ? 1 : -1;
           slideBeginSideways();
         } else {
           drag = DRAG_NOTHING;  // no page swipes: pages come from the menu
@@ -2950,7 +3076,7 @@ void pollTouch() {
       memoRevealNow = constrain((memoRevealed ? 1.0f : 0.0f) + (startX - x) / (float)MEMO_DELETE_ROOM, 0.0f, 1.0f);
       dirty = true;
     }
-    if (drag == DRAG_AWAY && sliding) slideX = x - dragX;
+    if (drag == DRAG_AWAY && sliding) slideX = awaySign > 0 ? max(0, x - dragX) : awaySign < 0 ? min(0, x - dragX) : x - dragX;
     if (drag == DRAG_FORECAST) forecastSlide = Glide::pulled(forecastBase - (x - dragX) / (float)SCREEN, 0, 1), dirty = true;
     if (drag == DRAG_PANEL && sliding) {
       slideX = y - dragY;
@@ -3002,7 +3128,7 @@ void pollTouch() {
     } else if (drag == DRAG_LIST) {  // let go: it flies on if that was a flick, and stops on an entry
       if (const ShownList l = shownList(); l.glide && l.glide->held)
         *l.selected = l.glide->release(*l.scroll, millis() - listMovedAt > 80 ? 0 : -vy / l.step, l.first, l.last, millis());
-      listGlide.held = settingsGlide.held = memoGlide.held = readGlide.held = askGlide.held = noteGlide.held = noteLineGlide.held = false;
+      listGlide.held = settingsGlide.held = memoGlide.held = readGlide.held = askGlide.held = noteGlide.held = noteLineGlide.held = alarmGlide.held = false;
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_MEMO) {
@@ -3048,7 +3174,7 @@ void pollTouch() {
       if (sliding) {
         slideHeld = false;
         slideSpeed = vx;
-        slideTarget = fabsf(reach) > SCREEN / 3 ? (slideX < 0 ? -SCREEN : SCREEN) : 0;
+        slideTarget = fabsf(reach) > SCREEN / 3 && slideX * reach > 0 ? (slideX < 0 ? -SCREEN : SCREEN) : 0;
         if (slideTarget) haptic(EFFECT_TICK);
       }
     } else if (drag == DRAG_PANEL) {
@@ -3065,6 +3191,7 @@ void pollTouch() {
       } else if (showVolume) {  // the volume screen, brought up by turning the knob: tap to mute (or unmute)
         sendKey(CONSUMER_CONTROL_MUTE);
         touchVolume();
+      } else if (page == PAGE_HOME && timerView && alarmTap(startX, startY)) {
       } else if (page == PAGE_HOME && timerView) {
         if (timerTotalS && startX < TIMER_CANCEL_MAX_X && startY > TIMER_BUTTONS_Y) {
           timerTotalS = 0;
@@ -3085,7 +3212,7 @@ void pollTouch() {
       } else if (page == PAGE_HOME && !forecastView) {
         if ((haveData || net.timeReady()) && Ui::timeHit(startX, startY)) {
           showVolume = false;
-          timerView = true;
+          timerView = true, alarmTab = alarmEditing = false;
           lastActivity = millis();
           dirty = true;
         } else if ((haveData || net.timeReady()) && Ui::weatherHit(wall, startX, startY)) {
@@ -3515,6 +3642,7 @@ void setup() {
   headphoneVolume = constrain(settings.getInt("hpvol", 30), 0, 100);
   vibrate = settings.getBool("vibrate", true);
   loadPageOrder();
+  alarmsLoad();
   quiet = settings.getBool("quiet", false);
   notifyWanted = settings.getBool("notify", true);
   usbOnTop = settings.getBool("usbOnTop", true);
@@ -3681,6 +3809,13 @@ void loop() {
       steps = 0;
       showNote = false;
       lastActivity = millis();
+    } else if (page == PAGE_HOME && timerView && alarmTab) {
+      if (alarmEditing) alarmTurn(steps);
+      else alarmSelected = alarmGlide.turn(alarmSelected, steps, alarms.count + 1), memoRevealed = false;
+      steps = 0;
+      showNote = false;
+      lastActivity = millis();
+      dirty = true;
     } else if (page == PAGE_HOME && timerView) {
       timerTurn(steps);
       steps = 0;
@@ -3751,6 +3886,18 @@ void loop() {
   }
   if (panel != PANEL_QUICK) adjusting = false;
   if (page != PAGE_HOME) timerView = forecastView = false;
+  if (!timerView) alarmTab = alarmEditing = false;
+  if (!sliding) {  // what the next swipe most likely shows
+    const AwayTo to = timerView && alarmEditing ? AWAY_LIST : AWAY_CLOCK;
+    if (to != awayTo) awayTo = to, clockUnderReady = false;
+  }
+  if (alarmGlide.step(alarmScroll, alarmSelected, 24, millis()) && alarmListShown() && !panel) dirty = true;
+  {
+    bool changed = false;
+    const Alarm *due = alarms.due(epochNow(), net.zoneSeconds(), changed);
+    if (due) startRinging(due->label[0] ? due->label : "Alarm");
+    if (changed) alarmsChanged(), reportSettings();
+  }
   if (page != PAGE_CAMERA) cameraReview = false;
   if (page != PAGE_MEDIA || !title[0]) scrubView = false;
   if (page != PAGE_SETTINGS) flow = FLOW_NONE, typed[0] = 0;
@@ -3769,7 +3916,7 @@ void loop() {
     if (!memoBusy && memoState != MEMO_READY) memoState = MEMO_READY;
     if (playBusy) playStop = true;  // leaving the page stops it
     memoView = MV_RECORD;
-    if (panel != PANEL_QUICK && !(page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) {  // the same delete layer is on the Wi-Fi and Bluetooth lists
+    if (panel != PANEL_QUICK && !alarmListShown() && !(page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) {  // the same delete layer is on the Wi-Fi and Bluetooth lists
       memoRevealed = false;
       revealDragging = false;
       memoRevealNow = 0;
@@ -3793,7 +3940,7 @@ void loop() {
       dirty = true;
     }
   }
-  if ((panel == PANEL_QUICK || (page == PAGE_MEMO && memoView == MV_LIST) || (page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
+  if ((panel == PANEL_QUICK || alarmListShown() || (page == PAGE_MEMO && memoView == MV_LIST) || (page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
     const float goal = memoRevealed ? 1.0f : 0.0f;
     memoRevealNow += (goal - memoRevealNow) * 0.4f;
     if (fabsf(goal - memoRevealNow) < 0.02f) memoRevealNow = goal;
@@ -3914,7 +4061,7 @@ void loop() {
   {  // names too long for their button run while the list stands still
     static uint32_t movedAt = 0, drawnAt = 0;
     static uint32_t where = 0;
-    const float at = page * 100 + flow * 10000 + claudeView * 1000 + (page == PAGE_CLAUDE ? sessScroll : page == PAGE_MEMO ? memoScroll : flow == FLOW_NONE ? settingsScroll : listScroll);
+    const float at = page * 100 + flow * 10000 + claudeView * 1000 + (page == PAGE_CLAUDE ? sessScroll : page == PAGE_MEMO ? memoScroll : alarmListShown() ? alarmScroll : flow == FLOW_NONE ? settingsScroll : listScroll);
     const uint32_t now = hashOf(at, int(panel), noteScroll, int(noteOpen), noteCount, int(scrubView), (const char *)title, (const char *)artist, (const char *)notes[0].title);
     if (now != where) where = now, movedAt = millis();
     Ui::tickMs = millis() - movedAt;
