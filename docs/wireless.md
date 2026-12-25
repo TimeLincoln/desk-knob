@@ -14,7 +14,8 @@ How a knob without a cable reaches a PC on its network. The PC's side is `host/k
    and the PC does it: volume, mute, play, next, previous. The keys themselves (`KK`, `LK`) never go this way.
 
 The cable goes first: the wireless connection closes when the knob is plugged in. A PC that was picked on the knob is the only one used,
-also when it is away; "Automatic" takes the first paired one that answers.
+also when it is away; "Automatic" takes the highest in the list that answers, and looks every 15 seconds whether
+a higher one is back.
 
 To make a PC's key useless, for example after losing a knob: delete `~/.config/desk-knob-link.json`, run
 `systemctl --user restart knob-stats`, and plug in the knobs you still have.

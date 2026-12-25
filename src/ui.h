@@ -43,6 +43,10 @@ enum MenuKind { MK_PLAIN, MK_SWITCH_OFF, MK_SWITCH_ON, MK_FORGET, MK_DIM };
 struct MenuRow {
   const char *name, *value;
   int icon, kind;
+  bool slides = false;  // can be swiped away, whatever its kind
+  bool lifted = false;  // held by a finger, to be put in another place
+  float offset = 0;  // how far from its place it is drawn, in rows
+  float grown = 0;  // 0 to 1: larger while it is held
 };
 enum Page { PAGE_HOME, PAGE_STATS, PAGE_SCROLL, PAGE_MEDIA, PAGE_DICE, PAGE_MEMO, PAGE_CAMERA, PAGE_CLAUDE, PAGE_SETTINGS, PAGE_COUNT };
 
@@ -694,10 +698,10 @@ class Ui {
   static constexpr int SETTING_COUNT = 10, SETTING_STEP = 62;
   // A list that opens rises into its place (lift from 1 to 0), and one that is gone back to comes down (from -1); the outer rows from further.
   float lift = 0;
-  int rowMiddle(int i, float selected) const { return 180 + lroundf((i - selected) * SETTING_STEP + lift * 44 * (1 + 0.3f * fabsf(i - selected))); }
+  int rowMiddle(float i, float selected) const { return 180 + lroundf((i - selected) * SETTING_STEP + lift * 44 * (1 + 0.3f * fabsf(i - selected))); }
   // How far entry i is from being the selected one, which decides how it looks. In the bounce past an end the entry there stays selected:
   // only its place moves.
-  static float rowAway(int i, float selected, int count, int first = 0) { return fabsf(i - fmaxf(first, fminf(count - 1, selected))); }
+  static float rowAway(float i, float selected, int count, int first = 0) { return fabsf(i - fmaxf(first, fminf(count - 1, selected))); }
   // What the knob is connected to, small at the top: a dot (lit when there is a link) and the name of it.
   // Who the knob is connected to, after a sign for how; both follow the edge.
   void linkLine(const char *label, LinkKind kind) {
@@ -1088,16 +1092,23 @@ class Ui {
     clear();
     centered(kTiny, 30, title, GREY);
     backRow(selected, count);
-    for (int i = 0; i < count; i++) {
-      const float away = rowAway(i, selected, count, LIST_BACK);
+    int held = count;  // drawn last, over the others
+    for (int i = 0; i < count; i++)
+      if (rows[i].lifted) held = i;
+    for (int n = 0; n < count; n++) {
+      const int i = n < held ? n : n + 1 < count ? n + 1 : held;
+      const float at = i + rows[i].offset;
+      const float away = rowAway(at, selected, count, LIST_BACK);
       if (away > 2.4f) continue;
       auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
-      const int full = between(296, 256, 180), h = between(60, 50, 42), cy = rowMiddle(i, selected);
-      const bool middle = away < 0.5f, forget = rows[i].kind == MK_FORGET, dim = rows[i].kind == MK_DIM;
+      const float k = 1 + rows[i].grown * 0.1f;
+      const int full = between(296, 256, 180) * k, h = between(60, 50, 42) * k, cy = rowMiddle(at, selected);
+      const bool middle = away < 0.5f, forget = rows[i].kind == MK_FORGET || rows[i].slides, dim = rows[i].kind == MK_DIM;
       const float slide = middle && forget ? reveal : 0;
       const int under = (SCREEN - full) / 2, x0 = under - lroundf(slide * MEMO_DELETE_ROOM);
-      const uint16_t fill = away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
-      uint16_t ink = away < 0.3f ? INK : away < 1.5f ? WHITE : GREY;
+      const uint16_t fill = rows[i].lifted ? LAVENDER : away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
+      uint16_t ink = away < 0.3f || rows[i].lifted ? INK : away < 1.5f ? WHITE : GREY;
+      if (rows[i].lifted) box(x0 - 4, cy - h / 2 - 4, full + 8, h + 8, h / 2 + 4, 0);  // stands off from the ones it passes
       if (dim) ink = mix(fill, ink, 90);
       if (slide > 0.01f) {
         box(under, cy - h / 2, full, h, h / 2, rgb(255, 107, 107));
@@ -1123,7 +1134,7 @@ class Ui {
         text(f, mid - width(f, line) / 2, baseline, line, c);
       };
       if (middle) {
-        centredAt(kTiny, cy - 4, rows[i].name, away < 0.3f ? rgb(70, 72, 80) : GREY);
+        centredAt(kTiny, cy - 4, rows[i].name, away < 0.3f || rows[i].lifted ? rgb(70, 72, 80) : GREY);
         if (rows[i].value && rows[i].value[0]) centredAt(kSmall, cy + 20, rows[i].value, ink);
       } else {
         centredAt(kTiny, cy + 6, rows[i].name, ink);
@@ -1250,26 +1261,36 @@ class Ui {
   // Claude: a big button to hold and talk; then what it heard and its answer, with the button small at the bottom.
   static constexpr int TALK_Y = 308, TALK_R = 34;
   static bool talkHit(int x, int y, bool text) { return text ? hypotf(x - 180, y - TALK_Y) < TALK_R + 14 : memoHit(x, y); }
-  void claudeTalk(bool recording, int seconds, float level, const float *bands, const char *problem) {
+  // In the place of the microphone while Claude is at work: a tap stops it.
+  void stopButton(int cy, int radius, uint32_t at) {
+    const uint16_t red = rgb(255, 107, 107);
+    arc(180, cy, radius + 7, 3, 0, 360, TRACK);
+    arc(180, cy, radius + 7, 3, (at % 1200) * 0.3f, 80, CORAL);
+    disc(180, cy, radius, red);
+    const int side = radius * 7 / 10;
+    box(180 - side / 2, cy - side / 2, side, side, side / 5, INK);
+  }
+  void claudeTalk(bool recording, int seconds, float level, const float *bands, const char *problem, bool busy = false, uint32_t at = 0) {
     clear();
-    centered(kSmall, 54, recording ? "Listening" : "Claude", recording ? rgb(255, 107, 107) : GREY);
+    if (busy) {
+      stopButton(180, MIC_RADIUS, at);
+      centered(kSmall, 62, "Claude", GREY);
+      return fitted(kSmall, 292, problem, 250, GREY);
+    }
     microphone(recording ? 1 : 0, level, bands);
+    centered(kSmall, 62, recording ? "Listening" : "Claude", recording ? WHITE : GREY);
     char t[16];
     snprintf(t, sizeof t, "%d:%02d", seconds / 60, seconds % 60);
     if (recording) centered(kMedium, 294, t, WHITE);
     else fitted(problem && problem[0] ? kTiny : kSmall, 292, problem && problem[0] ? problem : "Hold to talk", 250, GREY);
   }
-  // busy: it is thinking, and note says about what; at: milliseconds, for the dots.
+  // busy: it is at work, and note says on what; at: milliseconds, for what turns.
   void claudeText(const Line *lines, int count, float scroll, bool busy, const char *note, uint32_t at) {
     clear();
-    centered(kTiny, 40, "Claude", GREY);
+    fitted(kTiny, 40, note && note[0] ? note : busy ? "Thinking" : "Claude", 170, busy ? CORAL : GREY);
     readText(kSmall, lines, count, scroll, READ_TOP, READ_STEP, READ_LINES, (SCREEN - READ_WIDTH) / 2);
     if (busy) {
-      for (int i = 0; i < 3; i++) {
-        const float up = fmaxf(0, sinf((at % 1200) / 1200.0f * 6.28319f - i * 0.9f));
-        disc(162 + i * 18, 300 - 6 * up, 5, mix(TRACK, CORAL, (int)(120 + 135 * up)));
-      }
-      fitted(kTiny, 330, note, 170, GREY);
+      stopButton(TALK_Y, TALK_R - 4, at);
     } else {
       disc(180, TALK_Y, TALK_R, CORAL);
       iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
@@ -1312,38 +1333,42 @@ class Ui {
 
   // Voice memo: hold the screen to record, let go to stop. state: 0 ready, 1 recording, 2 saved, 3 a problem (note says what).
   // seconds: how long the recording is, level 0 to 1: how loud it is now, count and freeMinutes: what is on the card.
-  int memoLook = 1;  // what shows the sound: 0 a spectrum round the button, 1 a level inside it
   static constexpr int MEMO_RADIUS = 76, MEMO_CY = 168, MEMO_BANDS = 24;
   static bool memoFooterHit(int x, int y) { return y > 296; }  // the "12 memos" at the bottom: it opens the list
   static bool memoHit(int x, int y) { return hypotf(x - 180, y - MEMO_CY) < MEMO_RADIUS + 36; }
-  // The big round button of the voice pages. state: 0 ready, 1 recording, 2 done, 3 a problem.
-  void microphone(int state, float level, const float *bands) {
+  // The round button of the voice pages. state: 0 ready, 1 recording, 2 done, 3 a problem. While it records, a ring grows out of it with
+  // the voice, as far as the edge of the screen, over a scale in decibels under the loudest that the microphone takes.
+  static constexpr int MIC_RADIUS = 44, MIC_REACH = 134, MIC_FLOOR = -40;
+  static float micReach(float db) { return MIC_REACH * fmaxf(0.0f, fminf(1.0f, 1 - db / MIC_FLOOR)); }
+  void microphone(int state, float level, const float *) {
     const uint16_t red = rgb(255, 107, 107), color = state == 1 ? red : state == 2 ? MINT : state == 3 ? CARD : CORAL;
-    if (state == 1 && bands && memoLook == 0) {  // what it hears: the low sounds at the bottom, the high at the top, the same on both sides
-      for (int side = -1; side <= 1; side += 2) {
-        for (int j = 0; j < MEMO_BANDS; j++) {
-          const float theta = (j + 0.5f) * 3.14159f / MEMO_BANDS, v = fminf(1.0f, fmaxf(0.0f, bands[j]));
-          const float r0 = MEMO_RADIUS + 9, r1 = r0 + 2.5f + 15.5f * v, s = sinf(theta) * side, c = cosf(theta);
-          stroke(180 + r0 * s, MEMO_CY + r0 * c, 180 + r1 * s, MEMO_CY + r1 * c, 1.7f, mix(mix(red, 0, 110), red, (int)(255 * v)));
-        }
+    if (state == 1) {
+      const float grown = micReach(20 * log10f(fmaxf(level, 0.0001f)));
+      if (grown > 0.5f) {
+        disc(180, 180, MIC_RADIUS + grown, mix(0, red, 70));
+        arc(180, 180, MIC_RADIUS + grown - 1, 2, 0, 360, mix(0, red, 200));  // its edge
+      }
+      for (int db = -30; db <= 0; db += 10) {
+        const float r = MIC_RADIUS + micReach(db), gap = db ? 13 / r * 57.3f : 0;
+        const bool reached = grown >= r - MIC_RADIUS;
+        const uint16_t line = reached ? mix(0, red, 150) : rgb(62, 63, 72);
+        arc(180, 180, r, 1, 90 + gap, 360 - 2 * gap, line);  // open at the right, for the label
+        if (!db) continue;  // the edge of the screen
+        char t[8];
+        snprintf(t, sizeof t, "\u2212%d", -db);
+        text(kFine, lroundf(180 + r - width(kFine, t) / 2.0f), 184, t, reached ? rgb(255, 190, 190) : rgb(140, 142, 152));
       }
     } else {
-      arc(180, MEMO_CY, MEMO_RADIUS + 14, 3, 0, 360, TRACK);
-      if (state == 1) arc(180, MEMO_CY, MEMO_RADIUS + 14, 3 + 8 * level, 0, 360, mix(red, 0, 90));  // swells with the sound
+      arc(180, 180, MIC_RADIUS + 10, 1, 0, 360, rgb(62, 63, 72));
     }
-    disc(180, MEMO_CY, MEMO_RADIUS, color);
-    if (state == 1 && memoLook == 1) {  // a lighter disc inside that swells with the voice
-      float loud = 0;
-      for (int j = 0; j < MEMO_BANDS && bands; j++) loud = fmaxf(loud, bands[j]);
-      disc(180, MEMO_CY, 16 + (MEMO_RADIUS - 18) * fminf(1.0f, loud * 1.1f), mix(red, WHITE, 70));
-    }
-    iconCentred(state == 2 ? 0xf00c : state == 3 ? 0xf071 : 0xf130, 180, MEMO_CY, state == 3 ? red : INK, 1.7f);
+    disc(180, 180, MIC_RADIUS, color);
+    iconCentred(state == 2 ? 0xf00c : state == 3 ? 0xf071 : 0xf130, 180, 180, state == 3 ? red : INK, 1.05f);
   }
   void memo(int state, int seconds, float level, int count, int freeMinutes, const char *note, int headphones = 0, const float *bands = nullptr) {
     clear();
     const uint16_t red = rgb(255, 107, 107);
-    centered(kSmall, 54, state == 1 ? "Recording" : state == 2 ? "Saved" : state == 3 ? "Can't record" : "Voice memo", state == 1 ? red : state == 2 ? MINT : state == 3 ? red : GREY);
     microphone(state, level, bands);
+    centered(kSmall, 62, state == 1 ? "Recording" : state == 2 ? "Saved" : state == 3 ? "Can't record" : "Voice memo", state == 1 ? WHITE : state == 2 ? MINT : state == 3 ? red : GREY);
     char t[16];
     if (state == 3) {
       centered(kTiny, 292, note, GREY);
@@ -1352,6 +1377,7 @@ class Ui {
       if (state == 1 || state == 2) centered(kMedium, 294, t, WHITE);
       else centered(kSmall, 292, "Hold to record", GREY);
     }
+    if (state == 1) return;  // the ring has the edge to itself
     snprintf(t, sizeof t, count == 1 ? "1 memo" : "%d memos", count);
     char foot[40];
     snprintf(foot, sizeof foot, "%s · %d min left", t, freeMinutes);
@@ -1879,17 +1905,38 @@ class Ui {
 
   // The pages that are shown as slices like the dice, the one the knob is on lit and its name in the middle. pages lists the ones shown
   // (the rest are hidden for now, such as the PC ones with no computer connected); selected is a page, not a slice.
-  void radial(int selected, const int *pages = nullptr, int n = PAGE_COUNT) {
+  struct RadialDrag {  // a shortcut being dragged to another's place
+    int page = -1, over = -1;  // which, and the slice it would go to
+    float grown = 0;  // 0 to 1: it is larger while it is held
+    float x[PAGE_COUNT] = {}, y[PAGE_COUNT] = {};  // where every icon is now, by page
+  };
+  static void radialPlace(int i, int n, float &x, float &y) {
+    const float a = (i + 0.5f) * 6.28319f / n;
+    x = 180 + 110 * sinf(a), y = 180 - 110 * cosf(a);
+  }
+  void radial(int selected, const int *pages = nullptr, int n = PAGE_COUNT, const RadialDrag *drag = nullptr) {
     static const char *const names[PAGE_COUNT] = {"Home", "PC stats", "Scroll", "Now playing", "Dice", "Voice memo", "Camera", "Claude", "Settings"};
     static const int all[PAGE_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
     if (!pages) pages = all;
     clear();
     uint16_t fills[PAGE_COUNT];
     for (int i = 0; i < n; i++) fills[i] = mix(CARD, pageColor(pages[i]), pages[i] == selected ? 70 : 0);
+    if (drag)  // while one is held only the place it would go to is lit
+      for (int i = 0; i < n; i++) fills[i] = i == drag->over ? mix(CARD, LAVENDER, 110) : mix(0, CARD, 130);
     slices(fills, n);
     for (int i = 0; i < n; i++) {
-      const float a = (i + 0.5f) * 6.28319f / n;
-      pageIcon(pages[i], 180 + lroundf(110 * sinf(a)), 180 - lroundf(110 * cosf(a)));
+      float x, y;
+      radialPlace(i, n, x, y);
+      if (drag) x = drag->x[pages[i]], y = drag->y[pages[i]];
+      if (!drag || pages[i] != drag->page) pageIcon(pages[i], lroundf(x), lroundf(y));
+    }
+    if (drag) {
+      const int x = lroundf(drag->x[drag->page]), y = lroundf(drag->y[drag->page]);
+      const float k = 1 + 0.3f * drag->grown;
+      disc(x, y, 33 * k + 8 * drag->grown, 0);
+      disc(x, y, 33 * k + 5 * drag->grown, WHITE);
+      pageIcon(drag->page, x, y, k);
+      selected = drag->page;
     }
     const char *name = names[selected], *space = strchr(name, ' ');
     if (space && width(kSmall, name) > 100) {  // two lines when it will not fit in the middle
@@ -1913,55 +1960,55 @@ class Ui {
     return fills[page];
   }
 
-  void pageIcon(int page, int x, int y) {
+  void pageIcon(int page, int x, int y, float k = 1) {
     const uint16_t fill = pageColor(page);
-    disc(x, y, 33, fill);
+    disc(x, y, 33 * k, fill);
     switch (page) {
       case PAGE_HOME:  // a house
-        iconCentred(0xf015, x, y, INK, 0.72f);
+        iconCentred(0xf015, x, y, INK, 0.72f * k);
         break;
       case PAGE_STATS:
-        for (int i = 0; i < 3; i++) stroke(x - 12 + i * 12, y + 12, x - 12 + i * 12, y + 2 - (i == 1 ? 14 : i * 4), 3.2f, INK);
+        for (int i = 0; i < 3; i++) stroke(x + (- 12 + i * 12) * k, y + (12) * k, x + (- 12 + i * 12) * k, y + (2 - (i == 1 ? 14 : i * 4)) * k, 3.2f * k, INK);
         break;
       case PAGE_SCROLL:
-        box(x - 11, y - 17, 22, 34, 11, INK);
-        box(x - 8, y - 14, 16, 28, 8, fill);
-        stroke(x, y - 8, x, y - 3, 1.8f, INK);
+        box(lroundf(x + (- 11) * k), lroundf(y + (- 17) * k), lroundf(22 * k), lroundf(34 * k), lroundf(11 * k), INK);
+        box(lroundf(x + (- 8) * k), lroundf(y + (- 14) * k), lroundf(16 * k), lroundf(28 * k), lroundf(8 * k), fill);
+        stroke(x, y + (- 8) * k, x, y + (- 3) * k, 1.8f * k, INK);
         break;
       case PAGE_DICE:
-        box(x - 15, y - 15, 30, 30, 7, INK);
-        for (int i = -1; i <= 1; i++) disc(x + i * 8, y + i * 8, 2.8f, fill);
-        for (int i = -1; i <= 1; i += 2) disc(x + i * 8, y - i * 8, 2.8f, fill);
+        box(lroundf(x + (- 15) * k), lroundf(y + (- 15) * k), lroundf(30 * k), lroundf(30 * k), lroundf(7 * k), INK);
+        for (int i = -1; i <= 1; i++) disc(x + (i * 8) * k, y + (i * 8) * k, 2.8f * k, fill);
+        for (int i = -1; i <= 1; i += 2) disc(x + (i * 8) * k, y + (- i * 8) * k, 2.8f * k, fill);
         break;
       case PAGE_MEMO:  // a microphone
-        iconCentred(0xf130, x, y, INK, 0.7f);
+        iconCentred(0xf130, x, y, INK, 0.7f * k);
         break;
       case PAGE_SETTINGS:  // a gear
         for (int i = 0; i < 8; i++) {  // eight short teeth round a ring with a wide hole
           const float a = i * 0.7854f;
-          stroke(x + 11 * sinf(a), y - 11 * cosf(a), x + 15.5f * sinf(a), y - 15.5f * cosf(a), 2.1f, INK);
+          stroke(x + (11 * sinf(a)) * k, y + (- 11 * cosf(a)) * k, x + (15.5f * sinf(a)) * k, y + (- 15.5f * cosf(a)) * k, 2.1f * k, INK);
         }
-        disc(x, y, 12.5f, INK);
-        disc(x, y, 7.5f, fill);
+        disc(x, y, 12.5f * k, INK);
+        disc(x, y, 7.5f * k, fill);
         break;
       case PAGE_CLAUDE:  // rays
         for (int i = 0; i < 6; i++) {
           const float a = i * 0.5236f, c = 15 * cosf(a), d = 15 * sinf(a);
-          stroke(x - c, y - d, x + c, y + d, 1.9f, INK);
+          stroke(x + (- c) * k, y + (- d) * k, x + (c) * k, y + (d) * k, 1.9f * k, INK);
         }
         break;
       case PAGE_CAMERA:  // a camera: a body with a lens
-        box(x - 16, y - 10, 32, 24, 6, INK);
-        box(x - 7, y - 15, 14, 8, 3, INK);
-        disc(x, y + 2, 8, fill);
-        disc(x, y + 2, 4.5f, INK);
+        box(lroundf(x + (- 16) * k), lroundf(y + (- 10) * k), lroundf(32 * k), lroundf(24 * k), lroundf(6 * k), INK);
+        box(lroundf(x + (- 7) * k), lroundf(y + (- 15) * k), lroundf(14 * k), lroundf(8 * k), lroundf(3 * k), INK);
+        disc(x, y + (2) * k, 8 * k, fill);
+        disc(x, y + (2) * k, 4.5f * k, INK);
         break;
       case PAGE_MEDIA:  // a note
-        disc(x - 8, y + 11, 6, INK);
-        disc(x + 9, y + 7, 6, INK);
-        stroke(x - 3.5f, y + 10, x - 3.5f, y - 12, 1.8f, INK);
-        stroke(x + 13.5f, y + 6, x + 13.5f, y - 16, 1.8f, INK);
-        stroke(x - 3, y - 11, x + 13, y - 15, 3, INK);
+        disc(x + (- 8) * k, y + (11) * k, 6 * k, INK);
+        disc(x + (9) * k, y + (7) * k, 6 * k, INK);
+        stroke(x + (- 3.5f) * k, y + (10) * k, x + (- 3.5f) * k, y + (- 12) * k, 1.8f * k, INK);
+        stroke(x + (13.5f) * k, y + (6) * k, x + (13.5f) * k, y + (- 16) * k, 1.8f * k, INK);
+        stroke(x + (- 3) * k, y + (- 11) * k, x + (13) * k, y + (- 15) * k, 3 * k, INK);
         break;
     }
   }

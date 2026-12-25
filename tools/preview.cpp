@@ -62,7 +62,7 @@ int main(int argc, char **) {
   const Shot shots[] = {
     {"Clock", 0}, {"sym1", 200}, {"sym2", 201}, {"sym3", 202}, {"bat1", 203}, {"bat2", 204}, {"bat3", 205}, {"bat4", 206}, {"Memo ready", 90}, {"Clock, no usage", 103}, {"n1", 104}, {"n2", 105}, {"n3", 106}, {"v0", 100}, {"v1", 101}, {"v2", 102}, {"s0", 98}, {"s1", 99}, {"l0", 95}, {"p0", 96}, {"p1", 97}, {"m1", 91}, {"m2", 92}, {"m3", 93}, {"m4", 94}, {"Live", 84}, {"LiveScrub", 85}, {"Long", 82}, {"LongScrub", 83}, {"Cold", 80}, {"Hot", 81}, {"Clock, timer running", 1}, {"Clock, limit nearly used", 2}, {"Menu (swipe up)", 3}, {"Menu, other slice", 4},
     {"Swipe down", 5}, {"Brightness", 6}, {"Forecast", 7}, {"Timer", 8}, {"Now playing", 9}, {"Nothing playing", 10},
-    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}, {"forecast days", 240}, {"forecast between", 241}, {"forecast night", 242}, {"Computer", 243}, {"Computers", 244}, {"Computer unpaired", 245}};
+    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}, {"forecast days", 240}, {"forecast between", 241}, {"forecast night", 242}, {"Computer", 243}, {"Computers", 244}, {"Computer swiped", 245}, {"Computer moved", 246}, {"Dial dragged", 247}, {"Claude busy", 248}};
   // (200 up: the clock's link symbols and the battery setting)
   const int N = sizeof shots / sizeof *shots;
   std::vector<uint8_t> out((size_t)SCREEN * N * SCREEN * 3);
@@ -77,7 +77,7 @@ int main(int argc, char **) {
       case 226: ui.settings(9.25f, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, false, "Off", "72%", 72, false); break;
       case 223: case 224: case 225: case 227: { MenuRow rows[3] = {{"Wi-Fi", "On", MI_WIFI, MK_SWITCH_ON}, {"Connected", "Home", MI_WIFI, MK_FORGET}, {"Join a network", "", MI_PLUS, MK_PLAIN}}; ui.menu(shots[n].kind == 223 ? -1 : shots[n].kind == 225 ? -1.25f : shots[n].kind == 227 ? 2.25f : -0.4f, "Wi-Fi", rows, 3); break; }
       case 230: ui.claudeTalk(false, 0, 0, nullptr, ""); break;
-      case 231: { float b[Ui::MEMO_BANDS]; for (float &v : b) v = 0.5f; ui.claudeTalk(true, 4, 0.5f, b, ""); break; }
+      case 231: { float b[Ui::MEMO_BANDS]; for (float &v : b) v = 0.5f; ui.claudeTalk(true, 4, 0.18f, b, ""); break; }
       case 232: case 233: {
         static Claude k;
         char u[] = "KU What is the Street Fighter session doing?", t0[] = "KT 0\tIt is adding Akuma to the EX3 port and is busy right now. It rebuilt the model twice and is comparing the arms with the original.",
@@ -159,8 +159,8 @@ int main(int argc, char **) {
       case 95: { const char *ti[6] = {"Dec 22 \u00b7 6:46 PM", "Dec 22 \u00b7 9:02 AM", "Dec 21 \u00b7 11:15 PM", "Dec 20 \u00b7 3:30 PM", "Dec 19 \u00b7 8:05 AM", "Dec 18 \u00b7 7:41 PM"}; int se[6] = {12, 95, 7, 340, 23, 41}; ui.memoList(1.0f, ti, se, 6); break; }
       case 96: ui.memoPlayer("Dec 22 \u00b7 6:46 PM", 47, 95, true, 0); break;
       case 97: ui.memoPlayer("Dec 22 \u00b7 6:46 PM", 47, 95, false, 30); break;
-      case 98: { float b[24]; for (int i = 0; i < 24; i++) b[i] = fmaxf(0.05f, 0.9f * expf(-(i - 6) * (i - 6) / 30.0f) * (0.7f + 0.3f * sinf(i * 1.7f)) + 0.15f * expf(-(i - 17) * (i - 17) / 12.0f)); ui.memoLook = 0; ui.memo(1, 7, 0.6f, 12, 52, "", 0, b); break; }
-      case 99: { float b[24]; for (int i = 0; i < 24; i++) b[i] = fmaxf(0.05f, 0.9f * expf(-(i - 6) * (i - 6) / 30.0f) * (0.7f + 0.3f * sinf(i * 1.7f)) + 0.15f * expf(-(i - 17) * (i - 17) / 12.0f)); ui.memoLook = 1; ui.memo(1, 7, 0.6f, 12, 52, "", 0, b); break; }
+      case 98: { float b[24]; for (int i = 0; i < 24; i++) b[i] = fmaxf(0.05f, 0.9f * expf(-(i - 6) * (i - 6) / 30.0f) * (0.7f + 0.3f * sinf(i * 1.7f)) + 0.15f * expf(-(i - 17) * (i - 17) / 12.0f)); ui.memo(1, 7, 0.6f, 12, 52, "", 0, b); break; }
+      case 99: { float b[24]; for (int i = 0; i < 24; i++) b[i] = fmaxf(0.05f, 0.9f * expf(-(i - 6) * (i - 6) / 30.0f) * (0.7f + 0.3f * sinf(i * 1.7f)) + 0.15f * expf(-(i - 17) * (i - 17) / 12.0f)); ui.memo(1, 7, 0.6f, 12, 52, "", 0, b); break; }
       case 100: ui.volume(45, false, "", ""); break;
       case 101: ui.volume(30, false, "", "", true); break;
       case 102: ui.volume(45, false, "Deja Vu (Extended Club Mix)", "Some Artist"); break;
@@ -182,9 +182,19 @@ int main(int argc, char **) {
       case 6: ui.adjust("Brightness", 80, true, CREAM); break;
       case 7: ui.forecast(c, d, h, 1766600640, false, 0); break;
       case 243: ui.settings(7, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, false, "Off", "72%", 72, false, "desktop"); break;
-      case 244: case 245: {
-        const MenuRow rows[4] = {{"Automatic", "Any paired PC", MI_NONE, MK_SWITCH_OFF}, {"desktop", "Connected", MI_PC, MK_SWITCH_ON}, {"laptop", "Not found", MI_PC, MK_SWITCH_OFF}, {"studio", "Pair by USB", MI_PC, MK_DIM}};
-        ui.menu(shots[n].kind == 244 ? 1 : 3, "Computer", rows, 4, 0);
+      case 248: ui.claudeTalk(false, 0, 0, nullptr, "One moment", true, 300); break;
+      case 247: {
+        const int order[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+        Ui::RadialDrag d;
+        for (int i = 0; i < 9; i++) Ui::radialPlace(i, 9, d.x[i], d.y[i]);
+        d.page = 3, d.over = 5, d.grown = 1, d.x[5] = d.x[3] - 10, d.y[5] = d.y[3] - 25, d.x[3] = 92, d.y[3] = 226;
+        ui.radial(0, order, 9, &d);
+        break;
+      }
+      case 244: case 245: case 246: {
+        const int kind = shots[n].kind;
+        const MenuRow rows[5] = {{"Automatic", "In list order", MI_NONE, MK_SWITCH_ON}, {"1 · desktop", "Connected", MI_PC, MK_SWITCH_OFF, true}, {"2 · laptop", "Available", MI_PC, MK_SWITCH_OFF, true, kind == 246, kind == 246 ? -0.4f : 0, kind == 246 ? 1.0f : 0}, {"3 · media", "Not found", MI_PC, MK_SWITCH_OFF, true}, {"studio", "Pair by USB", MI_PC, MK_DIM}};
+        ui.menu(kind == 244 ? 1 : 2, "Computer", rows, 5, kind == 245 ? 1 : 0);
         break;
       }
       case 240: ui.forecast(c, d, h, 1766600640, false, 1); break;

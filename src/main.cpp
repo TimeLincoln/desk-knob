@@ -327,11 +327,40 @@ void present() {
 
 bool claudeThere();
 bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS ? linkUp : p == PAGE_SCROLL ? usbUp || useBle() : p == PAGE_CLAUDE ? claudeThere() : true; }
+uint8_t pageOrder[PAGE_COUNT];  // the menu's order, which holding and dragging changes; kept
+void loadPageOrder() {
+  uint8_t kept[PAGE_COUNT];
+  const size_t had = min(settings.getBytesLength("pageOrder"), sizeof kept);
+  if (had) settings.getBytes("pageOrder", kept, had);
+  int n = 0;
+  auto add = [&](int p) {
+    if (p < PAGE_COUNT && !memchr(pageOrder, p, n)) pageOrder[n++] = p;
+  };
+  for (size_t i = 0; i < had; i++) add(kept[i]);
+  for (int p = 0; p < PAGE_COUNT; p++) add(p);  // the ones a newer version brought
+}
 int shownPages(int *list) {
   int n = 0;
-  for (int p = 0; p < PAGE_COUNT; p++)
+  for (const uint8_t p : pageOrder)
     if (pageShown(p)) list[n++] = p;
   return n;
+}
+// A shortcut held on the menu and dragged onto another: they change places. The others glide to where they would be.
+Ui::RadialDrag dial;  // dial.page -1: none
+bool dialHeld = false;  // the finger is still down
+int dialX = 0, dialY = 0;
+void dialTake(int p, int slot, int x, int y) {
+  int list[PAGE_COUNT];
+  const int n = shownPages(list);
+  for (int i = 0; i < n; i++) Ui::radialPlace(i, n, dial.x[list[i]], dial.y[list[i]]);
+  dial.page = p, dial.over = slot, dial.grown = 0;
+  dialHeld = true;
+  dialX = x, dialY = y;
+}
+void dialDrop();
+void dialSwap(uint8_t *order, int a, int b) {
+  uint8_t *pa = (uint8_t *)memchr(order, a, PAGE_COUNT), *pb = (uint8_t *)memchr(order, b, PAGE_COUNT);
+  if (pa && pb) *pa = b, *pb = a;
 }
 int brightness = 80;       // percent
 bool vibrate = true, quiet = false;  // quiet = count notifications without showing them
@@ -1092,6 +1121,82 @@ int btRowCount() {
 }
 Lan::Pc pcs[Lan::ROWS];  // the Computer menu: "Automatic", then these
 int pcCount = 0;
+char pcMoving[17] = "";  // the one that a finger holds and moves in the list
+char pcPushed[17] = "";  // the one that last made room for it, sliding to its new place
+bool pcHeld = false;  // the finger is still down
+float pcGrown = 0, pcOffset = 0, pcPushedBy = 0;  // how far they are from their places, in rows
+int pcFingerY = 0, pcGrab = 0;  // where the finger is, and how far from the row's middle it took hold
+int pcPaired() {
+  int n = 0;
+  while (n < pcCount && pcs[n].paired) n++;
+  return n;
+}
+int pcRow(const char *id) {  // its row in the menu, or -1
+  for (int i = 0; i < pcCount; i++)
+    if (!strcmp(pcs[i].id, id)) return i + 1;
+  return -1;
+}
+void pcMoved() {  // put down where it is
+  if (!pcMoving[0]) return;
+  pcMoving[0] = pcPushed[0] = 0;
+  pcHeld = false;
+  lan.keepOrder();
+  dirty = true;
+}
+void pcTake(int row, int y) {
+  strlcpy(pcMoving, pcs[row - 1].id, sizeof pcMoving);
+  pcPushed[0] = 0;
+  pcHeld = true;
+  pcFingerY = y;
+  pcGrab = y - 180 - lroundf((row - listScroll) * Ui::SETTING_STEP);
+  pcOffset = pcGrown = 0;
+  haptic(EFFECT_CLICK);
+  dirty = true;
+}
+// While one is held it follows the finger and changes places with those it passes; let go, it settles.
+void pcDrag() {
+  static uint32_t scrolledAt = 0, steppedAt = 0;
+  const float settle = powf(0.5f, min(millis() - steppedAt, (uint32_t)100) / 35.0f);
+  steppedAt = millis();
+  if (!pcMoving[0]) return;
+  const int last = pcPaired();
+  int row = pcRow(pcMoving);
+  if (row < 1) return pcMoved();
+  const float goal = pcHeld ? 1 : 0;
+  if (pcGrown != goal) pcGrown = fabsf(goal - pcGrown) < 0.02f ? goal : goal + (pcGrown - goal) * settle, dirty = true;
+  if (pcHeld) {
+    const int way = pcFingerY < 95 ? -1 : pcFingerY > 265 ? 1 : 0;  // near the top or bottom the list moves on
+    if (way && millis() - scrolledAt > 350 && listSelected + way >= 1 && listSelected + way <= last) listSelected += way, scrolledAt = millis();
+    const float at = constrain(listScroll + (pcFingerY - 180 - pcGrab) / (float)Ui::SETTING_STEP, 0.7f, last + 0.3f);
+    while (fabsf(at - row) > 0.55f) {
+      const int by = at > row ? 1 : -1;
+      if (row + by < 1 || row + by > last) break;
+      strlcpy(pcPushed, pcs[row + by - 1].id, sizeof pcPushed);
+      if (!lan.move(pcMoving, by)) break;
+      pcPushedBy = by;
+      haptic(EFFECT_TICK);
+      pcCount = lan.list(pcs);
+      row += by;
+    }
+    if (pcOffset != at - row) pcOffset = at - row, dirty = true;
+    lastActivity = millis();
+  } else {
+    pcOffset *= settle;
+    dirty = true;
+    if (fabsf(pcOffset) < 0.02f && !pcGrown) return pcMoved();
+  }
+  if (pcPushed[0]) {
+    pcPushedBy *= settle;
+    if (fabsf(pcPushedBy) < 0.02f) pcPushed[0] = 0;
+    dirty = true;
+  }
+}
+void pcDrop() {
+  if (!pcHeld) return;
+  pcHeld = false;
+  listSelected = max(pcRow(pcMoving), 0);
+  haptic(EFFECT_TICK);
+}
 int flowCount() { return flow == FLOW_COMPUTER ? pcCount + 1 : flow == FLOW_LIST ? net.foundCount() + 1 : flow == FLOW_WIFI ? wifiRowCount() : flow == FLOW_BT ? btRowCount() : flow == FLOW_BATTERY ? (int)Power::ROWS : flow == FLOW_PLACES ? net.placeCount() : 2; }  // the last network row is "Hidden network"
 uint32_t hpShownAt = 0, hpSaveAt = 0;  // the volume is kept two seconds after the last change
 int headphoneVolume = 30;  // 0 to 100, kept
@@ -1493,10 +1598,27 @@ void parseLine(char *line) {
     if (line[4] == 'k') sendKey(CONSUMER_CONTROL_VOLUME_INCREMENT);
     if (line[4] == 'c') lan.choose(line + 5);
     if (line[4] == 'f') lan.forget(line + 5);
+    if (line[4] == 'd' && line[5]) {  // "LAN d3 -70": a finger holds row 3 and goes up 70; "LAN d" lifts it
+      int row = 0, by = 0;
+      if (sscanf(line + 5, "%d %d", &row, &by) == 2 && row >= 1 && row <= pcPaired()) listScroll = listSelected = row, pcTake(row, 180), pcFingerY = 180 + by;
+    } else if (line[4] == 'd') pcDrop();
     if (line[4] == 'm') page = PAGE_SETTINGS, flow = FLOW_COMPUTER, dirty = true;
     if (line[4] == 'h') page = PAGE_HOME, dirty = true;
     Serial.printf("LAN linked %d, link '%s' by %d, claude via %d, volume %d, song %d letters, cover %d, error %d, computers %d:", lan.linked(), linkName(), linkKind(), claudeVia, volume, (int)strlen(title), artReady, lan.lastFailure(), pcCount);
     for (int i = 0; i < pcCount; i++) Serial.printf(" [%s%s%s%s]", pcs[i].paired ? "paired " : "", pcs[i].seen ? "seen " : "", pcs[i].chosen ? "chosen " : "", pcs[i].connected ? "connected" : "");
+    Serial.println();
+  } else if (!strncmp(line, "DIAL", 4)) {  // for testing: "DIAL 0 3": a finger holds the first shortcut over the fourth place; "DIAL" lifts it and tells the order
+    int from, to, list[PAGE_COUNT];
+    const int n = shownPages(list);
+    if (sscanf(line + 4, "%d %d", &from, &to) == 2 && from >= 0 && from < n && to >= 0 && to < n) {
+      panel = PANEL_LAUNCHER;
+      float x, y;
+      Ui::radialPlace(to, n, x, y);
+      dialTake(list[from], from, x, y);
+    } else dialDrop();
+    dirty = true;
+    Serial.print("DIAL");
+    for (const uint8_t p : pageOrder) Serial.printf(" %d", p);
     Serial.println();
   } else if (!strcmp(line, "AWAY")) {  // for testing: Claude over Tailscale although USB is plugged in, until a line about it comes over USB
     awayTest = true;
@@ -1674,6 +1796,8 @@ void lanTick() {
   static uint32_t cableAt = 0, listedAt = 0;
   if (usbUp && !lanTest) cableAt = millis();
   const bool menu = page == PAGE_SETTINGS && flow == FLOW_COMPUTER;
+  if (pcMoving[0] && !menu) pcMoved();
+  pcDrag();
   lan.want((!cableAt || millis() - cableAt > 3000) && net.state() == NET_ONLINE, menu);
   if (millis() - listedAt > (menu ? 500 : 5000) && !memoRevealed && !revealDragging) {
     static Lan::Pc now[Lan::ROWS];
@@ -1763,7 +1887,8 @@ void drawPage(uint16_t *into, int p) {
   else if (p == PAGE_CLAUDE) {
     const Claude &c = *claude;
     if (talking || !c.hasText() || c.state == Claude::PROBLEM)
-      ui.claudeTalk(talking, memoSamples / MEMO_RATE, memoLevel, (const float *)memoBands, talkFailed ? "Microphone did not start" : c.state == Claude::PROBLEM ? c.note : c.state == Claude::THINKING ? "One moment" : "");
+      ui.claudeTalk(talking, memoSamples / MEMO_RATE, memoLevel, (const float *)memoBands, talkFailed ? "Microphone did not start" : c.state == Claude::PROBLEM ? c.note : c.state == Claude::THINKING || c.state == Claude::WORKING ? "One moment" : "",
+                    !talking && (c.state == Claude::THINKING || c.state == Claude::WORKING), millis());
     else ui.claudeText(c.lines, c.lineCount, readScroll, c.state == Claude::THINKING || c.state == Claude::WORKING, c.note, millis());
   } else if (p == PAGE_DICE) drawDice(ui);
   else if (p == PAGE_CAMERA && cameraReview && photoHave) ui.photo(photoPixels, true);
@@ -1816,11 +1941,16 @@ void drawPage(uint16_t *into, int p) {
     ui.menu(listScroll, "Bluetooth", rows, n, memoRevealNow);
   } else if (p == PAGE_SETTINGS && flow == FLOW_COMPUTER) {
     MenuRow rows[1 + Lan::ROWS];
-    rows[0] = {"Automatic", "Any paired PC", MI_NONE, lan.chosen()[0] ? MK_SWITCH_OFF : MK_SWITCH_ON};
+    const bool ranked = !lan.chosen()[0] && pcPaired() > 1;
+    static char names[Lan::ROWS][40];
+    rows[0] = {"Automatic", pcPaired() > 1 ? "In list order" : "Any paired PC", MI_NONE, lan.chosen()[0] ? MK_SWITCH_OFF : MK_SWITCH_ON};
     for (int i = 0; i < pcCount; i++) {
       const Lan::Pc &c = pcs[i];
-      rows[i + 1] = {c.name, !c.paired ? "Pair by USB" : c.connected ? "Connected" : c.seen ? "Available" : net.state() == NET_ONLINE ? "Not found" : "Needs Wi-Fi", MI_PC,
-                     !c.paired ? MK_DIM : c.chosen ? MK_SWITCH_ON : MK_SWITCH_OFF};
+      const bool moving = !strcmp(c.id, pcMoving);
+      if (ranked && c.paired) snprintf(names[i], sizeof names[i], "%d · %s", i + 1, c.name);
+      else strlcpy(names[i], c.name, sizeof names[i]);
+      rows[i + 1] = {names[i], !c.paired ? "Pair by USB" : c.connected ? "Connected" : c.seen ? "Available" : net.state() == NET_ONLINE ? "Not found" : "Needs Wi-Fi", MI_PC,
+                     !c.paired ? MK_DIM : c.chosen ? MK_SWITCH_ON : MK_SWITCH_OFF, c.paired, moving, moving ? pcOffset : !strcmp(c.id, pcPushed) ? pcPushedBy : 0, moving ? pcGrown : 0};
     }
     ui.menu(listScroll, "Computer", rows, pcCount + 1, memoRevealNow);
   } else if (p == PAGE_SETTINGS && flow == FLOW_BATTERY) {
@@ -1901,7 +2031,7 @@ void drawPanel(uint16_t *into, Panel which) {
   else {
     int list[PAGE_COUNT];
     const int n = shownPages(list);
-    ui.radial(launcherSelected, list, n);
+    ui.radial(launcherSelected, list, n, dial.page >= 0 ? &dial : nullptr);
   }
 }
 
@@ -2240,6 +2370,61 @@ void settingsBack() {
   if (listFlow()) listSelected = constrain(listSelected, 0, max(flowCount() - 1, 0)), listScroll = listSelected;
 }
 
+void dialDrop() {
+  if (!dialHeld) return;
+  dialHeld = false;
+  int list[PAGE_COUNT];
+  const int n = shownPages(list);
+  if (dial.over >= 0 && dial.over < n && list[dial.over] != dial.page) {
+    dialSwap(pageOrder, dial.page, list[dial.over]);
+    settings.putBytes("pageOrder", pageOrder, sizeof pageOrder);
+    sideKey[1] = 0;  // the menu kept ready at the side has the old order
+    haptic(EFFECT_CLICK);
+  }
+}
+void dialTick() {
+  static uint32_t at = 0;
+  const uint32_t passed = min(millis() - at, (uint32_t)100);
+  at = millis();
+  if (dial.page < 0) return;
+  if (panel != PANEL_LAUNCHER) {
+    dial.page = -1, dialHeld = false;
+    return;
+  }
+  int list[PAGE_COUNT];
+  const int n = shownPages(list);
+  int from = 0;
+  for (int i = 0; i < n; i++)
+    if (list[i] == dial.page) from = i;
+  if (dialHeld) {
+    int over = Ui::radialHit(dialX, dialY, n);
+    if (over < 0 || over >= n) over = from;  // in the middle or off the edge: back to its own
+    if (over != dial.over) dial.over = over, haptic(EFFECT_TICK), dirty = true;
+    lastActivity = millis();
+    const int other = list[over];
+    list[over] = dial.page, list[from] = other;
+  }
+  const float left = powf(0.5f, passed / 40.0f), goal = dialHeld ? 1 : 0;
+  if (dial.grown != goal) dial.grown = fabsf(goal - dial.grown) < 0.02f ? goal : goal + (dial.grown - goal) * left, dirty = true;
+  bool still = dial.grown == goal;
+  for (int i = 0; i < n; i++) {
+    float x, y;
+    Ui::radialPlace(i, n, x, y);
+    float &nowX = dial.x[list[i]], &nowY = dial.y[list[i]];
+    const bool held = dialHeld && list[i] == dial.page;
+    if (held) x = dialX, y = dialY;
+    const float rest = held ? 0 : left;
+    if (fabsf(x - nowX) < 1 && fabsf(y - nowY) < 1) {
+      if (x != nowX || y != nowY) dirty = true;
+      nowX = x, nowY = y;
+      continue;
+    }
+    nowX = x + (nowX - x) * rest, nowY = y + (nowY - y) * rest;
+    still = false, dirty = true;
+  }
+  if (!dialHeld && still) dial.page = -1, dirty = true;
+}
+
 void panelTap(int x, int y) {
   lastActivity = millis();
   if (panel == PANEL_LAUNCHER) {
@@ -2293,7 +2478,7 @@ void pollTouch() {
   static bool wasDown = false, moved = false;
   static int startX, startY, lastX, lastY;
   static uint32_t startMs;
-  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO, DRAG_LIST, DRAG_FORECAST, DRAG_REVEAL } drag;
+  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO, DRAG_LIST, DRAG_FORECAST, DRAG_REVEAL, DRAG_ROW, DRAG_PAGE } drag;
   static float listBase = 0;  // where the list was when a finger started dragging it
   static int listFromY = 0, listLastY = 0;
   static uint32_t listMovedAt = 0;
@@ -2423,6 +2608,23 @@ void pollTouch() {
       memoRevealed = false;  // scrolling puts a revealed delete button away
       moved = true;
     }
+    if (drag == NO_DRAG && !moved && millis() - startMs > 450 && panel == PANEL_LAUNCHER && !sliding && !ringing && !askShown && dial.page < 0) {
+      int list[PAGE_COUNT];
+      const int n = shownPages(list), hit = Ui::radialHit(startX, startY, n);  // held: it can change places with another
+      if (hit >= 0 && hit < n) {
+        dialTake(list[hit], hit, x, y);
+        drag = DRAG_PAGE;
+        haptic(EFFECT_CLICK);
+        dirty = true;
+      }
+    }
+    if (drag == NO_DRAG && !moved && millis() - startMs > 450 && page == PAGE_SETTINGS && flow == FLOW_COMPUTER && !panel && !covered() && !memoRevealed && !pcMoving[0] && pcPaired() > 1) {
+      const int hit = Ui::listHit(startY, listSelected, flowCount());  // held: it can be moved to another place in the order
+      if (hit >= 1 && hit <= pcPaired()) {
+        drag = DRAG_ROW;
+        pcTake(hit, y);
+      }
+    }
     if (drag == NO_DRAG && !covered() && (edgeTouch ? (abs(y - startY) >= 8 || abs(x - startX) >= 36)  // along the edge a finger first slides sideways a little: wait for a real direction
                                                                                               : max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE)) {
       dragY = edgeTouch ? startY : y;  // the panel follows from where the finger first touched
@@ -2462,6 +2664,8 @@ void pollTouch() {
       moved = true;
       lastActivity = millis();
     }
+    if (drag == DRAG_ROW) pcFingerY = y;
+    if (drag == DRAG_PAGE) dialX = x, dialY = y;
     if (drag == DRAG_REVEAL) {
       memoRevealNow = constrain((memoRevealed ? 1.0f : 0.0f) + (startX - x) / (float)MEMO_DELETE_ROOM, 0.0f, 1.0f);
       dirty = true;
@@ -2482,6 +2686,10 @@ void pollTouch() {
       revealDragging = false;
       lastActivity = millis();
       dirty = true;
+    } else if (drag == DRAG_ROW) {
+      pcDrop();
+    } else if (drag == DRAG_PAGE) {
+      dialDrop();
     } else if (drag == DRAG_RING) {
       // the position was sent as it moved
     } else if (drag == DRAG_KEYS) {
@@ -2834,6 +3042,13 @@ void pollTouch() {
         }
         lastActivity = millis();
         dirty = true;
+      } else if (page == PAGE_CLAUDE) {
+        if ((claude->state == Claude::THINKING || claude->state == Claude::WORKING) && Ui::talkHit(startX, startY, claude->hasText())) {  // the stop button
+          claudeSend("KX");
+          haptic(EFFECT_CLICK);
+        }
+        lastActivity = millis();
+        dirty = true;
       } else if (page == PAGE_MEDIA && !scrubView && title[0] && Ui::titleHit(startX, startY)) {
         scrubView = true;
         lastActivity = millis();
@@ -2945,6 +3160,7 @@ void setup() {
   brightness = constrain(settings.getInt("brightness", 80), 5, 100);
   headphoneVolume = constrain(settings.getInt("hpvol", 30), 0, 100);
   vibrate = settings.getBool("vibrate", true);
+  loadPageOrder();
   quiet = settings.getBool("quiet", false);
   notifyWanted = settings.getBool("notify", true);
   usbOnTop = settings.getBool("usbOnTop", true);
@@ -3025,6 +3241,7 @@ void loop() {
     if (cameraTakenUntil && millis() > cameraTakenUntil) cameraTakenUntil = 0, dirty = true;
     if (cameraNoteUntil && millis() > cameraNoteUntil) cameraNoteUntil = 0, dirty = true;
   }
+  dialTick();
   lanTick();
   const bool computer = usbUp || lan.linked() || (ble.connected() && !ble.phoneMode()), phone = ble.connected() && ble.phoneMode();
   static bool usbShown = false, bleShown = false;
@@ -3080,7 +3297,7 @@ void loop() {
         int at = 0;
         for (int k = 0; k < n; k++)
           if (list[k] == launcherSelected) at = k;
-        launcherSelected = list[((at + steps) % n + n) % n];
+        if (dial.page < 0) launcherSelected = list[((at + steps) % n + n) % n];
         steps = 0;
       }
       lastActivity = millis();
@@ -3106,6 +3323,8 @@ void loop() {
     } else if (page == PAGE_SETTINGS && typingFlow()) {
       steps = 0;  // nothing to turn on the keyboard
       lastActivity = millis();
+    } else if (pcMoving[0]) {
+      steps = 0;  // a finger is moving a row
     } else if (page == PAGE_SETTINGS && listFlow()) {
       listSelected = listGlide.turn(listSelected + 1, steps, flowCount() + 1) - 1;  // from the entry that goes back
       memoRevealed = false;

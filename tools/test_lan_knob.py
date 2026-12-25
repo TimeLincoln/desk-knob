@@ -56,37 +56,32 @@ def serve(n, p):
             print(f"  {n}: {e!r}")
 
 
-def until(name, seconds=22):
+def until(name, seconds=25):
     start = time.time()
     while time.time() - start < seconds:
         r = say("LAN ?")
-        part = next((x for x in r.split("[")[1:] if x.startswith("paired") and "connected" in x), "") if name is None else r
-        if ("linked 1" in r and (name is None or f"link '{name}" in r or PCS[name]["sock"] and shown(r, name))):
-            print(f"  ok after {time.time() - start:.1f} s")
-            return r
+        if "linked 1" in r and f"link '{name}' by 2" in r:
+            return print(f"  ok after {time.time() - start:.1f} s")
     sys.exit(f"FAILED: {name}: {r}")
-
-
-def shown(r, name):
-    return order.index(name) == next((i for i, x in enumerate(x for x in r.split(" [")[1:] if x.startswith("paired")) if "connected" in x), -1) - before
 
 
 threading.Thread(target=answer, daemon=True).start()
 for n, p in PCS.items():
     threading.Thread(target=serve, args=(n, p), daemon=True).start()
-before = say("LAN ?").count("[paired")
 order = ["test-a", "test-b"]
 try:
     for n in order:
         say(f"LK {PCS[n]['id']} {PCS[n]['port']} {PCS[n]['key']}\t{n}")
     say("LAN 1"); say("LAN m")
     print("chosen: b"); say(f"LAN c{PCS['test-b']['id']}"); until("test-b")
-    print("chosen: a"); say(f"LAN c{PCS['test-a']['id']}"); r = until("test-a")
+    print("chosen: a"); say(f"LAN c{PCS['test-a']['id']}"); until("test-a")
     time.sleep(2.5); r = say("LAN ?")
     print("the unpaired one is listed:", "[seen ]" in r); assert "[seen ]" in r
     PCS["test-a"]["got"] = b""; say("LAN k", 1); assert b"KEY e9" in PCS["test-a"]["got"], PCS["test-a"]["got"]; print("volume key arrived at a")
     print("a goes away; it was chosen, so b is not used"); quiet.add("test-a"); time.sleep(8); assert "linked 0" in say("LAN ?")
-    print("automatic: b is used"); say("LAN c"); until("test-b")
+    print("automatic: b is used"); say("LAN h"); say("LAN c"); until("test-b")
+    print("a comes back, and is before b in the list"); quiet.clear(); until("test-a")
+    print("b is dragged above a"); say("LAN m", 1); before = say("LAN ?").count("[paired") - 2; say(f"LAN d{before + 2} -70", 1); say("LAN d", 1); say("LAN h"); until("test-b")
 finally:
     for n in order:
         say(f"LAN f{PCS[n]['id']}")

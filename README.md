@@ -60,12 +60,17 @@ Hold the button on the Claude page and ask something: a Claude on your PC answer
 for permission from any session come up over whatever the knob shows. It works over USB, and over Tailscale when the knob is on Wi-Fi
 somewhere else. It needs some setting up: see [docs/claude.md](docs/claude.md).
 
+### The menu's order
+
+In the menu, hold a shortcut until it lifts, then drag it onto another: the two swap places. The knob remembers it.
+
 ### Without the cable
 
 A knob that is on the same network as a Linux PC with Desk Knob gets its stats, music, notifications and Claude over Wi-Fi when it is
 unplugged, and controls the volume and the music there. Plug it into each PC once: that gives it the PC's key, and only a knob with the
-key can connect. With more than one PC, **Settings > Computer** on the knob lists them: pick one, or **Automatic** for any that is
-there. Swipe a PC sideways to forget it. The scroll page and typing need USB or Bluetooth. A guest network that keeps devices apart, or a
+key can connect. With more than one PC, **Settings > Computer** on the knob lists them. **Automatic**
+uses the first in the list that is there, and goes back to a higher one when it returns: hold a PC and drag it to its place.
+Tap a PC to use only that one, or swipe it to the left to delete it. The scroll page and typing need USB or Bluetooth. A guest network that keeps devices apart, or a
 firewall on the PC, stops it: allow port 47812, TCP and UDP. It can be turned off in the PC app (**Wireless**). [docs/wireless.md](docs/wireless.md) has the details.
 
 ## Set up a PC

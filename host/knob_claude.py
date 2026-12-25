@@ -12,7 +12,7 @@ Lines from the knob:                              Lines to the knob:
   KA                    a question starts           KU <text>             what was heard
   KD <base64>           its sound, 16 kHz 16 bit    KT <n>\t<text>        the answer, in parts; part 0 starts a new one
   KE                    its end                     KE <parts>            the answer is complete
-  KX                    never mind                  KP <id>\t<session>\t<tool>\t<1: all of it is shown>\t<parts>
+  KX                    never mind; stop              KP <id>\t<session>\t<tool>\t<1: all of it is shown>\t<parts>
   KN                    forget the conversation     KQ <id>\t<n>\t<text>  part of what KP asks permission for
   KY <id> <1|0>         allow or deny               KW <id>\t<text>       what it is for, in the session's own words
                                                     KO <id>               no longer asked
@@ -342,9 +342,13 @@ class Service:
             self.turn += 1
             threading.Thread(target=self.question, args=(sound, self.turn), daemon=True).start()
         elif what == "KX":
-            self.sound = None
+            recording, self.sound = self.sound is not None, None
             self.turn += 1
-            self.show("idle")
+            if not recording and self.state in ("thinking", "working"):  # the stop button: the conversation goes on with the next question
+                self.stop_claude()
+                self.show("idle", "Stopped")
+            else:
+                self.show("idle")
         elif what == "KN":
             self.turn += 1
             self.stop_claude()

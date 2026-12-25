@@ -47,6 +47,24 @@ class Lan {
     prefs->putString("pc", choice);
     again = true;
   }
+  // The order is the priority for "any". by: -1 up, 1 down. keepOrder() saves it when the moving is over.
+  bool move(const char *id, int by) {
+    bool done = false;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    for (int i = 0; i < PAIRED && !done; i++) {
+      const int to = i + by;
+      if (strcmp(known[i].id, id) || to < 0 || to >= PAIRED || !known[to].id[0]) continue;
+      const Known k = known[i];
+      known[i] = known[to], known[to] = k;
+      done = true;
+    }
+    xSemaphoreGive(lock);
+    return done;
+  }
+  void keepOrder() {
+    prefs->putBytes("pcs", known, sizeof known);
+    lookNow = true;
+  }
   void forget(const char *id) {
     xSemaphoreTake(lock, portMAX_DELAY);
     for (int i = 0; i < PAIRED; i++)
@@ -109,11 +127,14 @@ class Lan {
   Preferences *prefs = nullptr;
   SemaphoreHandle_t lock = nullptr;
   char choice[17] = "", peerId[17] = "", peerName[32] = "";
-  volatile bool wanted = false, searching = false, up = false, again = false;
+  volatile bool wanted = false, searching = false, up = false, again = false, lookNow = false;
   bool started = false;
   volatile int failure = 0;
   StreamBufferHandle_t out = nullptr, in = nullptr;
   WiFiUDP udp;
+  char failed[17] = "";  // the last one that answered but could not be connected to: others go first for a minute
+  uint32_t failedAt = 0;
+  bool failedLately(const char *id) const { return !strcmp(failed, id) && millis() - failedAt < 60000; }
 
   static bool fresh(const Seen &s) { return s.id[0] && millis() - s.at < 20000; }
   const Seen *seenAs(const char *id) const {
@@ -154,7 +175,7 @@ class Lan {
 
   void run() {
     bool open = false;
-    uint32_t askedAt = 0, triedAt = 0, wait = 2000;
+    uint32_t askedAt = 0, triedAt = 0, wait = 2000, openAt = 0;
     for (;;) {
       vTaskDelay(pdMS_TO_TICKS(100));
       if (WiFi.status() != WL_CONNECTED || !(wanted || searching)) {
@@ -162,7 +183,7 @@ class Lan {
         wait = 2000;
         continue;
       }
-      if (!open) open = udp.begin(PORT), askedAt = 0;
+      if (!open) open = udp.begin(PORT), askedAt = 0, openAt = millis();
       const uint32_t every = searching ? 2000 : wait;
       if (!askedAt || millis() - askedAt > every) {
         ask();
@@ -171,26 +192,41 @@ class Lan {
       }
       hear();
       if (again) again = false, wait = 2000, triedAt = 0;
-      if (!wanted || (triedAt && millis() - triedAt < 5000)) continue;
+      if (!wanted || (triedAt && millis() - triedAt < 5000) || (!choice[0] && millis() - openAt < 800)) continue;  // all get a moment to answer
       Known k;
       Seen s;
       bool found = false;
       xSemaphoreTake(lock, portMAX_DELAY);
-      for (const Known &one : known) {
-        if (!one.id[0] || (choice[0] && strcmp(choice, one.id))) continue;
-        if (const Seen *there = seenAs(one.id)) {
-          k = one, s = *there, found = true;
-          break;
+      for (int pass = 0; pass < 2 && !found; pass++)
+        for (const Known &one : known) {
+          if (!one.id[0] || (choice[0] && strcmp(choice, one.id)) || (!pass && failedLately(one.id))) continue;
+          if (const Seen *there = seenAs(one.id)) {
+            k = one, s = *there, found = true;
+            break;
+          }
         }
-      }
       xSemaphoreGive(lock);
       if (!found) continue;
-      talk(k, s);
+      if (talk(k, s)) failed[0] = 0;
+      else strlcpy(failed, millis() - s.at < 4500 ? k.id : "", sizeof failed), failedAt = millis();  // not one that has just left
       triedAt = millis() | 1, wait = 2000, askedAt = 0;
     }
   }
 
-  void talk(const Known &k, const Seen &s) {
+  // While one is used: is there another before it in the list that answered since then?
+  bool betterThan(const char *id, uint32_t since) {
+    bool better = false;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    for (const Known &one : known) {
+      if (!one.id[0] || !strcmp(one.id, id)) break;
+      const Seen *there = seenAs(one.id);
+      if (there && (int32_t)(there->at - since) > 0 && !failedLately(one.id)) better = true;
+    }
+    xSemaphoreGive(lock);
+    return better;
+  }
+
+  bool talk(const Known &k, const Seen &s) {  // whether it came to anything
     NetworkClientSecure client;
     client.setHandshakeTimeout(10);
     static const int ciphers[] = {0xCCAC, 0xC037, 0};  // ECDHE-PSK with ChaCha20-Poly1305 (not in the library as it is shipped), or AES-128: only who has the key can answer
@@ -198,19 +234,21 @@ class Lan {
     client.setPlainStart();  // with a shared key connect() leaves out the handshake: startTLS() does it
     if (!client.connect(s.ip, s.port, (const char *)k.id, (const char *)k.key) || !client.startTLS()) {
       failure = client.lastError(nullptr, 0);
-      return;
+      return false;
     }
     failure = 0;
     client.setNoDelay(true);
     strlcpy(peerId, k.id, sizeof peerId), strlcpy(peerName, k.name, sizeof peerName);
     xStreamBufferReset(out);
     static EXT_RAM_BSS_ATTR uint8_t buf[2048];
-    uint32_t heardAt = millis(), saidAt = 0, askedAt = millis();
+    const uint32_t since = millis();
+    uint32_t heardAt = since, saidAt = 0, askedAt = since;
+    bool worked = false;
     while (wanted && !again && WiFi.status() == WL_CONNECTED && client.connected()) {
       bool idle = true;
       for (int n; client.available() > 0 && (n = client.read(buf, sizeof buf)) > 0;) {
         heardAt = millis(), idle = false;
-        up = true;  // the computer has taken it
+        up = worked = true;  // the computer has taken it
         xStreamBufferSend(in, buf, n, pdMS_TO_TICKS(2000));
       }
       for (size_t n; (n = xStreamBufferReceive(out, buf, sizeof buf, 0)) > 0;) {
@@ -222,14 +260,17 @@ class Lan {
         if (client.write((const uint8_t *)"\n", 1) != 1) break;
       }
       if (millis() - heardAt > 12000) break;
-      if (searching) {  // the list goes on finding others
+      const bool ranked = !choice[0] && strcmp(known[0].id, k.id);  // one before it may come back
+      if (searching || ranked) {
         hear();
-        if (millis() - askedAt > 3000) ask(), askedAt = millis();
+        if (lookNow || millis() - askedAt > (searching ? 3000 : 15000)) lookNow = false, ask(), askedAt = millis();
+        if (ranked && !searching && betterThan(k.id, since)) break;
       }
       if (idle) vTaskDelay(pdMS_TO_TICKS(15));
     }
   done:
     up = false;
     client.stop();
+    return worked;
   }
 };
