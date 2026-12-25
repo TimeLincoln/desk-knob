@@ -3477,7 +3477,10 @@ void bootTask(void *) {
     }
     present();
     if (!boot.pictures++) ledcWrite(PIN_BACKLIGHT, max(brightness * 255 / 100, 8));
-    if (t >= 1) break;
+    if (t >= 1) {
+      haptic(EFFECT_TICK);  // the needle has settled
+      break;
+    }
     delay(max(1, 16 - (int)(millis() - now)));
   }
   delay(HOLD_MS);

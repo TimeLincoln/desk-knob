@@ -737,7 +737,7 @@ class Ui {
     arc(180, 180, 151, 10, red - 360, last - red, RED);
     for (const float deg : {red - 1.4f, last + 1.4f}) spoke(deg, 145, 157, 3.2f, 0);  // its ends are square
     if (t > 0) arc(180, 180, 165, 2, START, SWEEP * t, WHITE);
-    const float up = 1 - powf(1 - fminf(t / 0.55f, 1), 3), down = t < 0.55f ? 0 : 1 - powf(1 - (t - 0.55f) / 0.45f, 2.5f);
+    const float up = 1 - powf(1 - fminf(t / 0.55f, 1), 3), down = t < 0.55f ? 0 : 1 - powf(fmaxf(0, 1 - (t - 0.55f) / 0.45f), 2.5f);
     const float needle = START + (up - 0.88f * down) * 261;
     constexpr int PARTS = 16;  // from wide at the tail to a point
     for (int k = 0; k < PARTS; k++) spoke(needle, -22 + 158.0f * k / PARTS, -22 + 158.0f * (k + 1) / PARTS, 4 - 3.6f * (k + 0.5f) / PARTS, ORANGE);
