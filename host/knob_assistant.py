@@ -85,7 +85,7 @@ class Reading:
     BLOCK = 720  # bytes in a line
 
     def __init__(self, link, text):
-        self.link, self.wanted, self.over, self.done = link, threading.Semaphore(0), False, False
+        self.link, self.wanted, self.over = link, threading.Semaphore(0), False
         threading.Thread(target=self.run, args=(text,), daemon=True).start()
 
     def more(self, count):
@@ -113,7 +113,6 @@ class Reading:
             print("reading aloud:", repr(e), flush=True)
             self.link.send("KP 0")
         finally:
-            self.done = True
             if out:
                 out.kill()
                 out.wait()
@@ -262,7 +261,7 @@ class Agent:
 
 class Service:
     def __init__(self):
-        self.aloud, self.to_say, self.aloud_to = "", None, {}  # the answer in words to be read aloud; for which knob it is being read
+        self.aloud, self.to_say, self.aloud_to, self.saying = "", None, {}, threading.Lock()  # the answer in words to be read aloud; for which knob it is being read
         self.lock = threading.RLock()
         self.links, self.asked = [], {}
         self.state, self.note, self.heard, self.answer = "idle", "", "", ""
@@ -294,17 +293,15 @@ class Service:
 
     def say_this(self, text):
         """Has a text read aloud, after what is being read now."""
-        for _ in range(600):
-            if self.to_say is None and not any(r.link in self.links and not r.over and not r.done for r in self.aloud_to.values()):
-                break
-            time.sleep(0.1)
-        self.to_say = spoken(text)
-        self.say("KP go")
-        for _ in range(40):
-            if self.to_say is None:
-                return "speaking"
-            time.sleep(0.1)
-        self.to_say = None
+        with self.saying:
+            self.to_say = spoken(text)
+            for n in range(900):  # a knob that is still saying something, or is busy, doesn't take it up: asked again
+                if n % 10 == 0:
+                    self.say("KP go")
+                time.sleep(0.1)
+                if self.to_say is None:
+                    return "speaking"
+            self.to_say = None
         return "nobody is listening: no knob, no speaker, or it is busy"
 
     # the list of sessions
