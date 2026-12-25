@@ -16,8 +16,9 @@ struct Power {
   uint32_t onBatteryMs = 0;     // this time on battery, or the last one
   float perHour = 0;            // percent used an hour, 0 = not known yet
 
+  // As the battery reads while the knob runs on it: a full one settles at about 4.03 V, not at the 4.2 V it is charged to.
   static float levelOf(int mv) {
-    static const int points[][2] = {{3000, 0}, {3300, 5}, {3500, 10}, {3600, 20}, {3650, 30}, {3700, 40}, {3750, 50}, {3800, 60}, {3900, 70}, {4000, 80}, {4100, 90}, {4200, 100}};
+    static const int points[][2] = {{3000, 0}, {3300, 5}, {3500, 10}, {3600, 20}, {3650, 30}, {3700, 40}, {3750, 50}, {3800, 62}, {3900, 79}, {4030, 100}};
     if (mv <= points[0][0]) return 0;
     for (size_t i = 1; i < sizeof points / sizeof *points; i++)
       if (mv < points[i][0]) return points[i - 1][1] + (float)(mv - points[i - 1][0]) * (points[i][1] - points[i - 1][1]) / (points[i][0] - points[i - 1][0]);

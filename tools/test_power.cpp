@@ -15,12 +15,12 @@ int main() {
   for (int i = 0; i < 30; i++) p.read(4620 + noise(), now += 1000);
   expect(p, Power::STATUS, "Plugged in"), expect(p, Power::LEVEL, "Unplug to measure"), expect(p, Power::LEFT, "Unplug to measure");
   if (strcmp(p.text(), "Plugged in")) bad++, puts("text");
-  int changes = p.read(4100, now += 1000);
-  expect(p, Power::STATUS, "On battery"), expect(p, Power::LEVEL, "90%"), expect(p, Power::USE, "Measuring"), expect(p, Power::TIME, "0 min");
-  // two hours from 90% to 70%: 10% an hour
-  for (int s = 1; s <= 7200; s++) changes += p.read(4100 - 200 * s / 7200 + noise(), now += 1000);
+  int changes = p.read(4030, now += 1000);
+  expect(p, Power::STATUS, "On battery"), expect(p, Power::LEVEL, "100%"), expect(p, Power::USE, "Measuring"), expect(p, Power::TIME, "0 min");
+  // two hours from 100% to 79%: 10.5% an hour
+  for (int s = 1; s <= 7200; s++) changes += p.read(4030 - 130 * s / 7200 + noise(), now += 1000);
   printf("after 2 hours: %d%%, %d mV, %.1f%% an hour, %d changes shown\n", p.percent, p.batteryMv, p.perHour, changes);
-  if (abs(p.percent - 70) > 2 || p.perHour < 9 || p.perHour > 11 || changes > 25) bad++, puts("wrong");
+  if (abs(p.percent - 79) > 2 || p.perHour < 9 || p.perHour > 11 || changes > 25) bad++, puts("wrong");
   expect(p, Power::TIME, "2 h 0 min");
   char left[32]; p.value(Power::LEFT, left, sizeof left); puts(left);
   p.read(4600, now += 1000);
