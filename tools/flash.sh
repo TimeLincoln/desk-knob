@@ -10,6 +10,8 @@ port() { ls /dev/serial/by-id/*Espressif* 2>/dev/null | head -1 || true; }  # no
 [ -x .venv/bin/python ] || python3 -m venv .venv
 [ -x .venv/bin/esptool ] || .venv/bin/pip install -q 'esptool>=5,<6' pyserial
 if [ -n "$FILE" ]; then
+  # Written from the very start, over the knob's settings: only a whole image, which has its partition table in this place.
+  [ "$(od -An -tx1 -j32768 -N2 "$FILE" | tr -d ' ')" = aa50 ] || { echo "$FILE is not a whole image (a build's firmware.bin is only a part of one). To flash a build, run tools/flash.sh without a file."; exit 1; }
   PARTS=(0x0 "$FILE")
 else
   [ -x .venv/bin/pio ] || .venv/bin/pip install -q 'platformio>=6,<7'

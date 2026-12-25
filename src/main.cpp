@@ -32,6 +32,7 @@
 #include "power.h"
 #include <driver/gpio.h>
 #include <esp_core_dump.h>
+#include <soc/gpio_struct.h>
 #include <esp_sleep.h>
 #include <tusb.h>
 #include "claude.h"
@@ -49,6 +50,7 @@ constexpr int PIN_SCL = 12;
 constexpr int PIN_LCD_CS = 14, PIN_LCD_SCK = 13, PIN_LCD_RST = 21, PIN_BACKLIGHT = 47;
 constexpr int PIN_LCD_D0 = 15, PIN_LCD_D1 = 16, PIN_LCD_D2 = 17, PIN_LCD_D3 = 18;
 constexpr int PIN_BATTERY = 1;  // half the battery's voltage
+constexpr uint8_t WAKERS[] = {PIN_TOUCH_INT, PIN_KNOB_CW, PIN_KNOB_CCW};  // what wakes it from its sleep
 constexpr uint8_t TOUCH_ADDR = 0x15;   // CST816
 constexpr uint8_t HAPTIC_ADDR = 0x5A;  // DRV2605
 
@@ -1799,6 +1801,7 @@ void parseLine(char *line) {
       Serial.println();
       free(crash);
     }
+    Serial.printf("PINS touch %d %d, ring %d %d, %d %d\n", (int)GPIO.pin[PIN_TOUCH_INT].int_type, (int)GPIO.pin[PIN_TOUCH_INT].int_ena, (int)GPIO.pin[PIN_KNOB_CW].int_type, (int)GPIO.pin[PIN_KNOB_CW].int_ena, (int)GPIO.pin[PIN_KNOB_CCW].int_type, (int)GPIO.pin[PIN_KNOB_CCW].int_ena);  // the ring's: always 0 0
     Serial.printf("CHECK %d times, last %lu ms, online after %lu ms, weather %d, computer %d, now %d, unread %d\n", lastCheck.times, (unsigned long)lastCheck.ms, (unsigned long)lastCheck.onlineMs, lastCheck.weather, lastCheck.computer, checking, unread);
     Serial.printf("USAGE 5h %d%% %s, 7d %d%% %s, %s\n", usage.fiveHour, usage.fiveReset, usage.sevenDay, usage.sevenReset, usage.live > 0.5f ? "live" : "grey");
     Serial.printf("WEATHER %s, told %ld s ago\n", wall.temp, weatherSeen ? (long)(epochNow() - weatherSeen) : -1L);
@@ -3741,7 +3744,20 @@ void bootTask(void *) {
   vTaskDelete(nullptr);
 }
 
+// What sleep set up for the pins that wake it. It outlasts a restart, and pinMode() would then turn it into an interrupt that fires for as
+// long as the ring rests on a low: the knob hangs until its watchdog restarts it.
+void wakersOff() {
+#ifndef NO_WAKER_FIX
+  for (const uint8_t pin : WAKERS) {
+    gpio_intr_disable((gpio_num_t)pin);
+    gpio_wakeup_disable((gpio_num_t)pin);
+    gpio_set_intr_type((gpio_num_t)pin, GPIO_INTR_DISABLE);
+  }
+#endif
+}
+
 void setup() {
+  wakersOff();  // before the first pinMode()
   Serial.setRxBufferSize(8192);  // the covers arrive as a burst of text
   pinMode(PIN_KNOB_CW, INPUT_PULLUP);
   pinMode(PIN_KNOB_CCW, INPUT_PULLUP);
@@ -3868,7 +3884,6 @@ void screenOn() {
 // Until something wakes it, or it is time to check for news.
 void sleepNow() {
   const uint32_t began = millis();
-  static const uint8_t wakers[] = {PIN_TOUCH_INT, PIN_KNOB_CW, PIN_KNOB_CCW};
   const uint32_t alarmAt = alarms.next(epochNow(), net.zoneSeconds());
   const bool dark = checking;
   ledcWrite(PIN_BACKLIGHT, 0);
@@ -3889,7 +3904,7 @@ void sleepNow() {
     xSemaphoreTake(i2cLock, portMAX_DELAY);  // the touch task waits
     for (const int pin : {PIN_TOUCH_INT, PIN_TOUCH_RST, PIN_KNOB_CW, PIN_KNOB_CCW, PIN_SDA, PIN_SCL, PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_RST, PIN_BACKLIGHT}) gpio_sleep_sel_dis((gpio_num_t)pin);  // they stay as they are
     gpio_intr_disable((gpio_num_t)PIN_TOUCH_INT);
-    for (const uint8_t pin : wakers) gpio_wakeup_enable((gpio_num_t)pin, GPIO_INTR_LOW_LEVEL);
+    for (const uint8_t pin : WAKERS) gpio_wakeup_enable((gpio_num_t)pin, GPIO_INTR_LOW_LEVEL);
     esp_sleep_enable_gpio_wakeup();
     const uint32_t start = millis();
     nap.stopMs = start - began;
@@ -3903,7 +3918,7 @@ void sleepNow() {
       esp_sleep_enable_timer_wakeup(most * 1000ull);
       const esp_err_t failed = esp_light_sleep_start();
       nap.looks++;
-      const bool touched = std::any_of(std::begin(wakers), std::end(wakers), [](uint8_t pin) { return digitalRead(pin) == LOW; });
+      const bool touched = std::any_of(std::begin(WAKERS), std::end(WAKERS), [](uint8_t pin) { return digitalRead(pin) == LOW; });
       if (failed ? touched : esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) nap.why = "touched or turned";
       else if (timerRunning && !timerSeconds()) nap.why = "the timer";
       else if (alarmAt && epochNow() >= alarmAt) nap.why = "an alarm";
@@ -3915,7 +3930,10 @@ void sleepNow() {
     }
     nap.ms = millis() - start;
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
-    for (const uint8_t pin : wakers) gpio_wakeup_disable((gpio_num_t)pin);
+    wakersOff();
+#ifdef NO_WAKER_FIX
+    for (const uint8_t pin : WAKERS) gpio_wakeup_disable((gpio_num_t)pin);
+#endif
     gpio_set_intr_type((gpio_num_t)PIN_TOUCH_INT, GPIO_INTR_NEGEDGE);
     gpio_intr_enable((gpio_num_t)PIN_TOUCH_INT);
     xSemaphoreGive(i2cLock);
