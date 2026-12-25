@@ -1179,6 +1179,17 @@ class Ui {
   }
 
   static constexpr int SETTING_VOLUME = 6, SETTING_LINKS = 7, SETTING_COMPUTER = 8, SETTING_BLUETOOTH = 9, SETTING_BATTERY = 10;
+  // The battery in the middle of a line: green, then yellow, orange and red as it empties. On a cable its level cannot be measured.
+  void batteryLine(int y, int percent, bool external) {
+    if (!external && percent < 0) return;
+    const uint16_t color = external || percent > 50 ? MINT : percent > 20 ? rgb(250, 215, 110) : percent > 10 ? rgb(255, 170, 90) : RED;
+    char t[16] = "Plugged in";
+    if (!external) snprintf(t, sizeof t, "%d%%", percent);
+    constexpr int ICON = 36, GAP = 8;
+    const int x = 180 - (ICON + GAP + width(kSmall, t)) / 2;
+    batteryIcon(x + ICON / 2, y, 1.25f, percent, external, color, 0);
+    text(kSmall, x + ICON + GAP, y + 7, t, WHITE);
+  }
   void batteryIcon(int x, int y, float s, int percent, bool external, uint16_t ink, uint16_t behind) {
     const int w = lroundf(26 * s), h = lroundf(15 * s), left = x - w / 2 - 1, top = y - h / 2;
     box(left, top, w, h, 4 * s, ink);
@@ -1954,7 +1965,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   }
 
   // Swiped down: the notifications, then buttons for brightness, vibrate and quiet.
-  void quickPanel(const Note *list, int unread, bool vibrate, bool quiet, const char *link = nullptr, LinkKind linkKind = LINK_NONE) {
+  void quickPanel(const Note *list, int unread, bool vibrate, bool quiet, const char *link = nullptr, LinkKind linkKind = LINK_NONE, int battery = -1, bool external = false) {
     clear();
     if (link) linkLine(link, linkKind);
     if (!unread) {
@@ -1991,6 +2002,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
         disc(cx + 6, cy - 5, 11, back);
       }
     }
+    batteryLine(319, battery, external);
     stroke(164, 346, 196, 346, 2, GREY);
   }
 

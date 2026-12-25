@@ -2205,7 +2205,7 @@ void drawPanel(uint16_t *into, Panel which) {
   Drawing drawing(into);
   Ui &ui = drawing.ui;
   if (which == PANEL_QUICK && adjusting) ui.adjust("Brightness", brightness, true, CREAM);
-  else if (which == PANEL_QUICK) ui.quickPanel(notes, unread, vibrate, quiet, linkName(), linkKind());
+  else if (which == PANEL_QUICK) ui.quickPanel(notes, unread, vibrate, quiet, linkName(), linkKind(), power.percent, power.external);
   else {
     int list[PAGE_COUNT];
     const int n = shownPages(list);
@@ -2255,6 +2255,7 @@ uint32_t sideWant(int side) {
   h = (h ^ (uint32_t)unread) * 16777619u;
   h = (h ^ (vibrate | quiet << 1 | adjusting << 2 | linkUp << 3)) * 16777619u;
   if (adjusting) h = (h ^ (uint32_t)brightness) * 16777619u;
+  h = (h ^ (uint32_t)(power.external ? 200 : power.percent)) * 16777619u;
   for (int i = 0; i < 2 && i < unread && i < NOTES_KEPT; i++) h = mix(mix(h, notes[i].app), notes[i].title);
   return h | 1;
 }
