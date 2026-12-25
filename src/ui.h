@@ -775,9 +775,9 @@ class Ui {
       else settingIcon(i, (SCREEN - w) / 2 + h / 2 + 6, cy, h / 50.0f, ink);
       if (middle) {  // the name over its value
         centered(kTiny, cy - 4, names[i], away < 0.3f ? rgb(70, 72, 80) : GREY);
-        fitted(kSmall, cy + 20, values[i], w - 2 * h - 10, away < 0.3f ? INK : WHITE);
+        ticker(kSmall, 180, cy + 20, values[i], w - 2 * h - 10, away < 0.3f ? INK : WHITE);
       } else {
-        fitted(kTiny, cy + 6, names[i], w - 2 * h - 4, ink);  // only its name until it is in the middle
+        ticker(kTiny, 180, cy + 6, names[i], w - 2 * h - 4, ink);  // only its name until it is in the middle
       }
     }
   }
@@ -812,7 +812,7 @@ class Ui {
         box(lx - 7 * s, cy - 1 * s, 14 * s, 11 * s, 2.5f * s, ink);
         arc(lx, cy - 1 * s, 4.5f * s, 2 * s, 270, 180, ink);
       }
-      fitted(middle ? kSmall : kTiny, cy + (middle ? 8 : 6), names[i], w - 2 * h - 4, ink);
+      ticker(middle ? kSmall : kTiny, 180, cy + (middle ? 8 : 6), names[i], w - 2 * h - 4, ink);
     }
   }
 
@@ -1167,9 +1167,7 @@ class Ui {
       (void)textX;
       const int mid = x0 + (rows[i].icon ? h + 6 : h / 2 + 6) + (room) / 2;
       auto centredAt = [&](const Font &f, int baseline, const char *t, uint16_t c) {
-        char line[136];
-        cut(line, f, t, room);
-        text(f, mid - width(f, line) / 2, baseline, line, c);
+        ticker(f, mid, baseline, t, room, c);
       };
       if (middle) {
         centredAt(kTiny, cy - 4, rows[i].name, away < 0.3f || rows[i].lifted ? rgb(70, 72, 80) : GREY);
@@ -1532,9 +1530,9 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
       snprintf(length, sizeof length, "%d:%02d", seconds[i] / 60, seconds[i] % 60);
       const int lw = width(kTiny, length), left = x0 + h / 2;
       text(kTiny, x0 + w - h / 2 - lw + 4, cy + 6, length, away < 0.3f ? INK : GREY);
-      char line[136];
-      cut(line, middle ? kSmall : kTiny, titles[i], w - h - lw - 18);
-      text(middle ? kSmall : kTiny, left, cy + (middle ? 8 : 6), line, ink);
+      const Font &f = middle ? kSmall : kTiny;
+      const int room = w - h - lw - 18, wide = width(f, titles[i]);
+      ticker(f, left + (wide < room ? wide : room) / 2, cy + (middle ? 8 : 6), titles[i], room, ink);
     }
   }
 
@@ -2147,6 +2145,8 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
  private:
   uint16_t *fb;
   Recorder *rec = nullptr;
+  static constexpr int FADE = 14;
+  int fadeFrom = 0, fadeTo = 0;
   int left = 0, top = 0, right = SCREEN, bottom = SCREEN;  // where drawing is allowed; right and bottom are the first not
   static int most(int a, int b) { return a > b ? a : b; }
   static int least(int a, int b) { return a < b ? a : b; }
@@ -2314,6 +2314,10 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
           int px = x + g->ox + i, py = baseline + g->oy + j;
           int a = f.data[g->offset + j * g->w + i];
           if (!a || px < left || px >= right) continue;
+          if (fadeTo) {  // text that runs through a gap: thinner towards its ends
+            const int in = px - fadeFrom < fadeTo - px ? px - fadeFrom : fadeTo - px;
+            if (in < FADE) a = a * (in + 1) / (FADE + 1);
+          }
           uint16_t &p = fb[py * SCREEN + px];
           p = mix(p, color, a);
         }
@@ -2474,6 +2478,33 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     }
     while (len > 0 && out[len - 1] == ' ') len--;
     strcpy(out + len, "\u2026");
+  }
+
+  // Text in the middle of a button. Too long for it: it stands a moment, then runs to the left, round and round.
+  static inline uint32_t tickMs = 0;    // how long the list has stood still
+  static inline bool ticking = false;  // something runs: draw again soon
+  void ticker(const Font &f, int middle, int baseline, const char *s, int room, uint16_t color) {
+    const int w = width(f, s);
+    if (w <= room) return text(f, middle - w / 2, baseline, s, color);
+    constexpr int GAP = 34, STAND = 1400, PER_S = 38;
+    const uint32_t cycle = STAND + (w + GAP) * 1000 / PER_S, at = tickMs % cycle;
+    ticking = true;
+    running(f, middle - room / 2 + 7, baseline, s, room - 7, at < STAND ? 0 : (at - STAND) * PER_S / 1000, w + GAP, color);
+  }
+  void running(const Font &f, int x, int baseline, const char *s, int room, int gone, int again, uint16_t color) {
+    if (rec) {
+      const char *kept = rec->keep(s);
+      const Font *font = &f;
+      int x0, y0, x1, y1;
+      if (kept && textBounds(f, s, 1, x0, y0, x1, y1))
+        rec->add(x, baseline + y0, x + room, baseline + y1, hashOf(47, font, x, baseline, s, room, gone, color), [=](Ui &u) { u.running(*font, x, baseline, kept, room, gone, again, color); });
+      return;
+    }
+    const int wasLeft = left, wasRight = right;
+    left = most(left, x), right = right < x + room ? right : x + room;
+    fadeFrom = gone ? x : x - FADE, fadeTo = x + room;  // while it stands its first letter is whole
+    if (left < right) text(f, x - gone, baseline, s, color), text(f, x - gone + again, baseline, s, color);
+    left = wasLeft, right = wasRight, fadeTo = 0;
   }
 
   void fitted(const Font &f, int baseline, const char *s, int maxWidth, uint16_t color) {

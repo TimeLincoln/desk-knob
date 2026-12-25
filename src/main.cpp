@@ -3773,6 +3773,14 @@ void loop() {
   if (forecastGlide.step(forecastSlide, forecastPage, 16, millis()) && page == PAGE_HOME && forecastView && !panel) dirty = true;
   if (readGlide.step(readScroll, readTop, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
   if (askGlide.step(askScroll, askTop, 24, millis()) && askShown) dirty = true;
+  {  // names too long for their button run while the list stands still
+    static uint32_t movedAt = 0, drawnAt = 0;
+    static float where = 0;
+    const float now = page * 100 + flow * 10000 + claudeView * 1000 + (page == PAGE_CLAUDE ? sessScroll : page == PAGE_MEMO ? memoScroll : flow == FLOW_NONE ? settingsScroll : listScroll);
+    if (now != where) where = now, movedAt = millis();
+    Ui::tickMs = millis() - movedAt;
+    if (Ui::ticking && millis() - drawnAt >= 33 && !panel && !sliding && !covered() && !showVolume && !showNote && millis() - lastActivity < DIM_AFTER_MS) drawnAt = millis(), Ui::ticking = false, dirty = true;
+  }
   if (sessGlide.step(sessScroll, sessSelected, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
   if (page != PAGE_CLAUDE) claudeView = CV_TALK;
   if (claudeView == CV_SESSION && !claude->session(sessionOpen) && !talking) claudeView = CV_LIST, dirty = true;  // it ended
