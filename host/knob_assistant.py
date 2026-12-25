@@ -39,6 +39,7 @@ import secrets
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -84,7 +85,7 @@ class Reading:
     BLOCK = 720  # bytes in a line
 
     def __init__(self, link, text):
-        self.link, self.wanted, self.over = link, threading.Semaphore(0), False
+        self.link, self.wanted, self.over, self.done = link, threading.Semaphore(0), False, False
         threading.Thread(target=self.run, args=(text,), daemon=True).start()
 
     def more(self, count):
@@ -112,6 +113,7 @@ class Reading:
             print("reading aloud:", repr(e), flush=True)
             self.link.send("KP 0")
         finally:
+            self.done = True
             if out:
                 out.kill()
                 out.wait()
@@ -260,7 +262,7 @@ class Agent:
 
 class Service:
     def __init__(self):
-        self.aloud, self.aloud_to = "", {}  # the answer in words to be read aloud; for which knob it is being read
+        self.aloud, self.to_say, self.aloud_to = "", None, {}  # the answer in words to be read aloud; for which knob it is being read
         self.lock = threading.RLock()
         self.links, self.asked = [], {}
         self.state, self.note, self.heard, self.answer = "idle", "", "", ""
@@ -289,6 +291,21 @@ class Service:
         self.answer, self.aloud = tidy(text), spoken(text)
         for line in self.answer_lines():
             self.say(line)
+
+    def say_this(self, text):
+        """Has a text read aloud, after what is being read now."""
+        for _ in range(600):
+            if self.to_say is None and not any(r.link in self.links and not r.over and not r.done for r in self.aloud_to.values()):
+                break
+            time.sleep(0.1)
+        self.to_say = spoken(text)
+        self.say("KP go")
+        for _ in range(40):
+            if self.to_say is None:
+                return "speaking"
+            time.sleep(0.1)
+        self.to_say = None
+        return "nobody is listening: no knob, no speaker, or it is busy"
 
     # the list of sessions
     def look(self, most_age=4):
@@ -405,7 +422,8 @@ class Service:
             if not rest:
                 if now:
                     now.stop()
-                self.aloud_to[link] = Reading(link, self.aloud)
+                text, self.to_say = self.to_say or self.aloud, None
+                self.aloud_to[link] = Reading(link, text)
             elif now and rest.isdigit():
                 now.more(int(rest)) if rest != "0" else self.aloud_to.pop(link).stop()
         elif what == "KF":
@@ -550,6 +568,8 @@ class Service:
                 self.serve_link(sock, f, "usb")
             elif first == "KEY":  # for knob_stats.py, to give to the knob over USB
                 sock.sendall(f"KK {tailscale_address() or '-'} {PORT} {key()}\n".encode())
+            elif first.startswith("SAY "):  # from "knob_assistant.py say": on the knob's speaker
+                sock.sendall((self.say_this(json.loads(first[4:])) + "\n").encode())
             elif first.startswith("HOOK "):
                 try:
                     if self.agent and hasattr(self.agent, "hook"):
@@ -630,7 +650,19 @@ def hear(sound, agent, names):
     return " ".join(re.sub(r"\[[^]]*\]|\([^)]*\)", "", out).split())  # without [BLANK_AUDIO] and (noises)
 
 
+def say_on_knob(text):
+    """knob_assistant.py say <text>, or the text on standard input: the knob's speaker says it."""
+    with socket.socket(socket.AF_UNIX) as c:
+        c.connect(RUN)
+        c.sendall(b"SAY " + json.dumps(text).encode() + b"\n")
+        answer = c.makefile().readline().strip()
+    print(answer)
+    return 0 if answer == "speaking" else 1
+
+
 def main():
+    if sys.argv[1:2] == ["say"]:
+        sys.exit(say_on_knob(" ".join(sys.argv[2:]) or sys.stdin.read()))
     service = Service()
 
     def end(*_):

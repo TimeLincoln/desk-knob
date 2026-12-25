@@ -1118,6 +1118,7 @@ void readTick() {
   }
 }
 void readLine(const char *line) {  // KP <rate>, KP end, KP 0 (it can't), KW <sound>
+  if (!strcmp(line, "KP go")) return readAloud();  // something else to be said
   if (!reading) return;
   if (line[1] == 'P') {
     if (!strcmp(line + 3, "end")) readEnded = true;

@@ -105,6 +105,10 @@ got += k.take()
 assert got[-1] == "KP end" and b"".join(base64.b64decode(line[3:]) for line in got[:-1]) == sound
 s.line(k, "KP"), time.sleep(0.2), s.line(k, "KP 0")
 assert not s.aloud_to
+import threading
+k.take(), threading.Timer(0.3, lambda: s.line(k, "KP")).start()
+assert s.say_this("**Hello**") == "speaking" and k.take()[0] == "KP go" and s.to_say is None
+s.line(k, "KP 0"), time.sleep(0.2), k.take()
 knob_config.change(lambda c: c.update(assistant="none"))
 s.choose()
 assert Agent.calls[-1] == "close" and s.agent is None and k.take()[-1] == "KZ"
