@@ -334,9 +334,13 @@ class Notifications:
     def __init__(self):
         self.buffer = b""
         self.recent = {}  # line -> when it was last seen
+        self.calls = {}  # (who asked, which message) -> line, until it is given a number
+        self.showing = {}  # number -> line, until it is dismissed or opened
         self.proc = subprocess.Popen(
             ["busctl", "--user", "--json=short", "monitor",
-             "--match=type='method_call',interface='org.freedesktop.Notifications',member='Notify'"],
+             "--match=type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
+             "--match=type='method_return',sender='org.freedesktop.Notifications'",
+             "--match=type='signal',interface='org.freedesktop.Notifications',member='NotificationClosed'"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def read(self):
@@ -346,7 +350,33 @@ class Notifications:
             self.proc.wait()
             return None
         *messages, self.buffer = (self.buffer + data).split(b"\n")
-        return [line for line in map(self.line, messages) if line and self.is_new(line)]
+        return [line for line in map(self.message, messages) if line and self.is_new(line)]
+
+    def message(self, text):
+        """The line for a new one. Also follows which are still showing."""
+        try:
+            m = json.loads(text)
+            data = (m.get("payload") or {}).get("data") or []
+            if m["type"] == "method_call":
+                line = self.line(text)
+                if line:
+                    self.keep(self.calls, (m["sender"], m["cookie"]), line)
+                return line
+            if m["type"] == "method_return":
+                line = self.calls.pop((m["destination"], m["reply_cookie"]), None)
+                if line:
+                    self.keep(self.showing, data[0], line)
+            elif m.get("member") == "NotificationClosed" and data[1] != 1:  # 1: it only timed out
+                self.showing.pop(data[0], None)
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+            pass
+        return None
+
+    @staticmethod
+    def keep(among, key, line):
+        among[key] = line
+        while len(among) > 200:
+            del among[next(iter(among))]
 
     def is_new(self, line):
         """GNOME relays each notification, so the same one arrives twice."""
@@ -779,6 +809,7 @@ class Program:
         self.cover_sent = None  # which picture the knob has
         self.control = None if printing else open_control()
         self.lan = knob_lan.Lan(lambda: self.config.get("wireless", True)) if not printing and knob_lan.available() else None
+        self.given = set()  # the numbers of the notifications that the knob has
         self.memos, self.device, self.claude = Memos(self.send), Device(self.send), Claude(self.send_whole)
 
     def send(self, line):
@@ -843,6 +874,7 @@ class Program:
                 print("knob connected", flush=True)
                 self.wireless = False
                 self.device.connected(True)
+                self.hand_over()
                 if self.lan:
                     self.send(self.lan.pairing_line())  # only ever over USB
         except OSError as e:
@@ -862,6 +894,15 @@ class Program:
         self.fd, self.wireless, self.inbox, self.cover_sent = fd, True, b"", None
         print("knob connected over the network", flush=True)
         self.device.connected(True, wireless=True)
+        self.hand_over()
+
+    def hand_over(self):
+        """The notifications that show here now and that the knob does not have: it was away, or asleep."""
+        for number, line in list(self.notes.showing.items())[-20:]:
+            if number not in self.given and self.config.get("notifications", True):
+                self.send_whole(line)
+        if self.fd is not None:
+            self.given = set(self.notes.showing)
 
     def wifi_first(self):
         """Whether the knob wants Wi-Fi even with the cable in."""
@@ -899,6 +940,8 @@ class Program:
                 self.key(m[1].decode())
             elif m := re.fullmatch(rb"ALARM (.+)", line):
                 subprocess.Popen(["notify-send", "-a", knob_config.APP_NAME, m[1].decode(errors="replace"), "On the desk knob"])
+            elif line == b"SLEEP":  # it turns its radio off: gone until it comes back
+                return self.disconnected()
             elif line == b"RING":
                 self.ringer.start()
             elif line == b"STOP":
@@ -983,6 +1026,8 @@ class Program:
                 elif self.config.get("notifications", True):
                     for line in lines:
                         self.send(line)
+                if self.fd is not None:
+                    self.given = set(self.notes.showing)
             if self.audio.stdout in ready:
                 events = os.read(self.audio.stdout.fileno(), 65536)
                 if not events:  # sound server went away

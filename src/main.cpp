@@ -31,6 +31,7 @@
 #include "motion.h"
 #include "power.h"
 #include <driver/gpio.h>
+#include <esp_core_dump.h>
 #include <esp_sleep.h>
 #include <tusb.h>
 #include "claude.h"
@@ -166,6 +167,13 @@ constexpr struct { int seconds; const char *text; } SLEEP_CHOICES[] = {{30, "30 
 int sleepAfterS = 300;
 struct { int times = 0, failed = 0, looks = 0; const char *why = "not yet"; uint32_t ms = 0, stopMs = 0, wakeMs = 0; } nap;  // the last sleep, for tests
 uint32_t wokeAt = 0;
+// Now and then a sleeping knob turns its radios on for some seconds, with the screen still off: for the time, the weather, the usage, and
+// the notifications that the computer kept for it.
+constexpr uint32_t CHECK_EVERY_MS = 15 * 60000, CHECK_MOST_MS = 25000;
+bool checking = false, checkBuzzed = false;
+uint32_t checkAt = 0, checkOnlineAt = 0, checkLinkAt = 0;
+uint32_t napTestEnd = 0, checkEveryMs = CHECK_EVERY_MS;  // for tests: asleep until then, cable or not
+struct { int times = 0; uint32_t ms = 0, onlineMs = 0; bool weather = false, computer = false; } lastCheck;
 bool wakeTouch = false;  // the finger that woke it does nothing else
 
 uint32_t frameMs = 0;  // how long the last picture took
@@ -1019,9 +1027,16 @@ void noteCame() {
   notesChanged();
   dirty = true;
   if (quiet) return;
+  static uint32_t cameAt = 0;
+  const bool burst = cameAt && millis() - cameAt < 1500;  // several at once: one vibration
+  cameAt = millis() | 1;
+  if (checking) {  // the screen stays off
+    if (!checkBuzzed) checkBuzzed = true, haptic(EFFECT_NOTE);
+    return;
+  }
   lastActivity = noteShownAt = millis();
   showNote = true;
-  haptic(EFFECT_NOTE);
+  if (!burst) haptic(EFFECT_NOTE);
 }
 
 bool agentChosen = false;  // an assistant was chosen on the computer: kept, for the Tailscale login while away
@@ -1589,7 +1604,7 @@ void changeSetting(const char *name, const char *value) {
   reportSettings();
 }
 
-void sleepNow(uint32_t testMs);
+void sleepNow();
 void parseLine(char *line) {
   if (!strcmp(line, "CFG?")) return reportSettings();
   if (!strncmp(line, "SET ", 4)) {
@@ -1775,6 +1790,16 @@ void parseLine(char *line) {
                   (unsigned long)slideUs, page, (int)panel);
     Serial.printf("BOOT shown at %lu ms, %lu pictures, slowest %lu ms, the rest ready at %lu ms, done at %lu ms\n", (unsigned long)boot.shownMs, (unsigned long)boot.pictures, (unsigned long)boot.slowest, (unsigned long)boot.startedMs, (unsigned long)boot.doneMs);
     Serial.printf("SLEEP %d times, failed %d, last %lu ms with %d looks, woken by %s, stopping took %lu ms, waking %lu ms, after %d s, wifi %d, bluetooth %d\n", nap.times, nap.failed, (unsigned long)nap.ms, nap.looks, nap.why, (unsigned long)nap.stopMs, (unsigned long)nap.wakeMs, sleepAfterS, net.state(), ble.enabled());
+    if (auto *crash = (esp_core_dump_summary_t *)malloc(sizeof(esp_core_dump_summary_t))) {  // where it last went wrong, for addr2line
+      Serial.printf("RESET reason %d", esp_reset_reason());
+      if (esp_core_dump_get_summary(crash) == ESP_OK) {
+        Serial.printf(", crash kept: task %s, firmware %.8s, cause %lu, at %08lx:", crash->exc_task, (const char *)crash->app_elf_sha256, (unsigned long)crash->ex_info.exc_cause, (unsigned long)crash->exc_pc);
+        for (uint32_t i = 0; i < crash->exc_bt_info.depth; i++) Serial.printf(" %08lx", (unsigned long)crash->exc_bt_info.bt[i]);
+      }
+      Serial.println();
+      free(crash);
+    }
+    Serial.printf("CHECK %d times, last %lu ms, online after %lu ms, weather %d, computer %d, now %d, unread %d\n", lastCheck.times, (unsigned long)lastCheck.ms, (unsigned long)lastCheck.onlineMs, lastCheck.weather, lastCheck.computer, checking, unread);
     Serial.printf("USAGE 5h %d%% %s, 7d %d%% %s, %s\n", usage.fiveHour, usage.fiveReset, usage.sevenDay, usage.sevenReset, usage.live > 0.5f ? "live" : "grey");
     Serial.printf("WEATHER %s, told %ld s ago\n", wall.temp, weatherSeen ? (long)(epochNow() - weatherSeen) : -1L);
     Serial.printf("CLOCK %s, web %d, largest block %u, weather %s from %s, time from %s\n", wall.time, net.lastAnswer(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), wall.temp, net.ownWeather() ? "wifi" : haveData && hostWeather ? "the computer" : "the knob itself", net.ownTime() ? "wifi" : haveData ? "the computer" : "the knob itself");
@@ -1787,7 +1812,10 @@ void parseLine(char *line) {
     Serial.printf("CLAUDE %s, state %d, heard '%s', answer %d bytes in %d lines, asked: %s, over the page: %d, read to the end: %d, note '%s'\n", claude->online ? "there" : "not there", claude->state, claude->heard, (int)strlen(claude->answer), claude->lineCount, a ? a->text : "nothing", askShown, askEnd, claude->note);
     Serial.printf("REMOTE via %d, state %d, key %s, refused %lu\n", claudeVia, remote.state, remote.known() ? "known" : "none", (unsigned long)remote.refused);
   } else if (!strncmp(line, "LAN Z", 5)) {  // for testing: sleeps for that many seconds, cable or not
-    sleepNow(atoi(line + 5) * 1000);
+    const char *every = strchr(line, ' ') ? strchr(strchr(line, ' ') + 1, ' ') : nullptr;  // and a second number: checks for news that often
+    napTestEnd = (millis() + atoi(line + 5) * 1000) | 1;
+    if (every) checkEveryMs = max(atoi(every), 1) * 1000;
+    sleepNow();
   } else if (!strncmp(line, "LAN s", 5)) {  // for testing: opens the list (0), the limits (1), or the first session (2), and tells what is there
     page = PAGE_CLAUDE;
     claudeView = line[5] == '0' ? CV_LIST : line[5] == '1' ? CV_USAGE : CV_SESSION;
@@ -2625,7 +2653,7 @@ int backlight = -1;  // as it is now
 void updateBacklight() {
   int &current = backlight;
   const int bright = max(brightness * 255 / 100, 8);
-  int target = millis() - lastActivity < DIM_AFTER_MS ? bright : max(bright / (haveData ? 3 : 12), 4);
+  int target = checking ? 0 : millis() - lastActivity < DIM_AFTER_MS ? bright : max(bright / (haveData ? 3 : 12), 4);
   if (target != current) ledcWrite(PIN_BACKLIGHT, current = target);
 }
 
@@ -3813,21 +3841,49 @@ int readBattery() {
   return sum / 16;
 }
 
-void sleepNow(uint32_t testMs) {  // testMs: for that long, cable or not
+bool usedNow() { return touchNow.down || knobSteps.load() != 0; }
+
+void screenOn() {
+  screen.command(0x11), screen.wait();
+  const uint32_t lit = millis();
+  checking = false;
+  Clock own = wall;
+  if (net.wallTime(own, net.is24Hour())) wall = own;
+  strlcpy(timeWas, wall.time, sizeof timeWas);
+  clockUnderReady = tabReady = false;
+  state->onScreen.forget();
+  lastActivity = millis();
+  if (!sliding) draw();
+  while (millis() - lit < 120) delay(1);  // what the screen needs to start
+  screen.command(0x29), screen.wait();
+  updateBacklight();
+  hapticWrite(0x01, 0x00);
+  lastActivity = millis();
+  wokeAt = millis() | 1, wakeTouch = true;
+  knobSteps = 0;
+  napTestEnd = 0, checkEveryMs = CHECK_EVERY_MS;
+  dirty = true;
+}
+
+// Until something wakes it, or it is time to check for news.
+void sleepNow() {
   const uint32_t began = millis();
   static const uint8_t wakers[] = {PIN_TOUCH_INT, PIN_KNOB_CW, PIN_KNOB_CCW};
-  auto used = [&] { return touchNow.down || knobSteps.load() != 0; };
+  const uint32_t alarmAt = alarms.next(epochNow(), net.zoneSeconds());
+  const bool dark = checking;
   ledcWrite(PIN_BACKLIGHT, 0);
   backlight = -1;
+  if (lan.linked()) lan.send("SLEEP"), delay(150);  // the computer keeps the notifications from here on
   net.sleep(true);
-  while (!net.asleep() && !used() && millis() - began < 15000) delay(10);  // a page being fetched is let finish
-  nap.why = "used meanwhile";
-  bool off = net.asleep() && !used();
-  if (!net.asleep() && !used()) nap.failed++, nap.why = "the Wi-Fi did not stop";
+  while (!net.asleep() && !usedNow() && millis() - began < 15000) delay(10);  // a page being fetched is let finish
+  bool off = net.asleep() && !usedNow();
+  nap.why = "touched or turned";
+  if (!net.asleep() && !usedNow()) nap.failed++, nap.why = "the Wi-Fi did not stop";
   if (off && !ble.sleep()) off = false, nap.failed++, nap.why = "the Bluetooth did not stop";
+  if (!dark) screen.command(0x28), screen.command(0x10), screen.wait();
+  bool look = false;
   if (off) {
     nap.times++, nap.looks = 0;
-    screen.command(0x28), screen.command(0x10), screen.wait();
     hapticWrite(0x01, 0x40);
     tud_disconnect();
     xSemaphoreTake(i2cLock, portMAX_DELAY);  // the touch task waits
@@ -3835,58 +3891,75 @@ void sleepNow(uint32_t testMs) {  // testMs: for that long, cable or not
     gpio_intr_disable((gpio_num_t)PIN_TOUCH_INT);
     for (const uint8_t pin : wakers) gpio_wakeup_enable((gpio_num_t)pin, GPIO_INTR_LOW_LEVEL);
     esp_sleep_enable_gpio_wakeup();
-    const uint32_t alarmAt = alarms.next(epochNow(), net.zoneSeconds()), start = millis();
+    const uint32_t start = millis();
     nap.stopMs = start - began;
-    for (nap.why = nullptr; !nap.why;) {
-      uint32_t most = 15000;  // now and then it looks whether a cable came
+    int refused = 0;
+    for (nap.why = nullptr; !nap.why && !look;) {
+      auto until = [](uint32_t then) { return (uint32_t)max((int32_t)(then - millis()), (int32_t)1); };
+      uint32_t most = min((uint32_t)15000, until(start + checkEveryMs));  // now and then it looks whether a cable came
       if (alarmAt) most = min(most, alarmAt > epochNow() ? (alarmAt - epochNow()) * 1000 : 1);
-      if (timerRunning) most = min(most, (uint32_t)max((int32_t)(timerEndMs - millis()), (int32_t)1));
-      if (testMs) most = min(most, (uint32_t)max((int32_t)(testMs - (millis() - start)), (int32_t)1));
+      if (timerRunning) most = min(most, until(timerEndMs));
+      if (napTestEnd) most = min(most, until(napTestEnd));
       esp_sleep_enable_timer_wakeup(most * 1000ull);
       const esp_err_t failed = esp_light_sleep_start();
       nap.looks++;
-      if (failed) nap.failed++, nap.why = "it could not sleep";
-      else if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) nap.why = "touched or turned";
+      const bool touched = std::any_of(std::begin(wakers), std::end(wakers), [](uint8_t pin) { return digitalRead(pin) == LOW; });
+      if (failed ? touched : esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) nap.why = "touched or turned";
       else if (timerRunning && !timerSeconds()) nap.why = "the timer";
       else if (alarmAt && epochNow() >= alarmAt) nap.why = "an alarm";
-      else if (testMs && millis() - start >= testMs) nap.why = "the test is over";
-      else if (power.read(readBattery(), millis()), power.external && !testMs) nap.why = "a cable";
+      else if (napTestEnd && (int32_t)(millis() - napTestEnd) >= 0) nap.why = "the test is over";
+      else if (power.read(readBattery(), millis()), power.external && !napTestEnd) nap.why = "a cable";
+      else if (failed && ++refused > 20) nap.failed++, nap.why = "it could not sleep";
+      else look = millis() - start >= checkEveryMs;
+      if (failed) delay(5);  // refused: too short to be worth it
     }
     nap.ms = millis() - start;
-    const uint32_t up = millis();
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     for (const uint8_t pin : wakers) gpio_wakeup_disable((gpio_num_t)pin);
     gpio_set_intr_type((gpio_num_t)PIN_TOUCH_INT, GPIO_INTR_NEGEDGE);
     gpio_intr_enable((gpio_num_t)PIN_TOUCH_INT);
     xSemaphoreGive(i2cLock);
     tud_connect();
-    screen.command(0x11), screen.wait();
-    const uint32_t lit = millis();
     haveData = false, volume = -1, showVolume = showNote = false;  // the computer is gone until it is heard again
     if (claudeVia == VIA_USB) claudeGone();
-    Clock own = wall;
-    if (net.wallTime(own, net.is24Hour())) wall = own;
-    strlcpy(timeWas, wall.time, sizeof timeWas);
-    clockUnderReady = tabReady = false;
-    state->onScreen.forget();
-    lastActivity = millis();
-    draw();
-    while (millis() - lit < 120) delay(1);  // what the screen needs to start
-    screen.command(0x29), screen.wait();
-    updateBacklight();
-    nap.wakeMs = millis() - up;
-    hapticWrite(0x01, 0x00);
   }
-  lastActivity = millis();
-  wokeAt = millis() | 1, wakeTouch = true;
-  knobSteps = 0;
-  dirty = true;
+  if (look) {
+    nap.why = "the time to check";
+    checking = true, checkBuzzed = false;
+    checkAt = millis(), checkOnlineAt = checkLinkAt = 0;
+    knobSteps = 0;
+    touchNow.sawDown = false;
+    hapticWrite(0x01, 0x00);
+  } else {
+    const uint32_t up = millis();
+    screenOn();
+    nap.wakeMs = millis() - up;
+  }
   ble.wake();
   net.sleep(false);
 }
 
+// While it checks for news: whether it is used, or has it all.
+void checkTick() {
+  if (usedNow() || ringing || (!napTestEnd && (power.external || usbUp))) {
+    nap.why = ringing ? "an alarm" : usedNow() ? "touched or turned, at a check" : "a cable";
+    return screenOn();
+  }
+  const uint32_t now = millis(), taken = now - checkAt;
+  if (net.state() == NET_ONLINE) checkOnlineAt = checkOnlineAt ? checkOnlineAt : now | 1;
+  if (lan.linked()) checkLinkAt = checkLinkAt ? checkLinkAt : now | 1;
+  const bool weather = net.weatherCame() && (int32_t)(net.weatherCame() - checkAt) > 0;
+  const bool wifiDone = net.state() == NET_ONLINE ? now - checkOnlineAt > 2500 && ((weather && now - net.weatherCame() > 1500) || now - checkOnlineAt > 12000) && (checkLinkAt ? now - checkLinkAt > 4000 : !pcCount || now - checkOnlineAt > 8000)
+                                                  : net.state() != NET_CONNECTING || taken > 15000;
+  const bool bluetoothDone = !ble.enabled() || !ble.bondCount() || taken > (ble.connected() ? 10000 : 7000);
+  if (taken < 500 || (!(wifiDone && bluetoothDone) && taken < CHECK_MOST_MS)) return;
+  lastCheck.times++, lastCheck.ms = taken, lastCheck.onlineMs = checkOnlineAt ? checkOnlineAt - checkAt : 0, lastCheck.weather = weather, lastCheck.computer = checkLinkAt;
+  sleepNow();
+}
+
 void loop() {
-  if (sleepDue()) sleepNow(0);
+  if (checking) checkTick();
+  else if (sleepDue()) sleepNow();
   memoPump();
   if (hid.ready()) {
     usbUp = true;
@@ -4350,7 +4423,8 @@ void loop() {
   static bool noteWasOpen = false;
   if (noteOpen != noteWasOpen) noteWasOpen = noteOpen, clockUnderReady = false;
   if (!noteOpen && !forecastView && !timerView && !cameraReview && !slideToPage) clockUnderReady = false;  // drawn afresh each time one of them opens
-  if (dirty && !sliding && !edgeTouch) {
+  if (checking) {  // nothing is drawn: the screen is off
+  } else if (dirty && !sliding && !edgeTouch) {
     dirty = false;
     draw();
     frameMs = millis() - now;

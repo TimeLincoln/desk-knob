@@ -32,6 +32,11 @@ the Wi-Fi address.
 network it chooses straight to the knob, encrypted, and the knob joins it. It ends with `NET easy\tgot` or `NET easy\tfailed` (also after
 two minutes, or `SET easy\t0`), and then the knob goes back to the network it had.
 
+## Sleep
+
+Before it sleeps the knob sends `SLEEP` to a computer connected over Wi-Fi, which closes the connection. Once the knob is back it sends the notifications (`N` lines, at most 20) that show on it then and that the knob does not have,
+for when it is back: every 15 minutes, for some seconds, or when it is used.
+
 ## Alarms
 
 The knob keeps up to 12 alarms and rings them by its own clock, with or without a computer. `SET alarm\t<id> <HH:MM> <on> <days> <label>`

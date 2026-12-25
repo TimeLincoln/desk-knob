@@ -61,6 +61,26 @@ feed(report(0, 1, "", ["CFG sleep\t600\t1"]))
 assert knob_config.SLEEP[knob_config.sleep_choice(knob_config.device()["settings"])] == (600, "10 minutes") and knob_config.sleep_choice({}) == 3
 sent.clear()
 assert d.command("set sleep\t0") and sent == ["SET sleep\t0\n"], sent
+# Notifications: which are new, and which were closed on the computer
+import json  # noqa: E402
+n = knob_stats.Notifications.__new__(knob_stats.Notifications)
+n.recent, n.calls, n.showing = {}, {}, {}
+msg = lambda **m: json.dumps(m)  # noqa: E731
+notify = lambda sender, cookie, title: msg(type="method_call", cookie=cookie, sender=sender, member="Notify", payload={"data": ["Mail", 0, "", title, "text", [], {}, -1]})  # noqa: E731
+closing = lambda number, why: msg(type="signal", cookie=9, member="NotificationClosed", payload={"data": [number, why]})  # noqa: E731
+answer = lambda to, cookie, number: msg(type="method_return", reply_cookie=cookie, destination=to, payload={"data": [number]})  # noqa: E731
+assert n.message(notify(":1.5", 7, "One")) == "N Mail\tOne\ttext\n" and n.message(notify(":1.6", 7, "Two")) == "N Mail\tTwo\ttext\n"
+assert [n.message(x) for x in (answer(":1.5", 7, 41), answer(":1.6", 7, 42), answer(":1.9", 1, 43), "rubbish", closing(41, 1), closing(99, 2))] == [None] * 6 and list(n.showing) == [41, 42]
+class Sent:  # the program, with only what hand_over() uses
+    fd, given, notes, config, lines = 1, {41}, n, {}, []
+    send_whole = lambda self, line: self.lines.append(line)  # noqa: E731
+p = Sent()
+knob_stats.Program.hand_over(p)
+assert p.lines == ["N Mail\tTwo\ttext\n"] and p.given == {41, 42}  # only what the knob does not have
+p.given, p.lines = set(), []
+assert n.message(closing(42, 2)) is None
+knob_stats.Program.hand_over(p)
+assert p.lines == ["N Mail\tOne\ttext\n"], p.lines  # not what was dismissed
 now_s = int(__import__("time").time())
 knob_stats.CLAUDE_USAGE = os.path.join(home, "u.json")
 assert knob_stats.usage_known_line() is None  # no file: the knob keeps what it has

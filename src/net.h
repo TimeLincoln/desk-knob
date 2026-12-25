@@ -74,6 +74,7 @@ class Net {
     paused = wanted;
     restart = true;
   }
+  uint32_t weatherCame() const { return haveWeather ? weatherAt : 0; }
   bool asleep() const { return paused && off; }
   const char *network() const { return ssid; }
   const char *place() const { return where; }
@@ -330,6 +331,7 @@ class Net {
       if (!ssid[0] || !enabled || paused) {
         WiFi.disconnect(true);
         WiFi.mode(WIFI_OFF);
+        if (paused) current = NET_CONNECTING;  // once it is back
         off = !restart;
         while (!restart) {
           if (scanRequested && !paused) {

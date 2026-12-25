@@ -30,7 +30,8 @@ crossed out Wi-Fi sign when there is neither of those nor Wi-Fi. The battery's l
 out: while plugged in, Settings shows the last level seen, and the board does not say when charging is done.
 
 On battery the knob goes to sleep after the screen timeout in Settings (5 minutes unless you change it): the screen and all its links are off,
-so nothing arrives until it wakes. A touch or a turn of the ring wakes it, and so do an alarm, the timer and plugging it in.
+except that every 15 minutes it turns its radios on for some seconds, with the screen off, to set its clock and fetch the weather, the Claude
+usage and the new notifications that still show on a Linux PC on the same network (it vibrates once if there are any). A touch or a turn of the ring wakes it, and so do an alarm, the timer and plugging it in.
 
 Battery in Settings opens its status, charge level, voltage, time on battery, use an hour and time left (the last two after ten minutes on
 battery).
