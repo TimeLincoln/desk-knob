@@ -31,13 +31,13 @@ extern "C" bool btClassicInUse(void) { return true; }
 constexpr int DAC_MUTE = 32;                    // low keeps the headphone output silent; this chip doesn't use it
 constexpr int RATE = 44100;
 constexpr int LINK_RX = 18, LINK_TX = 23, LINK_BAUD = 2000000;  // to the main chip
-constexpr int VERSION = 2;
+constexpr int VERSION = 3;
 constexpr size_t ROOM = 48 * 1024;              // sound waiting to be played
 constexpr uint32_t IDLE_MS = 60000;             // with nothing connected and no command for this long, Bluetooth goes off and the chip sleeps
 
 enum State { OFF, IDLE, CONNECTING, CONNECTED };
 volatile State state = OFF;
-volatile bool scanning = false, streaming = false, startWanted = false, volumeWorks = false;
+volatile bool scanning = false, streaming = false, startWanted = false, volumeWorks = false, remoteUp = false;
 volatile bool playDone = false;
 esp_bd_addr_t peer = {};
 uint32_t lastCommand = 0;
@@ -247,7 +247,8 @@ void onAudio(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *p) {
 
 void onRemote(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *p) {
   if (event == ESP_AVRC_CT_CONNECTION_STATE_EVT) {
-    say("REMOTE %s", p->conn_stat.connected ? "on" : "off");
+    remoteUp = p->conn_stat.connected;
+    say("REMOTE %s", remoteUp ? "on" : "off");
   } else if (event == ESP_AVRC_CT_SET_ABSOLUTE_VOLUME_RSP_EVT) {
     volumeWorks = true;
     say("VOLUME %d", (p->set_volume_rsp.volume * 100 + 63) / 127);
@@ -357,6 +358,13 @@ void command(char *line, bool usb) {
     unsigned b[6];
     if (sscanf(rest, "%x:%x:%x:%x:%x:%x", b, b + 1, b + 2, b + 3, b + 4, b + 5) != 6) return say("ERROR address");
     if (!bluetoothOn()) return;
+    if (state == CONNECTED) {                   // the main chip has restarted, and doesn't know
+      for (int i = 0; i < 6; i++)
+        if (peer[i] != b[i]) return say("ERROR busy");
+      say("STATE connected %s", addressText(peer));
+      if (remoteUp) say("REMOTE on");
+      return;
+    }
     if (state != IDLE) return say("ERROR busy");
     if (scanning) {
       esp_bt_gap_cancel_discovery();

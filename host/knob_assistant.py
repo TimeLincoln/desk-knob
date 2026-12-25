@@ -52,6 +52,7 @@ RUN = os.environ.get("KNOB_CLAUDE_SOCKET", os.path.join(os.environ.get("XDG_RUNT
 KEY_FILE = os.environ.get("KNOB_CLAUDE_KEY", f"{HOME}/.config/desk-knob-claude.json")
 PORT = int(os.environ.get("KNOB_CLAUDE_PORT", 47811))
 WHISPER = f"{HOME}/.local/share/desk-knob/whisper"
+VOICE = f"{HOME}/.local/share/desk-knob/voice"  # Piper in env/, and a voice
 RATE, LONGEST = 16000, 120  # seconds of one question
 HISTORY = 6000              # bytes of a session's history
 PART, SHOWN = 180, 1600     # characters in a part; the most of a command that is shown
@@ -65,6 +66,66 @@ def tidy(text, most=4000):
     text = re.sub(r"^[-*] ", "\u2022 ", text, flags=re.M)
     text = re.sub(r"\n{3,}", "\n\n", text.strip())
     return "".join(c if c == "\x1e" or c.isprintable() else " " for c in text.replace("\n", "\x1e"))[:most]
+
+
+def spoken(text):
+    """An answer as it should be read aloud."""
+    text = re.sub(r"```.*?(```|\Z)", "\n", text, flags=re.S)  # code is for the eyes
+    text = re.sub(r"!?\[([^]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"https?://\S+", "a link", text)
+    text = re.sub(r"^\s*\|?[-:| ]{4,}$", "", text, flags=re.M)
+    text = re.sub(r"[`*#|\u2022]|__", " ", text)
+    lines = [" ".join(line.lstrip("- ").split()) for line in text.splitlines()]
+    return " ".join(line if line[-1] in ".!?:;," else line + "." for line in lines if any(c.isalnum() for c in line))
+
+
+class Reading:
+    """An answer read aloud for one knob, sent as it asks for more."""
+    BLOCK = 720  # bytes in a line
+
+    def __init__(self, link, text):
+        self.link, self.wanted, self.over = link, threading.Semaphore(0), False
+        threading.Thread(target=self.run, args=(text,), daemon=True).start()
+
+    def more(self, count):
+        self.wanted.release(max(1, min(count // self.BLOCK, 500)))
+
+    def stop(self):
+        self.over = True
+        self.wanted.release()
+
+    def run(self, text):
+        out = None
+        try:
+            rate, out = say_aloud(text)
+            self.link.send(f"KP {rate}")
+            while True:
+                self.wanted.acquire()
+                if self.over:
+                    return
+                block = out.stdout.read(self.BLOCK)
+                if not block:
+                    break
+                self.link.send("KW " + base64.b64encode(block).decode())
+            self.link.send("KP end")
+        except (OSError, StopIteration, ValueError, KeyError) as e:
+            print("reading aloud:", repr(e), flush=True)
+            self.link.send("KP 0")
+        finally:
+            if out:
+                out.kill()
+                out.wait()
+
+
+def say_aloud(text):
+    """The sound's rate, and a program that writes the sound (16 bit, one channel) as it is made, on this computer."""
+    model = next(os.path.join(VOICE, f) for f in sorted(os.listdir(VOICE)) if f.endswith(".onnx"))
+    with open(model + ".json") as f:
+        rate = json.load(f)["audio"]["sample_rate"]
+    out = subprocess.Popen([f"{VOICE}/env/bin/python", "-m", "piper", "-m", model, "--output-raw"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    out.stdin.write(text.encode() + b"\n")
+    out.stdin.close()
+    return rate, out
 
 
 def turns_text(turns, first=None):
@@ -199,6 +260,7 @@ class Agent:
 
 class Service:
     def __init__(self):
+        self.aloud, self.aloud_to = "", {}  # the answer in words to be read aloud; for which knob it is being read
         self.lock = threading.RLock()
         self.links, self.asked = [], {}
         self.state, self.note, self.heard, self.answer = "idle", "", "", ""
@@ -224,7 +286,7 @@ class Service:
         return [f"KT {i}\t{p}" for i, p in enumerate(given)] + [f"KE {len(given)}"]
 
     def give(self, text):
-        self.answer = tidy(text)
+        self.answer, self.aloud = tidy(text), spoken(text)
         for line in self.answer_lines():
             self.say(line)
 
@@ -338,6 +400,14 @@ class Service:
             for line in self.listed_lines:
                 link.send(line)
             threading.Thread(target=self.look, daemon=True).start()
+        elif what == "KP":  # read the answer aloud; so many bytes more; or 0, enough
+            now = self.aloud_to.get(link)
+            if not rest:
+                if now:
+                    now.stop()
+                self.aloud_to[link] = Reading(link, self.aloud)
+            elif now and rest.isdigit():
+                now.more(int(rest)) if rest != "0" else self.aloud_to.pop(link).stop()
         elif what == "KF":
             threading.Thread(target=self.stop_session, args=(rest,), daemon=True).start()
         elif what == "KR":
@@ -466,6 +536,8 @@ class Service:
             pass
         with self.lock:
             self.links.remove(link)
+        if link in self.aloud_to:
+            self.aloud_to.pop(link).stop()
         if self.sound_from is link and self.sound is not None:
             self.sound = None
             self.show("idle")

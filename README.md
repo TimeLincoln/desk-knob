@@ -59,6 +59,23 @@ Without them the weather shows no pictures. The knob has a headphone output (a P
 has no way to tell when headphones are plugged in, so the ring changes headphone volume only while a memo is playing. Listing,
 playing, saving and deleting memos is in the PC settings app too (**Voice memos**): it fetches one from the card when you play it.
 
+### Bluetooth speaker
+
+The knob can play on a Bluetooth speaker: alarms and the timer, memos, and the assistant's answers read aloud. In **Settings > Speaker**
+choose **Find a speaker** with yours in pairing mode, and tap it once it is listed. A tap on it later plays a test chime, **Volume** is set
+with the ring, and a swipe to the left forgets it. The knob connects only while there is something to play and for a minute after; if the
+speaker is off, memos go to the headphone output and alarms still vibrate.
+
+The board's second chip, an ESP32-U4WDH, does this, as the main one has no classic Bluetooth. It needs its own firmware (`speaker/`), which
+replaces the factory's (that one makes the knob a Bluetooth speaker for a phone). The first time, turn the USB-C plug over:
+
+```sh
+.venv/bin/esptool --port /dev/ttyUSB0 --baud 460800 read-flash 0 0x400000 backup/factory-esp32-u4wdh-4MB.bin   # the only way back
+tools/flash_speaker.sh usb
+```
+
+After that `tools/flash_speaker.sh`, with the plug the usual way and a card in the knob, updates it through the main chip.
+
 ### Claude
 
 Hold the button on the Claude page and ask something: a Claude on your PC answers, and looks after your other Claude Code sessions. Requests
@@ -129,6 +146,7 @@ If the knob isn't found, turn the USB-C plug over. The board has two chips and t
 
 ## Files
 
+- `speaker/`: the firmware of the second chip, for the Bluetooth speaker; `src/speaker.h` is the main chip's side of it.
 - `src/`: the firmware. `ui.h` has all the drawing, `canvas.h` finds what changed, `display.h` sends it to the screen, `motion.h` has the
   springs, `net.h` the Wi-Fi, weather and time.
 - `host/`: the Linux PC program, its settings app, and the USB permission rule. The messages between PC and knob are listed at

@@ -17,8 +17,9 @@ if [ "${1:-}" = --uninstall ]; then
   systemctl --user disable --now knob-stats knob-claude 2>/dev/null || true
   rm -f "$UNIT" "$(dirname "$UNIT")/knob-claude.service" "$DESKTOP" "$ICON"
   [ ! -f "$APP/knob_claude.py" ] || python3 "$APP/knob_claude.py" disconnect  # or Claude Code would look for a program that is gone
-  [ ! -d "$APP" ] || find "$APP" -mindepth 1 -maxdepth 1 ! -name whisper -exec rm -rf {} +
+  [ ! -d "$APP" ] || find "$APP" -mindepth 1 -maxdepth 1 ! -name whisper ! -name voice -exec rm -rf {} +
   rmdir "$APP" 2>/dev/null || [ ! -d "$APP/whisper" ] || echo "Kept the speech recognition in $APP/whisper; delete it if you don't need it."
+  [ ! -d "$APP/voice" ] || echo "Kept the voice that reads answers aloud in $APP/voice; delete it if you don't need it."
   systemctl --user daemon-reload
   echo "Removed. To also remove the USB permission: sudo rm $RULE"
   exit 0

@@ -89,6 +89,22 @@ for text, press, want in (("ls", "1", [True]), ("ls", "0", [False]), ("x" * 5000
     assert k.take()[-1] == f"KO {asked.id}" and not s.asked
 s.line(k, "KN")
 assert Agent.calls[-1] == "forget" and not s.answer
+# read aloud: only as much as is asked for
+import subprocess
+assert a.spoken("## Done\n\n- **one** `x`\n- see [this](http://a.b)\n```py\ncode\n```\n| a | b |\n|---|---|\nEnd?") == "Done. one x. see this. a b. End?"
+sound = bytes(range(256)) * 10
+a.say_aloud = lambda text: (22050, subprocess.Popen(["printf", "%b", "".join(f"\\x{b:02x}" for b in sound)], stdout=subprocess.PIPE))
+s.give("**hi**"), k.take()
+s.line(k, "KP"), time.sleep(0.3)
+assert k.take() == ["KP 22050"]
+s.line(k, "KP 1440"), time.sleep(0.3)
+got = k.take()
+assert len(got) == 2 and all(line.startswith("KW ") for line in got)
+s.line(k, "KP 7200"), time.sleep(0.3)
+got += k.take()
+assert got[-1] == "KP end" and b"".join(base64.b64decode(line[3:]) for line in got[:-1]) == sound
+s.line(k, "KP"), time.sleep(0.2), s.line(k, "KP 0")
+assert not s.aloud_to
 knob_config.change(lambda c: c.update(assistant="none"))
 s.choose()
 assert Agent.calls[-1] == "close" and s.agent is None and k.take()[-1] == "KZ"

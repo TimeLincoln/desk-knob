@@ -13,11 +13,21 @@ itself, and gives them to a Claude (Sonnet) that can look at, message and start 
        cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=1 && cmake --build build -j --target whisper-cli
        models/download-ggml-model.sh small.en && mv models/ggml-small.en.bin ..
 
-3. `./install.sh` starts the service (`knob-claude`).
-4. In the Desk Knob app, choose Claude on the **Assistant** page: only then does it get a place in the knob's menu.
-5. To get permission requests on the knob: `python3 ~/.local/share/desk-knob/knob_claude.py connect` adds a hook to
+3. To hear the answers on a Bluetooth speaker (see the README), a voice in `~/.local/share/desk-knob/voice`. The PC itself makes the sound, with
+   [Piper](https://github.com/OHF-Voice/piper1-gpl); any of its [voices](https://huggingface.co/rhasspy/piper-voices) will do, this one is in the public domain:
+
+       mkdir -p ~/.local/share/desk-knob/voice && cd ~/.local/share/desk-knob/voice
+       python3 -m venv env && env/bin/pip install piper-tts
+       for f in en_US-ljspeech-medium.onnx en_US-ljspeech-medium.onnx.json; do
+         curl -LO https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/medium/$f
+       done
+
+   **Settings > Speaker > Read answers** turns it off. Holding the button to talk cuts an answer short. Code is left out.
+4. `./install.sh` starts the service (`knob-claude`).
+5. In the Desk Knob app, choose Claude on the **Assistant** page: only then does it get a place in the knob's menu.
+6. To get permission requests on the knob: `python3 ~/.local/share/desk-knob/knob_claude.py connect` adds a hook to
    `~/.claude/settings.json`; `disconnect` takes it out.
-5. To let it start sessions in a folder, run `claude` there once yourself and say that you trust the folder. It starts them with normal
+7. To let it start sessions in a folder, run `claude` there once yourself and say that you trust the folder. It starts them with normal
    permission prompts and Remote Control on.
 
 ## Use

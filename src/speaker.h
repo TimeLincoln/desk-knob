@@ -19,12 +19,14 @@ class Speaker {
   bool missing = false;     // the second chip does not answer, or has other firmware
   Found found[FOUND];
   int foundCount = 0;
+  bool aloud = true;       // the assistant's answers are read on it
   bool echo = false;        // for tests: what the second chip says goes to the computer
   int version = 0;
 
   void begin(Preferences &p) {
     prefs = &p;
     on = p.getBool("spkOn", true);
+    aloud = p.getBool("spkRead", true);
     volume = constrain(p.getInt("spkVol", 40), 0, 100);
     strlcpy(address, p.getString("spkAddr", "").c_str(), sizeof address);
     strlcpy(label, p.getString("spkName", "").c_str(), sizeof label);
@@ -61,7 +63,7 @@ class Speaker {
   }
   void setVolume(int v) {
     volume = constrain(v, 0, 100);
-    volumeAt = millis() | 1;
+    volumeAt = millis() | 1, volumeKept = false;
   }
   void scan() { scanWanted = true, foundCount = 0, missing = false; }
 
@@ -111,6 +113,7 @@ class Speaker {
     soundOpen = false;
     wantedAt = millis() | 1;
   }
+  void setAloud(bool value) { prefs->putBool("spkRead", aloud = value); }
   uint32_t heard() const { return taken; }  // bytes of it played so far
 
   // Often, from the loop. True when what the page shows has changed.
@@ -256,6 +259,7 @@ class Speaker {
     else if (starts("STATE connected")) link = CONNECTED, failedAt = 0, changed = true;
     else if (starts("STATE connecting")) link = CONNECTING, changed = true;
     else if (starts("STATE")) lost();
+    else if (starts("ERROR busy")) dropWanted = true, droppedAt = 0, link = CONNECTED, tryAt = 0;  // it has another one: that goes first
     else if (starts("REMOTE ")) remoteUp = s[8] == 'n';
     else if (starts("PLAY done")) finished = true;
     else if (starts("SCAN done")) scanning = false, changed = true;

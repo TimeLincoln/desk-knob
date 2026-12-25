@@ -927,8 +927,11 @@ void talkTask(void *) {
   vTaskDeleteWithCaps(nullptr);
 }
 
+extern volatile bool readStop;
 void talkStart() {
+  readStop = true;  // an answer being read is cut short
   if (memoBusy || talking || !claude->online) return;
+  if (speaker.aloud) speaker.prepare();  // the answer will want it
   memoStop = talkEnded = talkFailed = false;
   memoLevel = 0;
   memoSamples = 0;
@@ -1051,9 +1054,94 @@ void noteCame() {
 }
 
 bool agentChosen = false;  // an assistant was chosen on the computer: kept, for the Tailscale login while away
+// An answer read aloud: the computer makes the sound and sends it as it is asked for, and a task hands it to the speaker.
+constexpr size_t READ_ROOM = 192 * 1024, READ_ASK = 24 * 1024;
+uint8_t *readStore = nullptr;
+volatile uint32_t readIn = 0, readOut = 0;
+uint32_t readAsked = 0;
+volatile int readRate = 0;
+volatile bool reading = false, readEnded = false, readStop = false;
+extern volatile bool playBusy;  // a memo is being played
+void readTask(void *) {
+  static uint8_t *block = (uint8_t *)malloc(1024);
+  bool good = block;
+  for (const uint32_t since = millis(); good && !readRate && !readStop;) {
+    delay(10);
+    if (millis() - since > 10000) good = false;
+  }
+  if (good && !readStop && speaker.open(readRate, 1, readStop)) {
+    while (good && !readStop) {
+      const uint32_t waiting = readIn - readOut;
+      if (!waiting && readEnded) break;
+      const size_t n = min<uint32_t>(waiting, 1024) & ~1u;
+      if (!n) {
+        if (readEnded) break;
+        delay(5);
+        continue;
+      }
+      for (size_t i = 0; i < n; i++) block[i] = readStore[(readOut + i) % READ_ROOM];
+      good = speaker.write(block, n, readStop);
+      readOut = readOut + n;
+    }
+    speaker.close(readStop || !good);
+  }
+  readStop = true;
+  reading = false;
+  vTaskDeleteWithCaps(nullptr);
+}
+void readAloud() {
+  if (reading || !speaker.ready() || !speaker.aloud || memoBusy || playBusy || ringing) return;
+  if (!readStore) readStore = (uint8_t *)ps_malloc(READ_ROOM);
+  if (!readStore) return;
+  readIn = readOut = readAsked = readRate = 0, readEnded = readStop = false;
+  reading = true;
+  if (xTaskCreatePinnedToCoreWithCaps(readTask, "read", 6144, nullptr, 3, nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    reading = false;
+    return;
+  }
+  claudeSend("KP");
+}
+void readTick() {
+  static bool told = true;
+  if (reading) told = false;
+  if (!reading) {
+    if (!told) told = true, claudeSend("KP 0");
+    return;
+  }
+  if (memoBusy || playBusy || ringing || !speaker.aloud || !claude->online) readStop = true;
+  if (readRate && !readEnded && !readStop && readAsked - readOut + READ_ASK <= READ_ROOM && readAsked - readIn < 2 * READ_ASK) {
+    char line[16];
+    snprintf(line, sizeof line, "KP %u", (unsigned)READ_ASK);
+    claudeSend(line);
+    readAsked += READ_ASK / 720 * 720;
+  }
+}
+void readLine(const char *line) {  // KP <rate>, KP end, KP 0 (it can't), KW <sound>
+  if (!reading) return;
+  if (line[1] == 'P') {
+    if (!strcmp(line + 3, "end")) readEnded = true;
+    else if (atoi(line + 3) >= 8000) readRate = atoi(line + 3);
+    else readStop = true;
+    return;
+  }
+  uint32_t bits = 0;
+  int have = 0;
+  for (const char *p = line + 3; *p && *p != '='; p++) {
+    const int v = *p >= 'A' && *p <= 'Z' ? *p - 'A' : *p >= 'a' && *p <= 'z' ? *p - 'a' + 26 : *p >= '0' && *p <= '9' ? *p - '0' + 52 : *p == '+' ? 62 : *p == '/' ? 63 : 0;
+    bits = bits << 6 | v, have += 6;
+    if (have >= 8) {
+      have -= 8;
+      if (readIn - readOut < READ_ROOM) readStore[readIn % READ_ROOM] = bits >> have, readIn = readIn + 1;
+    }
+  }
+}
+
 void claudeLine(char *line) {
+  if (line[1] == 'P' || line[1] == 'W') return readLine(line);
+  const bool busy = claude->state == Claude::THINKING || claude->state == Claude::WORKING;
   if (line[1] == 'Z' && agentChosen) settings.putBool("agent", agentChosen = false);
   const Claude::News news = claude->line(line);
+  if (news == Claude::STATE && busy && claude->state == Claude::IDLE && claude->answer[0] && !claude->note[0]) readAloud();
   if (news == Claude::TEXT_NEW) readTop = 0, readScroll = 0, readGlide = Glide();
   if (news == Claude::TEXT_MORE) {
     lastActivity = millis();
@@ -1303,12 +1391,15 @@ int btRowCount() {
   }
   return n;
 }
-int spRowIds[5 + Speaker::FOUND];  // the Speaker menu's rows: 0 the switch, 1 the speaker, 2 its volume, 3 look for one, 10 and up those found
+int spRowIds[6 + Speaker::FOUND];  // the Speaker menu's rows: 0 the switch, 1 the speaker, 2 its volume, 3 look for one, 4 whether answers are read aloud, 10 and up those found
 int spRowCount() {
   int n = 0;
   spRowIds[n++] = 0;
   if (!speaker.enabled()) return n;
-  if (speaker.known()) spRowIds[n++] = 1, spRowIds[n++] = 2;
+  if (speaker.known()) {
+    spRowIds[n++] = 1, spRowIds[n++] = 2;
+    if (agentChosen) spRowIds[n++] = 4;
+  }
   spRowIds[n++] = 3;
   for (int i = 0; i < speaker.foundCount; i++)
     if (strcmp(speaker.found[i].address, speaker.addressNow())) spRowIds[n++] = 10 + i;
@@ -1895,6 +1986,7 @@ void parseLine(char *line) {
     if (line[5] == '-') speaker.forget();
     if (line[5] == '?') speaker.scan();
     if (line[5] == 'm') loadMemoList(), page = PAGE_MEMO, playMemo(0);
+    if (line[5] == 'a') readAloud();
     if (line[5] == 'r') ringing ? stopRinging() : startRinging("Test");
     if (line[5] == ' ') speaker.command(line + 6);
     if (line[5] == '/') {
@@ -2391,7 +2483,7 @@ void drawPage(uint16_t *into, int p) {
     }
     ui.menu(listScroll, "Bluetooth", rows, n, memoRevealNow);
   } else if (p == PAGE_SETTINGS && flow == FLOW_SPEAKER) {
-    MenuRow rows[5 + Speaker::FOUND];
+    MenuRow rows[6 + Speaker::FOUND];
     static char level[8];
     snprintf(level, sizeof level, "%d%%", speaker.volume);
     const int n = spRowCount();
@@ -2400,6 +2492,7 @@ void drawPage(uint16_t *into, int p) {
       if (id == 0) rows[i] = {"Speaker", speaker.enabled() ? "On" : "Off", MI_MUSIC, speaker.enabled() ? MK_SWITCH_ON : MK_SWITCH_OFF};
       else if (id == 1) rows[i] = {speaker.name(), speaker.link == Speaker::CONNECTED ? "Connected" : speaker.link == Speaker::CONNECTING ? "Connecting" : speaker.missing ? "No answer" : speaker.failed() ? "Can't connect" : "Tap to test", MI_MUSIC, MK_FORGET}, rows[i].nameFirst = true;
       else if (id == 2) rows[i] = {"Volume", level, MI_NONE, MK_PLAIN};
+      else if (id == 4) rows[i] = {"Read answers", speaker.aloud ? "On" : "Off", MI_NONE, speaker.aloud ? MK_SWITCH_ON : MK_SWITCH_OFF};
       else if (id == 3) rows[i] = {speaker.scanning ? "Searching" : speaker.missing ? "No answer" : speaker.known() ? "Find another" : "Find a speaker", "", MI_PLUS, speaker.scanning ? MK_DIM : MK_PLAIN};
       else rows[i] = {speaker.found[id - 10].name, "Tap to connect", MI_MUSIC, MK_PLAIN}, rows[i].nameFirst = true;
     }
@@ -3518,6 +3611,7 @@ void pollTouch() {
             else if (id == 1) speaker.chime();
             else if (id == 2) flow = FLOW_SPEAKERVOL, speaker.prepare();
             else if (id == 3 && !speaker.scanning) speaker.scan();
+            else if (id == 4) speaker.setAloud(!speaker.aloud);
             else if (id >= 10) speaker.choose(speaker.found[id - 10]), listSelected = 1;
           }
         }
@@ -4174,6 +4268,7 @@ void loop() {
     if (flow == FLOW_SPEAKER) listSelected = constrain(listSelected, Ui::LIST_BACK, spRowCount() - 1);
     dirty = true;
   }
+  readTick();
   static uint32_t soonAt = 0;
   if (millis() - soonAt > 1000 && !checking) {  // connected a little ahead of a timer or an alarm
     soonAt = millis();
