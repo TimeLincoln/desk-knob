@@ -855,7 +855,7 @@ int sessSelected = 0;
 float sessScroll = 0;
 Glide sessGlide;
 uint32_t stopAskedAt = 0;  // the stop button of a session wants a second tap
-bool usageRow() { return usageKnown.five >= 0 || usageKnown.seven >= 0; }  // the list starts with the limits, if they are known
+bool usageRow() { return !strcmp(claude->agent, "claude") && (usageKnown.five >= 0 || usageKnown.seven >= 0); }  // the list starts with the limits, if they are known
 int sessRows() { return claude->sessionCount + usageRow(); }
 
 void talkPump() {
@@ -908,12 +908,17 @@ void claudeLine(char *line) {
     if (const char *name = claude->finished(millis()); name && page != PAGE_CLAUDE) {
       noteRoom();
       notes[0].hasIcon = false;
-      strlcpy(notes[0].app, "Claude", sizeof notes[0].app);
+      strlcpy(notes[0].app, claude->name, sizeof notes[0].app);
       strlcpy(notes[0].title, name, sizeof notes[0].title);
       snprintf(notes[0].body, sizeof notes[0].body, "Finished after %u min", (unsigned)claude->finishedMinutes);
       noteCame();
     }
   if (news == Claude::LIST) sessSelected = constrain(sessSelected, Ui::LIST_BACK, max(sessRows() - 1, 0));
+  if (news == Claude::AGENT) {
+    strlcpy(Ui::agentName, claude->name, sizeof Ui::agentName);
+    Ui::agentColor = rgb(claude->color >> 16 & 255, claude->color >> 8 & 255, claude->color & 255);
+    Ui::agentPrompt = strcmp(claude->agent, "claude");
+  }
   if (news != Claude::NOTHING) dirty = true;
 }
 
@@ -1953,7 +1958,7 @@ void drawPage(uint16_t *into, int p) {
         rows[n] = {one.name, values[n], MI_NONE, MK_PLAIN};
       }
       ui.menu(sessScroll, "Sessions", rows, n);
-      if (!n) ui.message("No sessions"), ui.backButton("Claude");
+      if (!n) ui.message("No sessions"), ui.backButton(claude->name);
     } else if (const Session *one = c.session(sessionOpen); !talking && claudeView == CV_SESSION && one) {
       ui.session(one->name, one->state, one->context, one->cents, one->model, !one->canStop ? 0 : stopAskedAt ? 2 : 1);
     } else if (!talking && claudeView == CV_USAGE) {
@@ -2161,7 +2166,7 @@ uint32_t mix(uint32_t h, const char *s) {
 // the page, drawn once when the panel opens.
 uint32_t sideWant(int side) {
   if (panel) return side == (panel == PANEL_QUICK ? 1 : 0) ? 0x80000000u | panelSerial : 0;
-  if (side) return 0x40000000u | page << 8 | linkUp << 4 | 1;
+  if (side) return 0x40000000u | Ui::agentColor << 13 | page << 8 | linkUp << 4 | 1;
   uint32_t h = 2166136261u;
   h = (h ^ (uint32_t)unread) * 16777619u;
   h = (h ^ (vibrate | quiet << 1 | adjusting << 2 | linkUp << 3)) * 16777619u;

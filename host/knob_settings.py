@@ -68,6 +68,8 @@ class Window(Adw.PreferencesWindow):
 
         self.display = display
 
+        if knob_config.SOCKET:  # Linux
+            self.add(self.assistant_page())
         self.add(self.updates_page())
         self.poll_device()
         GLib.timeout_add(1000, self.poll_device)
@@ -208,6 +210,23 @@ class Window(Adw.PreferencesWindow):
         dialog.present(self)
 
     # Updates: look on GitHub for a newer release, and install it when asked
+    def assistant_page(self):
+        page = Adw.PreferencesPage(title="Assistant", icon_name="user-available-symbolic")
+        group = Adw.PreferencesGroup(title="Assistant", description="The coding agent the knob talks to. It gets a place in the knob's menu. "
+                                     "You sign in to it on this computer, as usual; the knob never sees the account.")
+        chosen, first = self.config.get("assistant", "claude"), None
+        for key, name, about in (("none", "None", "No assistant on the knob"), *((k, n, None) for k, n, _ in knob_config.ASSISTANTS)):
+            there = key == "none" or knob_config.assistant_program(key)
+            row = Adw.ActionRow(title=name, subtitle=about or ("Ready on this computer" if there else "Not installed on this computer"), sensitive=bool(there) or key == chosen)
+            check = Gtk.CheckButton(valign=Gtk.Align.CENTER, active=key == chosen, group=first)
+            first = first or check
+            check.connect("toggled", lambda box, k=key: box.get_active() and self.save(lambda c: c.update(assistant=k)))
+            row.add_prefix(check)
+            row.set_activatable_widget(check)
+            group.add(row)
+        page.add(group)
+        return page
+
     def updates_page(self):
         page = Adw.PreferencesPage(title="Updates", icon_name="software-update-available-symbolic")
         group = Adw.PreferencesGroup(title="Desk Knob", description="Checking sends GitHub a plain request for the latest release and nothing else about you. Nothing is installed until you press Install.")

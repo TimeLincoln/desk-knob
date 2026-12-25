@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+"""The assistant on the desk knob: the part that is the same for every coding agent. It hears a question from the knob, hands it to the
+agent the user chose (knob_claude.py, ...), and passes on its answers, its sessions and what they ask permission for. One agent at a time:
+"assistant" in ~/.config/desk-knob.json, "none" for none. knob_claude.py starts this (knob-claude.service).
+
+Lines from the knob:                              Lines to the knob:
+  KH                    hello: what is there?       KG <agent>\t<name>\t<colour, RRGGBB>   who it is; comes first
+                                                    KS <state>\t<note>    idle, hearing, thinking, working, problem
+  KA [session]          a question starts           KU <text>             what was heard
+  KD <base64>           its sound, 16 kHz 16 bit    KT <n>\t<text>        the answer, in parts; part 0 starts a new one
+  KE                    its end                     KE <parts>            the answer is complete
+  KX                    never mind; stop              KP <id>\t<session>\t<tool>\t<1: all of it is shown>\t<parts>
+  KN                    forget the conversation     KQ <id>\t<n>\t<text>  part of what KP asks permission for
+  KL                    which sessions are there?   KL <count>           the sessions follow, then KJ
+  KF <session>          stop that one               KI <n>\t<session>\t<0 idle, 1 working, 2 waiting>\t<context %>\t<cost, cents>\t<1: can be stopped>\t<model>\t<name>
+  KY <id> <1|0>         allow or deny               KW <id>\t<text>       what it is for, in the session's own words
+                                                    KO <id>               no longer asked
+                                                    KZ                    there is no assistant (any more)
+In the texts \\x1e is a new line.
+
+They come over USB, through knob_stats.py, or over Tailscale (TCP, on this computer's Tailscale address only). There the service first sends
+"KC <random>" and the knob answers "KM <HMAC-SHA256 of it with the shared key, hex>"; the key only ever goes to the knob over USB
+("KK <address> <port> <key>").
+
+An agent is a class with id, name and color, and what the class Agent below has.
+"""
+import base64
+import hashlib
+import hmac
+import importlib
+import json
+import os
+import re
+import secrets
+import signal
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import wave
+
+import knob_config
+
+HOME = os.path.expanduser("~")
+DATA = os.environ.get("KNOB_CLAUDE_DATA", f"{HOME}/.local/share/desk-knob")
+RUN = os.environ.get("KNOB_CLAUDE_SOCKET", os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "desk-knob-claude.sock"))
+KEY_FILE = os.environ.get("KNOB_CLAUDE_KEY", f"{HOME}/.config/desk-knob-claude.json")
+PORT = int(os.environ.get("KNOB_CLAUDE_PORT", 47811))
+WHISPER = f"{HOME}/.local/share/desk-knob/whisper"
+RATE, LONGEST = 16000, 120  # seconds of one question
+PART, SHOWN = 180, 1600     # characters in a part; the most of a command that is shown
+AGENTS = {"claude": "knob_claude"}  # id: the module with its Agent
+
+
+def tidy(text, most=4000):
+    """Plain text for the knob: no markdown, new lines as \\x1e."""
+    text = re.sub(r"```\w*\n?|\*\*|__|`", "", text)
+    text = re.sub(r"^#+ *", "", text, flags=re.M)
+    text = re.sub(r"^[-*] ", "\u2022 ", text, flags=re.M)
+    text = re.sub(r"\n{3,}", "\n\n", text.strip())
+    return "".join(c if c == "\x1e" or c.isprintable() else " " for c in text.replace("\n", "\x1e"))[:most]
+
+
+def exact(text):
+    """A command as it is: whatever might look like something else, or like nothing, is written out."""
+    return "".join("\x1e" if c == "\n" else c if " " <= c <= "~" else "\\t" if c == "\t" else f"\\u{{{ord(c):x}}}" for c in text)
+
+
+def parts(text):
+    """Pieces that fit the knob's lines: at most PART bytes."""
+    out, size = [""], 0
+    for c in text:
+        size += len(c.encode())
+        if size > PART:
+            out.append("")
+            size = len(c.encode())
+        out[-1] += c
+    return out
+
+
+def key():
+    try:
+        with open(KEY_FILE) as f:
+            return json.load(f)["key"]
+    except (OSError, ValueError, KeyError):
+        new = secrets.token_hex(32)
+        with open(os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump({"key": new}, f)
+        return new
+
+
+def tailscale_address():
+    try:
+        out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5).stdout.split()
+        return out[0] if out else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def session_lines(found):
+    """The sessions for the knob: the ones that wait first, then the ones at work."""
+    found = sorted(found, key=lambda s: (-s["state"], s["name"].lower()))[:12]
+    return [f"KL {len(found)}"] + ["\t".join((f"KI {i}", s["key"], str(s["state"]), str(s["context"]), str(s["cents"]), str(int(s["can_stop"])), tidy(s["model"], 20),
+                                              tidy(s["name"], 44))) for i, s in enumerate(found)] + ["KJ"]
+
+
+class Link:
+    """One way to the knob."""
+    def __init__(self, service, sock, name):
+        self.service, self.sock, self.name, self.lock = service, sock, name, threading.Lock()
+
+    def send(self, line):
+        try:
+            with self.lock:
+                self.sock.sendall(line.encode() + b"\n")
+        except OSError:
+            self.close()
+
+    def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+class Asked:
+    """A session waits for permission. decide(allow) tells the agent."""
+    def __init__(self, session, tool, why, text, decide):
+        self.id, self.session, self.tool, self.decide = secrets.token_hex(4), session, tool, decide
+        self.why = tidy(str(why), 170).replace("\x1e", " ")
+        text = exact(text)
+        self.whole = len(text) <= SHOWN
+        self.parts = parts(text[:SHOWN])
+
+    def lines(self):
+        yield f"KP {self.id}\t{exact(self.session)[:40]}\t{exact(self.tool)[:40]}\t{int(self.whole)}\t{len(self.parts)}"
+        yield f"KW {self.id}\t{self.why}"
+        for i, text in enumerate(self.parts):
+            yield f"KQ {self.id}\t{i}\t{text}"
+
+
+class Agent:
+    """What the service wants of an agent. It answers with service.show(state, note), service.give(text), and service.request(Asked)."""
+    id, name, color = "", "", "FFBFAC"
+
+    def __init__(self, service):
+        self.service = service
+
+    def find(self):
+        """The sessions: [{key: 8 hex digits, name, state: 0 idle, 1 working, 2 waiting, context: %, cents, model, can_stop}], -1 for what is
+        not known. None if it could not look."""
+        return []
+
+    def changed(self):
+        """Something that differs when it is worth looking again."""
+        return 0
+
+    def stop_session(self, session):
+        pass
+
+    def ask(self, text):
+        """A question; comes back at once, the answer follows."""
+
+    def stop(self):
+        """Stop answering; the conversation stays."""
+
+    def forget(self):
+        """Stop, and start a new conversation with the next question."""
+
+    def close(self):
+        self.stop()
+
+
+class Service:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.links, self.asked = [], {}
+        self.state, self.note, self.heard, self.answer = "idle", "", "", ""
+        self.sound, self.sound_from = None, None
+        self.agent = None
+        self.listed, self.listed_at, self.listed_lines, self.listing = [], 0, [], threading.Lock()
+        self.about = ""  # the session a question is about
+        self.turn = 0  # answers to questions before the last "never mind" are dropped
+
+    def say(self, line):
+        for link in list(self.links):
+            link.send(line)
+
+    def show(self, state, note=""):
+        with self.lock:
+            self.state, self.note = state, note
+        self.say(f"KS {state}\t{note}")
+
+    def answer_lines(self):
+        given = parts(self.answer)
+        return [f"KT {i}\t{p}" for i, p in enumerate(given)] + [f"KE {len(given)}"]
+
+    def give(self, text):
+        self.answer = tidy(text)
+        for line in self.answer_lines():
+            self.say(line)
+
+    # the list of sessions
+    def look(self, most_age=4):
+        """Finds the sessions again if the last look is older than that, and tells every knob if something changed."""
+        with self.listing:
+            agent = self.agent
+            if not agent or (time.monotonic() - self.listed_at < most_age and self.listed_lines):
+                return
+            found = agent.find()
+            if found is None or agent is not self.agent:
+                return
+            lines = session_lines(found)
+            self.listed, self.listed_at = found, time.monotonic()
+            changed, self.listed_lines = lines != self.listed_lines, lines
+        if changed:
+            for line in lines:
+                self.say(line)
+
+    def watch(self):
+        """Looks when the agent has news of a session, while there is a knob to tell; and whether another agent was chosen."""
+        seen, stamp = None, knob_config.stamp()
+        while True:
+            time.sleep(1)
+            if knob_config.stamp() != stamp:
+                stamp = knob_config.stamp()
+                self.choose()
+            agent = self.agent
+            if not self.links or not agent:
+                continue
+            now = (agent, agent.changed())
+            if (now != seen and time.monotonic() - self.listed_at > 4) or time.monotonic() - self.listed_at > 60:
+                seen = now
+                self.look()
+
+    def session_of(self, key):
+        return next((s for s in self.listed if s["key"] == key), None)
+
+    def stop_session(self, key):
+        s = self.session_of(key)
+        if s and s["can_stop"] and self.agent:
+            self.agent.stop_session(s)
+            self.look(0)
+
+    # what the knob says
+    def hello(self, link):
+        if not self.agent:
+            return link.send("KZ")
+        link.send(f"KG {self.agent.id}\t{self.agent.name}\t{self.agent.color}")
+        link.send(f"KS {self.state}\t{self.note}")
+        if self.heard:
+            link.send(f"KU {self.heard}")
+        if self.answer:
+            for line in self.answer_lines():
+                link.send(line)
+        for a in list(self.asked.values()):
+            for line in a.lines():
+                link.send(line)
+        for line in self.listed_lines:
+            link.send(line)
+
+    def line(self, link, line):
+        what, rest = line[:2], line[3:]
+        if what == "KH":
+            self.hello(link)
+        elif what == "KB":  # is this still here?
+            link.send("KB")
+        elif not self.agent:
+            link.send("KZ")
+        elif what == "KL":
+            for line in self.listed_lines:
+                link.send(line)
+            threading.Thread(target=self.look, daemon=True).start()
+        elif what == "KF":
+            threading.Thread(target=self.stop_session, args=(rest,), daemon=True).start()
+        elif what == "KA":
+            self.sound, self.sound_from = bytearray(), link
+            about = self.session_of(rest)
+            self.about = about["name"] if about else ""
+            self.show("hearing")
+        elif what == "KD" and self.sound is not None and link is self.sound_from:
+            if len(self.sound) < LONGEST * RATE * 2:
+                try:
+                    self.sound += base64.b64decode(rest, validate=True)
+                except ValueError:
+                    pass
+        elif what == "KE" and self.sound is not None and link is self.sound_from:
+            sound, self.sound = bytes(self.sound), None
+            self.turn += 1
+            threading.Thread(target=self.question, args=(sound, self.turn), daemon=True).start()
+        elif what == "KX":
+            recording, self.sound = self.sound is not None, None
+            self.turn += 1
+            if not recording and self.state in ("thinking", "working"):  # the stop button: the conversation goes on with the next question
+                self.agent.stop()
+                self.show("idle", "Stopped")
+            else:
+                self.show("idle")
+        elif what == "KN":
+            self.turn += 1
+            self.agent.forget()
+            self.heard, self.answer = "", ""
+            self.show("idle")
+        elif what == "KY":
+            if m := re.fullmatch(r"([0-9a-f]{8}) ([01])", rest):
+                with self.lock:
+                    a = self.asked.get(m[1])
+                if a and (a.whole or m[2] == "0"):  # what could not be shown in full can't be allowed from the knob
+                    self.decide(a, m[2] == "1")
+
+    def question(self, sound, turn):
+        if len(sound) < RATE:  # half a second
+            return self.show("idle")
+        self.show("thinking", "Listening back")
+        try:
+            text = hear(sound, self.agent.name if self.agent else "", [s["name"] for s in self.listed])
+        except (OSError, subprocess.SubprocessError) as e:
+            print("hearing:", e, flush=True)
+            return self.show("problem", "Speech recognition failed")
+        if turn != self.turn:
+            return
+        if not text:
+            return self.show("problem", "I didn't hear anything")
+        self.heard = tidy(text, 300)
+        self.say(f"KU {self.heard}")
+        if agent := self.agent:
+            agent.ask(f'(The user has the session "{self.about}" open on the screen, and most likely means that one.) {text}' if self.about else text)
+
+    # permissions
+    def request(self, a):
+        with self.lock:
+            self.asked[a.id] = a
+        for line in a.lines():
+            self.say(line)
+
+    def withdraw(self, a):
+        """It is no longer asked: answered at the computer, say."""
+        with self.lock:
+            gone = self.asked.pop(a.id, None)
+        if gone:
+            self.say(f"KO {a.id}")
+
+    def decide(self, a, allow):
+        with self.lock:
+            if not self.asked.pop(a.id, None):
+                return
+        a.decide(allow)
+        self.say(f"KO {a.id}")
+
+    # which agent
+    def choose(self):
+        """Takes the agent the user chose. The knob is told if that is another one than before."""
+        want = knob_config.load().get("assistant", "claude")
+        if want not in AGENTS:
+            want = ""
+        if want == (self.agent.id if self.agent else ""):
+            return
+        old, self.agent = self.agent, None
+        if old:
+            old.close()
+        self.turn += 1
+        with self.lock:
+            self.asked.clear()
+            self.state, self.note, self.heard, self.answer, self.sound, self.about = "idle", "", "", "", None, ""
+            self.listed, self.listed_at, self.listed_lines = [], 0, []
+        if want:
+            self.agent = importlib.import_module(AGENTS[want]).Agent(self)
+        print("assistant:", want or "none", flush=True)
+        self.say("KZ")
+        for link in list(self.links):
+            self.hello(link)
+
+    # connections
+    def serve_link(self, sock, f, name):
+        link = Link(self, sock, name)
+        with self.lock:
+            self.links.append(link)
+        print(name, "connected", flush=True)
+        try:
+            for line in f:
+                self.line(link, line.decode(errors="ignore").rstrip("\r\n"))
+        except (OSError, ValueError):
+            pass
+        with self.lock:
+            self.links.remove(link)
+        if self.sound_from is link and self.sound is not None:
+            self.sound = None
+            self.show("idle")
+        print(name, "gone", flush=True)
+
+    def local(self, sock):
+        with sock, sock.makefile("rb") as f:
+            first = f.readline(4_000_000).decode(errors="ignore").strip()
+            if first == "LINK":
+                self.serve_link(sock, f, "usb")
+            elif first == "KEY":  # for knob_stats.py, to give to the knob over USB
+                sock.sendall(f"KK {tailscale_address() or '-'} {PORT} {key()}\n".encode())
+            elif first.startswith("HOOK "):
+                try:
+                    if self.agent and hasattr(self.agent, "hook"):
+                        self.agent.hook(sock, json.loads(first[5:]))
+                except ValueError:
+                    pass
+
+    def remote(self, sock, address):
+        with sock, sock.makefile("rb") as f:
+            sock.settimeout(10)
+            nonce = secrets.token_hex(16)
+            try:
+                sock.sendall(f"KC {nonce}\n".encode())
+                line = f.readline(200).decode(errors="ignore").strip()
+            except OSError:
+                return
+            want = hmac.new(bytes.fromhex(key()), nonce.encode(), hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(line, "KM " + want):
+                print("refused", address[0], flush=True)
+                return time.sleep(1)
+            sock.settimeout(None)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 20)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 10)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+            self.serve_link(sock, f, "tailscale")
+
+    def tailscale(self):
+        """Listens on this computer's Tailscale address, and nowhere else."""
+        while True:
+            address = tailscale_address()
+            if not address:
+                time.sleep(30)
+                continue
+            try:
+                with socket.create_server((address, PORT)) as server:
+                    print("listening on", address, PORT, flush=True)
+                    while True:
+                        sock, peer = server.accept()
+                        if threading.active_count() > 60:
+                            sock.close()
+                            continue
+                        threading.Thread(target=self.remote, args=(sock, peer), daemon=True).start()
+            except OSError as e:
+                print("tailscale:", e, flush=True)
+                time.sleep(15)
+
+    def run(self):
+        if os.path.exists(RUN):
+            os.unlink(RUN)
+        server = socket.socket(socket.AF_UNIX)
+        old = os.umask(0o177)  # only this user
+        server.bind(RUN)
+        os.umask(old)
+        server.listen(16)
+        self.choose()
+        threading.Thread(target=self.tailscale, daemon=True).start()
+        threading.Thread(target=self.watch, daemon=True).start()
+        print("ready", flush=True)
+        while True:
+            sock, _ = server.accept()
+            threading.Thread(target=self.local, args=(sock,), daemon=True).start()
+
+
+def hear(sound, agent, names):
+    """The words in 16 kHz 16 bit sound, on this computer."""
+    names = ", ".join(names)[:600]
+    model = next(p for p in (f"{WHISPER}/ggml-small.en.bin", f"{WHISPER}/ggml-base.en.bin") if os.path.exists(p))
+    with tempfile.NamedTemporaryFile(suffix=".wav") as f:
+        with wave.open(f, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes(sound)
+        f.flush()
+        out = subprocess.run([f"{WHISPER}/src/build/bin/whisper-cli", "-m", model, "-f", f.name, "-nt", "-np", "--prompt", f"To {agent}, about the sessions {names}."],
+                             capture_output=True, text=True, timeout=60, check=True).stdout
+    return " ".join(re.sub(r"\[[^]]*\]|\([^)]*\)", "", out).split())  # without [BLANK_AUDIO] and (noises)
+
+
+def main():
+    service = Service()
+
+    def end(*_):
+        if service.agent:
+            service.agent.close()
+        os._exit(0)
+    signal.signal(signal.SIGTERM, end)
+    try:
+        service.run()
+    except KeyboardInterrupt:
+        end()
+
+
+if __name__ == "__main__":
+    main()

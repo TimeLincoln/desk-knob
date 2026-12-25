@@ -1,6 +1,6 @@
 # Claude on the knob
 
-A service on the PC (`host/knob_claude.py`, Linux only for now) hears questions from the knob, writes them out with whisper.cpp on the PC
+A service on the PC (`host/knob_assistant.py` with Claude's part in `host/knob_claude.py`, Linux only for now) hears questions from the knob, writes them out with whisper.cpp on the PC
 itself, and gives them to a Claude (Sonnet) that can look at, message and start your Claude Code sessions. It counts towards your Claude usage.
 
 ## Set up

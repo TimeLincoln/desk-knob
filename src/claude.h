@@ -27,6 +27,8 @@ struct Claude {
   enum State { IDLE, HEARING, THINKING, WORKING, PROBLEM };
   static constexpr int ANSWER = 8000, LINES = 500, ASKED = 4;
   bool online = false;  // a computer with it is there
+  char agent[16] = "claude", name[20] = "Claude";  // which one it is: the user chooses on the computer
+  uint32_t color = 0xFFBFAC;
   State state = IDLE;
   char note[130] = "", heard[700] = "", answer[ANSWER] = "";
   bool complete = false;
@@ -89,7 +91,7 @@ struct Claude {
   void clearText() { heard[0] = answer[0] = note[0] = 0, lineCount = 0, state = IDLE; }
 
   // Takes a line that starts with K; the return says what is new.
-  enum News { NOTHING, STATE, TEXT_NEW, TEXT_MORE, ASKS, LIST };
+  enum News { NOTHING, STATE, TEXT_NEW, TEXT_MORE, ASKS, LIST, AGENT };
   News line(char *line) {
     char *rest = line[1] && line[2] == ' ' ? line + 3 : line + strlen(line);
     switch (line[1]) {
@@ -142,6 +144,13 @@ struct Claude {
           return ASKS;
         }
         return NOTHING;
+      case 'G': {
+        const char *id = field(rest);
+        if (strcmp(id, agent)) clearText(), sessionCount = 0;  // another one than before
+        set(agent, id), set(name, field(rest));
+        color = strtoul(field(rest), nullptr, 16);
+        return AGENT;
+      }
       case 'L':
         comingCount = 0;
         return NOTHING;

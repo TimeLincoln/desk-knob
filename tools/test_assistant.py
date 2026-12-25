@@ -1,0 +1,74 @@
+# The part of the assistant that every agent shares, with a pretend agent: python3 tools/test_assistant.py
+import base64, os, sys, tempfile, time
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "host"))
+import knob_config
+import knob_assistant as a
+
+folder = tempfile.mkdtemp()
+knob_config.CONFIG = os.path.join(folder, "c.json")
+
+
+class Agent(a.Agent):
+    id, name, color = "pretend", "Pretend", "102030"
+    calls = []
+
+    def find(self):
+        one = {"context": 10, "cents": 5, "model": "M", "can_stop": True}
+        return [{"key": "00000001", "name": "idle", "state": 0, **one}, {"key": "00000002", "name": "waits", "state": 2, **one, "can_stop": False}]
+
+    def stop_session(self, s): self.calls.append(("stop session", s["name"]))
+    def ask(self, text): self.calls.append(("ask", text)), self.service.show("thinking")
+    def stop(self): self.calls.append("stop")
+    def forget(self): self.calls.append("forget")
+    def close(self): self.calls.append("close")
+
+
+class Knob:
+    def __init__(self): self.got = []
+    def send(self, line): self.got.append(line)
+    def take(self):
+        got, self.got = self.got, []
+        return got
+
+
+sys.modules["pretend"] = sys.modules[__name__]
+a.AGENTS["pretend"] = "pretend"
+a.hear = lambda sound, agent, names: "what is it doing"
+s, k = a.Service(), Knob()
+s.links.append(k)
+knob_config.change(lambda c: c.update(assistant="none"))
+s.choose()
+s.line(k, "KH")
+assert k.take() == ["KZ"]
+knob_config.change(lambda c: c.update(assistant="pretend"))
+s.choose()
+assert k.take() == ["KZ", "KG pretend\tPretend\t102030", "KS idle\t"]
+s.look()
+got = k.take()
+assert got[0] == "KL 2" and got[1].startswith("KI 0\t00000002\t2\t") and got[1].endswith("\twaits") and got[-1] == "KJ", got
+s.look(0)
+assert not k.take()  # the same as before
+s.line(k, "KF 00000002"), s.line(k, "KF 00000001"), s.line(k, "KF nonsense")
+time.sleep(.2)
+assert Agent.calls == [("stop session", "idle")], Agent.calls
+s.line(k, "KA 00000001"), s.line(k, "KD " + base64.b64encode(bytes(40000)).decode()), s.line(k, "KE")
+time.sleep(.2)
+assert Agent.calls[-1][0] == "ask" and '"idle"' in Agent.calls[-1][1] and Agent.calls[-1][1].endswith("what is it doing") and "KU what is it doing" in k.take()
+s.line(k, "KX")
+assert Agent.calls[-1] == "stop" and k.take() == ["KS idle\tStopped"]
+s.give("one\ntwo")
+assert k.take() == ["KT 0\tone\x1etwo", "KE 1"]
+answers = []
+for text, press, want in (("ls", "1", [True]), ("ls", "0", [False]), ("x" * 5000, "1", [])):  # what is not shown in full can't be allowed
+    answers.clear()
+    asked = a.Asked("one", "Bash", "why", text, answers.append)
+    s.request(asked), s.line(k, f"KY {asked.id} {press}")
+    assert answers == want, (press, answers)
+    s.withdraw(asked)
+    assert k.take()[-1] == f"KO {asked.id}" and not s.asked
+s.line(k, "KN")
+assert Agent.calls[-1] == "forget" and not s.answer
+knob_config.change(lambda c: c.update(assistant="none"))
+s.choose()
+assert Agent.calls[-1] == "close" and s.agent is None and k.take()[-1] == "KZ"
+print("assistant ok")

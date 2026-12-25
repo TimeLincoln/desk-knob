@@ -25,6 +25,8 @@ int main() {
   assert(k.session("0a1b2c3d")->canStop && k.session("0a1b2c3d")->cents == 123 && !strcmp(k.sessions[1].name, "two words") && k.sessions[1].context == -1 && !k.session(""));
   say("KL 2"), say("KI 1\t22222222\t1\t-1\t-1\t0\t\tlost its first"), say("KL 0"), say("KJ");
   assert(!k.sessionCount);
+  say("KU hello"), say("KG claude\tClaude\tFFBFAC"), assert(k.hasText());
+  assert(say("KG opencode\tOpenCode\tA0C8FF") == Claude::AGENT && !k.hasText() && !strcmp(k.name, "OpenCode") && k.color == 0xA0C8FF);
   {  // a long piece of work is told once, a short one not, and waiting is part of it
     auto list = [&](int a, int b) { say("KL 2"), say("KI 0\taaaaaaaa\t" + to_string(a) + "\t1\t1\t0\t\tA"), say("KI 1\tbbbbbbbb\t" + to_string(b) + "\t1\t1\t0\t\tB"), say("KJ"); };
     list(1, 0), assert(!k.finished(1000));

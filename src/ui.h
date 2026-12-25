@@ -717,7 +717,7 @@ class Ui {
       const int at = count > 0 ? 199 : 180;
       char n[4];
       snprintf(n, sizeof n, "%d", waiting > 9 ? 9 : waiting);
-      disc(at, 28 + down, 16, CORAL);
+      disc(at, 28 + down, 16, agentColor);
       centeredAt(kTiny, at, 34 + down, n, INK);
       if (count <= 0) return;
     }
@@ -1295,14 +1295,19 @@ class Ui {
     }
   }
 
-  // Claude: a big button to hold and talk; then what it heard and its answer, with the button small at the bottom.
+  // The assistant the user chose on the computer: its name and colour, and whether it has the general icon instead of Claude's.
+  static inline char agentName[20] = "Claude";
+  static inline uint16_t agentColor = CORAL;
+  static inline bool agentPrompt = false;
+
+  // The assistant: a big button to hold and talk; then what it heard and its answer, with the button small at the bottom.
   static constexpr int TALK_Y = 308, TALK_R = 34;
   static bool talkHit(int x, int y, bool text) { return text ? hypotf(x - 180, y - TALK_Y) < TALK_R + 14 : memoHit(x, y); }
   // In the place of the microphone while Claude is at work: a tap stops it.
   void stopButton(int cy, int radius, uint32_t at) {
     const uint16_t red = rgb(255, 107, 107);
     arc(180, cy, radius + 7, 3, 0, 360, TRACK);
-    arc(180, cy, radius + 7, 3, (at % 1200) * 0.3f, 80, CORAL);
+    arc(180, cy, radius + 7, 3, (at % 1200) * 0.3f, 80, agentColor);
     disc(180, cy, radius, red);
     const int side = radius * 7 / 10;
     box(180 - side / 2, cy - side / 2, side, side, side / 5, INK);
@@ -1312,12 +1317,12 @@ class Ui {
     if (!recording && foot[0]) arcText(kTiny, 172, 0, foot, rgb(150, 150, 162));  // the way to the list of sessions
     if (busy) {
       stopButton(180, MIC_RADIUS, at);
-      centered(kSmall, 62, "Claude", GREY);
+      centered(kSmall, 62, agentName, GREY);
       return fitted(kSmall, 292, problem, 250, GREY);
     }
     microphone(recording ? 1 : 0, needle);
     if (recording) centered(kTiny, 258, "Listening", rgb(255, 107, 107));
-    else centered(kSmall, 62, "Claude", GREY);
+    else centered(kSmall, 62, agentName, GREY);
     char t[16];
     snprintf(t, sizeof t, "%d:%02d", seconds / 60, seconds % 60);
     if (recording) centered(kMedium, 294, t, WHITE);
@@ -1326,12 +1331,12 @@ class Ui {
   // busy: it is at work, and note says on what; at: milliseconds, for what turns.
   void claudeText(const Line *lines, int count, float scroll, bool busy, const char *note, uint32_t at) {
     clear();
-    fitted(kTiny, 40, note && note[0] ? note : busy ? "Thinking" : "Claude", 170, busy ? CORAL : GREY);
+    fitted(kTiny, 40, note && note[0] ? note : busy ? "Thinking" : agentName, 170, busy ? agentColor : GREY);
     readText(kSmall, lines, count, scroll, READ_TOP, READ_STEP, READ_LINES, (SCREEN - READ_WIDTH) / 2);
     if (busy) {
       stopButton(TALK_Y, TALK_R - 4, at);
     } else {
-      disc(180, TALK_Y, TALK_R, CORAL);
+      disc(180, TALK_Y, TALK_R, agentColor);
       iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
     }
   }
@@ -1340,7 +1345,7 @@ class Ui {
   static bool sessionStopHit(int x, int y) { return abs(x - 180) < 92 && abs(y - 236) < 26; }
   void session(const char *name, int state, int context, int cents, const char *model, int stop) {
     clear();
-    const uint16_t hue = state == 2 ? rgb(255, 224, 130) : state == 1 ? CORAL : GREY;
+    const uint16_t hue = state == 2 ? rgb(255, 224, 130) : state == 1 ? agentColor : GREY;
     if (context >= 0) {
       arc(180, 180, 174, 5, 40, 280, TRACK);
       if (context > 0) arc(180, 180, 174, 5, 40, 280 * fminf(1, context / 100.0f), context >= 80 ? RED : MINT);
@@ -1362,7 +1367,7 @@ class Ui {
       box(180 - 88, 214, 176, 44, 22, stop == 2 ? rgb(255, 107, 107) : CARD);
       centered(kSmall, 243, stop == 2 ? "Tap to stop" : "Stop session", stop == 2 ? INK : WHITE);
     }
-    disc(180, TALK_Y, TALK_R, CORAL);
+    disc(180, TALK_Y, TALK_R, agentColor);
     iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
   }
 
@@ -2025,7 +2030,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     x = 180 + 110 * sinf(a), y = 180 - 110 * cosf(a);
   }
   void radial(int selected, const int *pages = nullptr, int n = PAGE_COUNT, const RadialDrag *drag = nullptr) {
-    static const char *const names[PAGE_COUNT] = {"Home", "PC stats", "Scroll", "Now playing", "Dice", "Voice memo", "Camera", "Claude", "Settings"};
+    const char *const names[PAGE_COUNT] = {"Home", "PC stats", "Scroll", "Now playing", "Dice", "Voice memo", "Camera", agentName, "Settings"};
     static const int all[PAGE_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
     if (!pages) pages = all;
     clear();
@@ -2067,7 +2072,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
 
   static uint16_t pageColor(int page) {
     static const uint16_t fills[PAGE_COUNT] = {LAVENDER, MINT, SKY_BLUE, rgb(255, 170, 200), MINT, rgb(255, 140, 140), rgb(255, 224, 130), CORAL, rgb(255, 196, 140)};
-    return fills[page];
+    return page == PAGE_CLAUDE ? agentColor : fills[page];
   }
 
   void pageIcon(int page, int x, int y, float k = 1) {
@@ -2101,7 +2106,14 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
         disc(x, y, 12.5f * k, INK);
         disc(x, y, 7.5f * k, fill);
         break;
-      case PAGE_CLAUDE:  // rays
+      case PAGE_CLAUDE:
+        if (agentPrompt) {  // a prompt: >_
+          stroke(x - 13 * k, y - 10 * k, x - 3 * k, y, 2.4f * k, INK);
+          stroke(x - 3 * k, y, x - 13 * k, y + 10 * k, 2.4f * k, INK);
+          stroke(x + 2 * k, y + 11 * k, x + 14 * k, y + 11 * k, 2.4f * k, INK);
+          break;
+        }
+        // rays
         for (int i = 0; i < 6; i++) {
           const float a = i * 0.5236f, c = 15 * cosf(a), d = 15 * sinf(a);
           stroke(x + (- c) * k, y + (- d) * k, x + (c) * k, y + (d) * k, 1.9f * k, INK);

@@ -6,6 +6,7 @@ report in CACHE/device.json for the settings app: {connected, settings, wifi, bl
 ~/.config/desk-knob.json (on Windows %APPDATA%\\desk-knob.json) holds what only the PC uses:
   alarms                       [{time: "07:30", label, days: [0-6, Monday = 0], enabled}];
                                no days = rings once
+  assistant                    the coding agent on the knob: an id from ASSISTANTS below, or "none"
   wireless                     false: do not answer a knob on the network, only one on USB
 Older versions kept clock, units, place, latitude, longitude, notifications and usb_on_top there too. They are given to a knob that
 never had its own, once, and used with a knob whose firmware does not report its settings.
@@ -14,6 +15,7 @@ import functools
 import subprocess
 import json
 import os
+import shutil
 import tempfile
 import urllib.parse
 import urllib.request
@@ -29,6 +31,13 @@ else:
     CACHE = os.path.expanduser("~/.cache/desk-knob")
 DEVICE = os.path.join(CACHE, "device.json")
 CONTROL_PORT = 47731  # Windows only, on 127.0.0.1
+ASSISTANTS = (("claude", "Claude", "claude"),)  # id, name, program
+
+
+def assistant_program(key):
+    """Where the program of an assistant is, if it is installed (a service's PATH may lack ~/.local/bin)."""
+    program = next((p for k, _, p in ASSISTANTS if k == key), None)
+    return program and shutil.which(program, path=os.path.expanduser("~/.local/bin") + os.pathsep + os.environ.get("PATH", os.defpath))
 
 
 def load():
