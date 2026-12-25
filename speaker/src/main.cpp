@@ -11,6 +11,7 @@
 //   volume <0-100>  the speaker's own volume          -> VOLUME <0-100> when it confirms
 //   update <bytes>  new firmware follows in packets   -> TAKEN <bytes>; UPDATE ok, and it restarts, or UPDATE failed
 //   avoid <1-13>    the Wi-Fi channel in use beside it, whose part of the band Bluetooth then leaves alone; 0: none
+//   pool <2-53>     how finely the sound is packed for the air: 53 is about 330 kbit/s, 15 about 120, 10 about 90
 //   stop, disconnect, forget [addr], off, status, baud <rate> (USB only)
 // A packet: 0x01, length (2 bytes, low first, at most 1024), sum of the bytes (1), the bytes. For a sound, at most ROOM bytes may be on
 // the way; for an update one packet, as the chip is deaf while it writes its flash.
@@ -32,7 +33,7 @@ extern "C" bool btClassicInUse(void) { return true; }
 constexpr int DAC_MUTE = 32;                    // low keeps the headphone output silent; this chip doesn't use it
 constexpr int RATE = 44100;
 constexpr int LINK_RX = 18, LINK_TX = 23, LINK_BAUD = 2000000;  // to the main chip
-constexpr int VERSION = 5;
+constexpr int VERSION = 6;
 constexpr size_t ROOM = 48 * 1024;              // sound waiting to be played
 constexpr uint32_t IDLE_MS = 60000;             // with nothing connected and no command for this long, Bluetooth goes off and the chip sleeps
 
@@ -270,6 +271,18 @@ void onRemote(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *p) {
   }
 }
 
+// The library always packs the sound as finely as the speaker allows. Its encoder reads the figure for every frame, and every frame tells the
+// speaker its own, so a lower one only has to be put there: less to send, and more time to send again what got lost.
+int pool = 15;
+int poolMost = 53;                              // what the speaker takes
+int16_t *encoder = nullptr;                     // SBC_ENC_PARAMS: seven 16-bit numbers first, the last of them is the bitpool
+extern "C" void __real_SBC_Encoder_Init(int16_t *params);
+extern "C" void __wrap_SBC_Encoder_Init(int16_t *params) {
+  __real_SBC_Encoder_Init(params);
+  encoder = params, poolMost = params[6];
+  if (params[6] > pool) params[6] = pool;
+}
+
 int avoided = 0;
 void avoid() {                                  // 79 channels of 1 MHz from 2402; a Wi-Fi one is about 20 wide
   if (state == OFF) return;
@@ -412,6 +425,10 @@ void command(char *line, bool usb) {
   } else if (is("avoid") && rest) {
     avoided = constrain(atoi(rest), 0, 13);
     avoid();
+  } else if (is("pool") && rest) {
+    pool = constrain(atoi(rest), 2, 53);
+    if (encoder && state == CONNECTED) encoder[6] = min(pool, poolMost);
+    say("POOL %d", encoder ? encoder[6] : pool);
   } else if (is("volume") && rest) {
     if (state != CONNECTED) return say("ERROR not connected");
     esp_avrc_ct_send_set_absolute_volume_cmd(1, constrain(atoi(rest), 0, 100) * 127 / 100);
