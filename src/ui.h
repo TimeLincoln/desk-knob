@@ -657,16 +657,16 @@ class Ui {
     return i;
   }
   void alarmEdit(const Alarm &a, int field, bool clock24) {
-    constexpr int PAD = 14, GAP = 28;  // round the widest number, 00, on all sides; between the two boxes, for the colon
+    constexpr int PAD_X = 10, PAD_Y = 16, GAP = 30;  // beside the widest number, 00, so that most have as much there as above and below; between the boxes, for the colon
     clear();
     fitted(kTiny, 43, a.label[0] ? a.label : a.id ? "Edit alarm" : "New alarm", 180, GREY);
     char n[2][4];
-    snprintf(n[0], sizeof n[0], "%d", clock24 ? a.hour % 24 : a.hour % 12 ? a.hour % 12 : 12);
+    snprintf(n[0], sizeof n[0], "%02d", clock24 ? a.hour % 24 : a.hour % 12 ? a.hour % 12 : 12);
     snprintf(n[1], sizeof n[1], "%02d", a.minute % 60);
     const Ink zero = ink(kClock, '0');  // as high as all of them
     const int cy = ALARM_TIME_Y + (clock24 ? 13 : 0);  // without the line for noon the time takes its room
     const int base = cy - lroundf((zero.top + zero.bottom) * ALARM_K / 2);
-    const int boxW = lroundf((width(kClock, "0") + zero.right - zero.left) * ALARM_K) + 2 * PAD, boxH = lroundf((zero.bottom - zero.top) * ALARM_K) + 2 * PAD;
+    const int boxW = lroundf((width(kClock, "0") + zero.right - zero.left) * ALARM_K) + 2 * PAD_X, boxH = lroundf((zero.bottom - zero.top) * ALARM_K) + 2 * PAD_Y;
     for (int i = 0; i < 2; i++) {
       const int cx = 180 + (i ? 1 : -1) * (GAP + boxW) / 2;
       const char last[2] = {n[i][strlen(n[i]) - 1], 0};
