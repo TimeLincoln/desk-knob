@@ -665,7 +665,7 @@ volatile MemoState memoState = MEMO_READY;
 volatile bool memoStop = false, memoBusy = false;  // memoBusy: the recording task is running
 volatile float memoLevel = 0;  // the average of the sound, 1 at 0 VU
 float vuAt = 0;  // where its needle stands
-constexpr float VU_REFERENCE = 1400;  // what counts as 0 VU: a voice with the knob at chest height swings up to about it
+constexpr float VU_REFERENCE = 1000;  // what counts as 0 VU: a voice with the knob at chest height swings up to about it
 volatile uint32_t memoSamples = 0;
 uint32_t memoDoneAt = 0;
 int memoCount = 0, memoFreeMinutes = 0;
