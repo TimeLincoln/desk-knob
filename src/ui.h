@@ -1235,7 +1235,7 @@ class Ui {
       if (i == 0) bolt(at, y, 0.95f, CREAM);
       else if (i == 1 && none) noWifi(at, y, 1.0f, CORAL);
       else if (i == 1 && usb) usbTrident(at, y, 0.95f, GREY);
-      else if (i == 1) iconCentred(0xf1eb, at, y, wifi == 2 ? MINT : GREY, 0.42f);
+      else if (i == 1) iconCentred(0xf1eb, at, y, wifi == 2 ? MINT : SKY_BLUE, 0.42f);
       else bluetoothRune(at, y, 0.55f, SKY_BLUE);
     }
   }
