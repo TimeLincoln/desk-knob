@@ -36,6 +36,29 @@ struct Claude {
   static constexpr int SESSIONS = 12;
   Session sessions[SESSIONS], coming[SESSIONS];
   int sessionCount = 0, comingCount = 0;
+
+  // Notes that a session finished something long. Called with every new list, before the next; the name, or null.
+  static constexpr uint32_t LONG_MS = 180000;
+  const char *finished(uint32_t now) {
+    const char *found = nullptr;
+    Busy next[SESSIONS];
+    for (int i = 0; i < sessionCount; i++) {
+      const Session &s = sessions[i];
+      const Busy *was = nullptr;
+      for (const Busy &b : busy)
+        if (s.id[0] && !strcmp(b.id, s.id)) was = &b;
+      if (s.state) {  // waiting for the user is part of the work
+        set(next[i].id, s.id);
+        next[i].since = was ? was->since : now;
+      } else if (was && now - was->since >= LONG_MS) {
+        found = s.name, finishedMinutes = (now - was->since) / 60000;
+      }
+    }
+    for (int i = 0; i < SESSIONS; i++) busy[i] = next[i];
+    return found;
+  }
+  uint32_t finishedMinutes = 0;
+
   int count(int state) const {
     int n = 0;
     for (int i = 0; i < sessionCount; i++) n += sessions[i].state == state;
@@ -147,6 +170,8 @@ struct Claude {
   }
 
  private:
+  struct Busy { char id[9] = ""; uint32_t since = 0; };
+  Busy busy[SESSIONS];
   template <size_t N> static bool add(char (&to)[N], const char *more) {
     const size_t n = strlen(to), m = strlen(more);
     snprintf(to + n, N - n, "%s", more);

@@ -25,6 +25,17 @@ int main() {
   assert(k.session("0a1b2c3d")->canStop && k.session("0a1b2c3d")->cents == 123 && !strcmp(k.sessions[1].name, "two words") && k.sessions[1].context == -1 && !k.session(""));
   say("KL 2"), say("KI 1\t22222222\t1\t-1\t-1\t0\t\tlost its first"), say("KL 0"), say("KJ");
   assert(!k.sessionCount);
+  {  // a long piece of work is told once, a short one not, and waiting is part of it
+    auto list = [&](int a, int b) { say("KL 2"), say("KI 0\taaaaaaaa\t" + to_string(a) + "\t1\t1\t0\t\tA"), say("KI 1\tbbbbbbbb\t" + to_string(b) + "\t1\t1\t0\t\tB"), say("KJ"); };
+    list(1, 0), assert(!k.finished(1000));
+    list(2, 1), assert(!k.finished(170000));
+    list(0, 0);
+    const char *name = k.finished(1000 + 5 * 60000);
+    assert(name && !strcmp(name, "A") && k.finishedMinutes == 5);
+    list(0, 0), assert(!k.finished(900000));
+    list(1, 0), assert(!k.finished(1000000)), list(0, 0), assert(!k.finished(1100000));
+    say("KL 0"), say("KJ");
+  }
   // every character of a text is in a line, except the space or new line it was cut at
   const string text = "a b\x1e\x1e" + string(200, 'W') + " end";
   Ui::Line l[50];

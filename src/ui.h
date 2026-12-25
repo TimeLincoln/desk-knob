@@ -710,14 +710,24 @@ class Ui {
 
   // Unread notifications, or else the time.
   // The time, or the count of unread notifications, at the top; lower and larger when rings run round the edge (below them).
-  void topLine(int count, const char *time, bool belowRings = false) {
+  // waiting: Claude sessions that want the user, on the clock; with notifications too, the two stand side by side.
+  void topLine(int count, const char *time, bool belowRings = false, int waiting = 0) {
     const int down = belowRings ? 46 : 0;
+    if (waiting > 0) {
+      const int at = count > 0 ? 199 : 180;
+      char n[4];
+      snprintf(n, sizeof n, "%d", waiting > 9 ? 9 : waiting);
+      disc(at, 28 + down, 16, CORAL);
+      centeredAt(kTiny, at, 34 + down, n, INK);
+      if (count <= 0) return;
+    }
+    const int middle = waiting > 0 ? 161 : 180;
     if (count <= 0) return belowRings ? centered(kMedium, 82, time, GREY) : centered(kTiny, 36, time, GREY);
     char n[4];
     snprintf(n, sizeof n, "%d", count > 9 ? 9 : count);
     if (count > 9) strcat(n, "+");
-    disc(180, 28 + down, 16, LAVENDER);
-    centered(kTiny, 34 + down, n, INK);
+    disc(middle, 28 + down, 16, LAVENDER);
+    centeredAt(kTiny, middle, 34 + down, n, INK);
   }
 
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
@@ -1209,17 +1219,17 @@ class Ui {
     stroke(x - 5.6f * k, y - 7 * k, x + 7.4f * k, y + 6 * k, 1.0f * k, 0);  // a gap beside the stroke, so it stands out
     stroke(x - 6.5f * k, y - 6 * k, x + 6.5f * k, y + 7 * k, 0.9f * k, color);
   }
-  void linkSymbols(bool external, bool usb, bool bluetooth, bool badge, bool usageBarsShown, bool wifi = true) {
+  void linkSymbols(bool external, bool usb, bool bluetooth, int badges, bool usageBarsShown, bool wifi = true) {
     const bool none = !usb && !bluetooth && !wifi;  // in the place of the USB sign
     const bool on[3] = {external, usb || none, bluetooth};
-    constexpr int STEP = 20;
-    const int y = usageBarsShown ? 38 : 32, count = on[0] + on[1] + on[2];
-    int x = 180 - (count - 1) * STEP / 2, right = 210;
+    const int STEP = badges > 1 ? 14 : 20;  // closer together with two counts beside them
+    const int y = usageBarsShown ? 38 : 32, count = on[0] + on[1] + on[2], aside = badges > 1 ? 13 : 0;
+    int x = 180 - (count - 1) * STEP / 2, right = 210 + aside;
     for (int i = 0; i < 3; i++) {
       if (!on[i]) continue;
       int at = x;
       x += STEP;
-      if (badge) at = i == 0 ? 150 : right, right += i == 0 ? 0 : STEP;
+      if (badges) at = i == 0 ? 150 - aside : right, right += i == 0 ? 0 : STEP;
       if (i == 0) bolt(at, y, 0.95f, CREAM);
       else if (i == 1 && none) noWifi(at, y, 1.0f, CORAL);
       else if (i == 1) usbTrident(at, y, 0.95f, GREY);

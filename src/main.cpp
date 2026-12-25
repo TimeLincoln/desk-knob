@@ -887,6 +887,16 @@ void talkPump() {
 }
 
 // A line from the computer's Claude.
+void noteRoom() { memmove(notes + 1, notes, sizeof(Note) * (NOTES_KEPT - 1)); }  // for a new one, in notes[0]
+void noteCame() {
+  unread++;
+  dirty = true;
+  if (quiet) return;
+  lastActivity = noteShownAt = millis();
+  showNote = true;
+  haptic(EFFECT_NOTE);
+}
+
 void claudeLine(char *line) {
   const Claude::News news = claude->line(line);
   if (news == Claude::TEXT_NEW) readTop = 0, readScroll = 0, readGlide = Glide();
@@ -894,6 +904,15 @@ void claudeLine(char *line) {
     lastActivity = millis();
     if (page != PAGE_CLAUDE) haptic(EFFECT_NOTE);  // an answer while the knob is elsewhere
   }
+  if (news == Claude::LIST)
+    if (const char *name = claude->finished(millis()); name && page != PAGE_CLAUDE) {
+      noteRoom();
+      notes[0].hasIcon = false;
+      strlcpy(notes[0].app, "Claude", sizeof notes[0].app);
+      strlcpy(notes[0].title, name, sizeof notes[0].title);
+      snprintf(notes[0].body, sizeof notes[0].body, "Finished after %u min", (unsigned)claude->finishedMinutes);
+      noteCame();
+    }
   if (news == Claude::LIST) sessSelected = constrain(sessSelected, Ui::LIST_BACK, max(sessRows() - 1, 0));
   if (news != Claude::NOTHING) dirty = true;
 }
@@ -1645,7 +1664,7 @@ void parseLine(char *line) {
     pendingColor = color;
     iconWaiting = got == sizeof pendingIcon;
   } else if (line[0] == 'N' && line[1] == ' ') {
-    memmove(notes + 1, notes, sizeof(Note) * (NOTES_KEPT - 1));
+    noteRoom();
     char *rest = line + 2;
     takeField(rest, notes[0].app, sizeof notes[0].app);
     takeField(rest, notes[0].title, sizeof notes[0].title);
@@ -1658,12 +1677,7 @@ void parseLine(char *line) {
     } else {
       notes[0].hasIcon = false;
     }
-    unread++;
-    if (!quiet) {
-      lastActivity = noteShownAt = millis();
-      showNote = dirty = true;
-      haptic(EFFECT_NOTE);
-    }
+    noteCame();
   } else if ((line[0] == 'C' || line[0] == 'W') && line[1] == ' ') {
     char *rest = line + 2;
     bool changed;
@@ -1919,7 +1933,7 @@ void drawPage(uint16_t *into, int p) {
   if (rollAt) ui.rollFrom = rollFrom, ui.rollMs = millis() - rollAt;
   if (p == PAGE_HOME && timerView)
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
-  else if (p == PAGE_HOME && forecastView) wall.windDeg = windDegrees(wall.wind), ui.forecast(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, net.is24Hour(), forecastSlide);
+  else if (p == PAGE_HOME && forecastView) ui.animMs = millis(), wall.windDeg = windDegrees(wall.wind), ui.forecast(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, net.is24Hour(), forecastSlide);
   else if (p == PAGE_CLAUDE) {
     const Claude &c = *claude;
     if (!talking && claudeView == CV_LIST) {
@@ -2093,9 +2107,9 @@ void drawPage(uint16_t *into, int p) {
     ui.scrub(title, artist, mediaSeconds(), mediaLength, mediaCanSeek, &art, mediaLive);
   } else if (p == PAGE_MEDIA) ui.media(title, artist, mediaPlaying, mediaSeconds(), mediaLength, mediaCanSeek, mediaLive);
   else if (p == PAGE_HOME) wall.windDeg = windDegrees(wall.wind), ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr),
-      ui.linkSymbols(power.external, usbUp, ble.connected(), unread > 0, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), net.state() == NET_ONLINE);
+      ui.linkSymbols(power.external, usbUp, ble.connected(), (unread > 0) + (claude->count(2) > 0), showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), net.state() == NET_ONLINE);
   else ui.stats(stats);
-  if (p != PAGE_SETTINGS || flow == FLOW_NONE) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS);
+  if (p != PAGE_SETTINGS || flow == FLOW_NONE) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS, p == PAGE_HOME && !forecastView && !timerView ? claude->count(2) : 0);
 }
 
 void drawPanel(uint16_t *into, Panel which) {
@@ -2878,6 +2892,14 @@ void pollTouch() {
         }
         lastActivity = millis();
         dirty = true;
+      } else if (page == PAGE_HOME && !forecastView && !timerView && claude->count(2) && startY < 52 && abs(startX - 180) < 60) {
+        page = PAGE_CLAUDE;  // the count of the sessions that wait: to the list
+        claudeView = CV_LIST;
+        sessSelected = usageRow(), sessScroll = sessSelected, sessGlide = Glide();
+        showVolume = false;
+        haptic(EFFECT_TICK);
+        lastActivity = millis();
+        dirty = true;
       } else if (page == PAGE_HOME && !forecastView) {
         if ((haveData || net.timeReady()) && Ui::timeHit(startX, startY)) {
           showVolume = false;
@@ -3644,6 +3666,10 @@ void loop() {
   diceStep();
   if (listGlide.step(listScroll, listSelected, 24, millis()) && page == PAGE_SETTINGS && listFlow() && !panel) dirty = true;
   if (settingsGlide.step(settingsScroll, settingsSelected, 24, millis()) && page == PAGE_SETTINGS && !panel) dirty = true;
+  if (page == PAGE_HOME && forecastView && !timerView && !panel && !showVolume && !showNote && !covered()) {  // the forecast's icons play their loops; the clock's stands still
+    static uint32_t movedAt = 0;
+    if (millis() - movedAt >= 80) movedAt = millis(), dirty = true;
+  }
   if (forecastGlide.step(forecastSlide, forecastPage, 16, millis()) && page == PAGE_HOME && forecastView && !panel) dirty = true;
   if (readGlide.step(readScroll, readTop, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
   if (askGlide.step(askScroll, askTop, 24, millis()) && askShown) dirty = true;
