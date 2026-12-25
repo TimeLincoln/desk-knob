@@ -98,7 +98,7 @@ class Reading:
     def run(self, text):
         out = None
         try:
-            rate, out = say_aloud(text)
+            n, (rate, out) = 0, say_aloud(text)
             self.link.send(f"KP {rate}")
             while True:
                 self.wanted.acquire()
@@ -107,8 +107,9 @@ class Reading:
                 block = out.stdout.read(self.BLOCK)
                 if not block:
                     break
-                self.link.send("KW " + base64.b64encode(block).decode())
-            self.link.send("KP end")
+                self.link.send(f"KW {n} {base64.b64encode(block).decode()}")
+                n += 1
+            self.link.send(f"KP end {n}")
         except (OSError, StopIteration, ValueError, KeyError) as e:
             print("reading aloud:", repr(e), flush=True)
             self.link.send("KP 0")

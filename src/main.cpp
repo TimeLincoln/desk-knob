@@ -1055,7 +1055,9 @@ void noteCame() {
 
 bool agentChosen = false;  // an assistant was chosen on the computer: kept, for the Tailscale login while away
 // An answer read aloud: the computer makes the sound and sends it as it is asked for, and a task hands it to the speaker.
-constexpr size_t READ_ROOM = 192 * 1024, READ_ASK = 24 * 1024;
+constexpr size_t READ_BLOCK = 720, READ_ROOM = 256 * READ_BLOCK;  // a line's worth, by a number of its own; a line that is lost is a moment of silence
+constexpr uint32_t READ_ASK = 3 * READ_BLOCK, READ_AHEAD = 2 * READ_ASK;  // at most this is on its way: more than the USB buffer (8 KB of text) holds would be lost while the screen is drawn
+unsigned readLost = 0;
 uint8_t *readStore = nullptr;
 volatile uint32_t readIn = 0, readOut = 0;
 uint32_t readAsked = 0;
@@ -1094,7 +1096,7 @@ void readAloud() {
   if (reading || !speaker.ready() || !speaker.aloud || memoBusy || playBusy || ringing) return;
   if (!readStore) readStore = (uint8_t *)ps_malloc(READ_ROOM);
   if (!readStore) return;
-  readIn = readOut = readAsked = readRate = 0, readEnded = readStop = false;
+  readLost = 0, readIn = readOut = readAsked = readRate = 0, readEnded = readStop = false;
   reading = true;
   if (xTaskCreatePinnedToCoreWithCaps(readTask, "read", 6144, nullptr, 3, nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
     reading = false;
@@ -1110,32 +1112,46 @@ void readTick() {
     return;
   }
   if (memoBusy || playBusy || ringing || !speaker.aloud || !claude->online) readStop = true;
-  if (readRate && !readEnded && !readStop && readAsked - readOut + READ_ASK <= READ_ROOM && readAsked - readIn < 2 * READ_ASK) {
+  static uint32_t movedAt = 0, was = 0;
+  if (readIn != was || !readRate) was = readIn, movedAt = millis();
+  if (millis() - movedAt > 700 && readAsked != readIn) readAsked = readIn, movedAt = millis();  // what was asked for was lost
+  if (readRate && !readEnded && !readStop && readAsked - readOut + READ_ASK <= READ_ROOM && readAsked - readIn + READ_ASK <= READ_AHEAD) {
     char line[16];
     snprintf(line, sizeof line, "KP %u", (unsigned)READ_ASK);
     claudeSend(line);
-    readAsked += READ_ASK / 720 * 720;
+    readAsked += READ_ASK;
   }
 }
-void readLine(const char *line) {  // KP <rate>, KP end, KP 0 (it can't), KW <sound>
+void readLine(const char *line) {  // KP <rate>, KP end <blocks>, KP 0 (it can't), KW <number> <sound>
   if (!strcmp(line, "KP go")) return readAloud();  // something else to be said
   if (!reading) return;
   if (line[1] == 'P') {
-    if (!strcmp(line + 3, "end")) readEnded = true;
+    if (!strncmp(line + 3, "end", 3)) readEnded = true;
     else if (atoi(line + 3) >= 8000) readRate = atoi(line + 3);
     else readStop = true;
     return;
   }
-  uint32_t bits = 0;
+  const char *p = strchr(line + 3, ' ');
+  if (!p || line[3] < '0' || line[3] > '9') return;
+  const uint32_t from = strtoul(line + 3, nullptr, 10) * READ_BLOCK;
+  if (from < readIn || from - readOut + READ_BLOCK > READ_ROOM) return;
+  auto put = [](uint32_t at, uint8_t v) { readStore[at % READ_ROOM] = v; };
+  if (from > readIn) readLost += (from - readIn) / READ_BLOCK;
+  for (uint32_t at = readIn; at < from; at++) put(at, 0);
+  uint32_t bits = 0, n = 0;
   int have = 0;
-  for (const char *p = line + 3; *p && *p != '='; p++) {
-    const int v = *p >= 'A' && *p <= 'Z' ? *p - 'A' : *p >= 'a' && *p <= 'z' ? *p - 'a' + 26 : *p >= '0' && *p <= '9' ? *p - '0' + 52 : *p == '+' ? 62 : *p == '/' ? 63 : 0;
+  for (p++; *p && *p != '=' && n < READ_BLOCK; p++) {
+    const int v = *p >= 'A' && *p <= 'Z' ? *p - 'A' : *p >= 'a' && *p <= 'z' ? *p - 'a' + 26 : *p >= '0' && *p <= '9' ? *p - '0' + 52 : *p == '+' ? 62 : *p == '/' ? 63 : -1;
+    if (v < 0) break;
     bits = bits << 6 | v, have += 6;
-    if (have >= 8) {
-      have -= 8;
-      if (readIn - readOut < READ_ROOM) readStore[readIn % READ_ROOM] = bits >> have, readIn = readIn + 1;
-    }
+    if (have >= 8) have -= 8, put(from + n++, bits >> have);
   }
+  if (n < READ_BLOCK) {  // the last one, or damaged: whole samples, then silence, so that the next one begins where it should
+    const bool last = n && strchr(line + 3, ' ') && (strlen(strchr(line + 3, ' ') + 1) % 4 == 0) && !(n & 1);
+    if (!last) n = 0, readLost++;
+    while (n < READ_BLOCK) put(from + n++, 0);
+  }
+  readIn = from + READ_BLOCK;
 }
 
 void claudeLine(char *line) {
@@ -1989,6 +2005,7 @@ void parseLine(char *line) {
     if (line[5] == '?') speaker.scan();
     if (line[5] == 'm') loadMemoList(), page = PAGE_MEMO, playMemo(0);
     if (line[5] == 'a') readAloud();
+    if (line[5] == 'l') Serial.printf("SPEAKER last read: %u bytes, %u pieces lost\n", (unsigned)readIn, readLost);
     if (line[5] == 'r') ringing ? stopRinging() : startRinging("Test");
     if (line[5] == ' ') speaker.command(line + 6);
     if (line[5] == '/') {

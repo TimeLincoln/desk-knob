@@ -99,10 +99,10 @@ s.line(k, "KP"), time.sleep(0.3)
 assert k.take() == ["KP 22050"]
 s.line(k, "KP 1440"), time.sleep(0.3)
 got = k.take()
-assert len(got) == 2 and all(line.startswith("KW ") for line in got)
+assert [line.split()[:2] for line in got] == [["KW", "0"], ["KW", "1"]]
 s.line(k, "KP 7200"), time.sleep(0.3)
 got += k.take()
-assert got[-1] == "KP end" and b"".join(base64.b64decode(line[3:]) for line in got[:-1]) == sound
+assert got[-1] == "KP end 4" and b"".join(base64.b64decode(line.split()[2]) for line in got[:-1]) == sound
 s.line(k, "KP"), time.sleep(0.2), s.line(k, "KP 0")
 assert not s.aloud_to
 import threading
