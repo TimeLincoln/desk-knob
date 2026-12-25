@@ -1887,7 +1887,11 @@ void parseLine(char *line) {
     if (!line[5]) page = PAGE_SETTINGS, flow = FLOW_SPEAKER, listSelected = 0, dirty = true;
     if (line[5] == '!') speaker.chime();
     if (line[5] == '=') speaker.setVolume(atoi(line + 6));
-    if (line[5] == '+' && speaker.foundCount) speaker.choose(speaker.found[0]);
+    if (line[5] == '+' && strlen(line) > 24) {  // "LAN S+<address> <name>"
+      Speaker::Found f;
+      strlcpy(f.address, line + 6, sizeof f.address), strlcpy(f.name, line + 24, sizeof f.name);
+      speaker.choose(f);
+    } else if (line[5] == '+' && speaker.foundCount) speaker.choose(speaker.found[0]);
     if (line[5] == '-') speaker.forget();
     if (line[5] == '?') speaker.scan();
     if (line[5] == 'm') loadMemoList(), page = PAGE_MEMO, playMemo(0);

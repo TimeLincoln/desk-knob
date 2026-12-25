@@ -128,32 +128,32 @@ class Speaker {
     }
     if (updating) return changed;
     const uint32_t now = millis();
-    if (volumeAt && now - volumeAt > 2000 && !volumeKept) prefs->putInt("spkVol", volume), volumeKept = true;
-    const bool wanted = on && known() && wantedAt && (alarmWanted || soundOpen || now - wantedAt < KEEP_MS);
+    if (volumeAt && ago(now, volumeAt) > 2000 && !volumeKept) prefs->putInt("spkVol", volume), volumeKept = true;
+    const bool wanted = on && known() && wantedAt && (alarmWanted || soundOpen || ago(now, wantedAt) < KEEP_MS);
     if (!scanWanted && !wanted && !forgetting[0] && !dropWanted && link != CONNECTED && !raw[0]) return changed;
     if (!awake) return wake(now), changed;
     if (raw[0]) say("%s", raw), raw[0] = 0;
     if (dropWanted || forgetting[0]) {
       if (link == CONNECTED || link == CONNECTING) {
-        if (now - droppedAt > 3000) droppedAt = now, say("disconnect");
+        if (ago(now, droppedAt) > 3000) droppedAt = now, say("disconnect");
         return changed;
       }
       dropWanted = false;
       if (forgetting[0]) say("forget %s", forgetting), forgetting[0] = 0;
     }
     if (scanWanted && link != CONNECTING) scanWanted = false, scanning = changed = true, scanAt = now, say("scan");
-    if (scanning && now - scanAt > 20000) scanning = false, changed = true;
+    if (scanning && ago(now, scanAt) > 20000) scanning = false, changed = true;
     if (link == CONNECTED) {
       if (!wanted) {
-        if (now - droppedAt > 3000) droppedAt = now, say("disconnect");
+        if (ago(now, droppedAt) > 3000) droppedAt = now, say("disconnect");
         return changed;
       }
-      if (volumeAt && remoteUp && now - volumeSentAt > 120 && volumeSent != volume) volumeSent = volume, volumeSentAt = now, say("volume %d", volume);
+      if (volumeAt && remoteUp && ago(now, volumeSentAt) > 120 && volumeSent != volume) volumeSent = volume, volumeSentAt = now, say("volume %d", volume);
       if (alarmWanted != alarmSent) say((alarmSent = alarmWanted) ? "alarm" : "stop"), chimeWanted = false;
       else if (chimeWanted && !soundOpen) chimeWanted = false, say("chime");
     } else if (link == CONNECTING) {
-      if (now - tryAt > 20000) link = IDLE, failedAt = now, changed = true;
-    } else if (wanted && !scanning && (!tryAt || (now - tryAt > 6000 && (alarmWanted || soundOpen)))) {  // a failed one again only for something that lasts
+      if (ago(now, tryAt) > 20000) link = IDLE, failedAt = now, changed = true;
+    } else if (wanted && !scanning && (!tryAt || (ago(now, tryAt) > 6000 && (alarmWanted || soundOpen)))) {  // a failed one again only for something that lasts
       tryAt = now | 1, link = CONNECTING, changed = true;
       say("connect %s", address);
     } else if (failedAt && chimeWanted) chimeWanted = false;
@@ -196,6 +196,7 @@ class Speaker {
   }
 
  private:
+  static uint32_t ago(uint32_t now, uint32_t then) { return max((int32_t)(now - then), (int32_t)0); }  // "then" may be a moment after "now": it is set by other tasks, and never 0
   Preferences *prefs = nullptr;
   SemaphoreHandle_t lock = nullptr;
   bool on = true, awake = false, changed = false, remoteUp = false, alarmSent = false, volumeKept = true, updating = false;
@@ -229,12 +230,12 @@ class Speaker {
     xSemaphoreGive(lock);
   }
   void wake(uint32_t now) {  // asks until it answers
-    if (!helloFrom || now - helloFrom > 15000) helloFrom = now | 1;
-    if (now - helloFrom > 4000) {
+    if (!helloFrom || ago(now, helloFrom) > 15000) helloFrom = now | 1;
+    if (ago(now, helloFrom) > 4000) {
       if (!missing) missing = changed = true, scanWanted = scanning = false, raw[0] = forgetting[0] = 0, dropWanted = false, link = ASLEEP, forgetWishes();
       return;
     }
-    if (now - helloAt > 100) helloAt = now, say("hello");
+    if (ago(now, helloAt) > 100) helloAt = now, say("hello");
   }
   void lost() {
     if (link == CONNECTING) failedAt = millis() | 1;
