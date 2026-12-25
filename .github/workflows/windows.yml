@@ -38,7 +38,7 @@ jobs:
       - name: Try the update checker and the settings window
         shell: bash
         run: |
-          python -c "import sys; sys.path[:0]=['host']; import knob_update as u; i=u.latest(); print('latest release', i['version'], i['windows_zip']); assert i['windows_zip']"
+          python -c "import sys; sys.path[:0]=['host']; import knob_update as u; i=u.latest(); print('latest release', i['version'], i['windows_zip']); assert i['windows_zip'] or '${{ github.event_name }}' == 'release'"  # at a release the zip comes from this run
           python -c "import sys; sys.path[:0]=['host','windows']; import knob_win_settings as k; w=k.Settings(); w.update(); w.destroy(); print('settings window ok')"
       - name: Package
         run: >
