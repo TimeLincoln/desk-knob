@@ -711,17 +711,43 @@ class Ui {
   }
 
   struct Line { const char *start; uint16_t bytes; uint8_t tone; bool fresh; };  // fresh: it does not go on from the line before
-  // One notification to read, from the panel: its title, then all of its text. A tap goes back.
-  static constexpr int NOTE_LINES = 48, NOTE_WIDTH = 276, NOTE_TEXT_TOP = 88;
+  // One notification to read, from the panel: its title, then all of its text. Swiped off sideways, like the forecast off the clock.
+  static constexpr int NOTE_LINES = 48, NOTE_WIDTH = 276, NOTE_TEXT_TOP = 68, NOTE_SHOWN = 8;
   void noteText(const Note &n, const Line *lines, int count, float scroll) {
     clear();
-    backButton("Notifications", 30);
     char app[136];
     cut(app, kTiny, n.app, 190);
     const int x = 180 - (30 + width(kTiny, app)) / 2;
-    appIcon(n, x + 11, 68, 11);
-    text(kTiny, x + 30, 74, app, GREY);
-    readText(kSmall, lines, count, scroll, NOTE_TEXT_TOP, READ_STEP, READ_LINES, (SCREEN - NOTE_WIDTH) / 2);
+    appIcon(n, x + 11, 44, 11);
+    text(kTiny, x + 30, 50, app, GREY);
+    readText(kSmall, lines, count, scroll, NOTE_TEXT_TOP, READ_STEP, NOTE_SHOWN, (SCREEN - NOTE_WIDTH) / 2);
+  }
+
+  // While it starts: a rev counter that sweeps up to the red and settles, the ring round it filling. t: 0 to 1.
+  void boot(float t) {
+    constexpr float START = 225, SWEEP = 270, STEP = SWEEP / 10;  // open at the bottom; eleven places, the last five under the red
+    constexpr uint16_t WHITE = 0xFFFF, RED = 0xF800, ORANGE = 0xFD20;
+    auto spoke = [&](float deg, float from, float to, float radius, uint16_t color) {
+      const float a = deg / 57.29578f, sn = sinf(a), cs = cosf(a);
+      stroke(180 + from * sn, 180 - from * cs, 180 + to * sn, 180 - to * cs, radius, color);
+    };
+    clear();
+    for (int i = 0; i < 6; i++) spoke(START + i * STEP, 146.5f, 153.5f, 0.8f, WHITE);
+    const float red = START + 6 * STEP - 4, last = START + SWEEP;
+    arc(180, 180, 151, 10, red - 360, last - red, RED);
+    for (const float deg : {red - 1.4f, last + 1.4f}) spoke(deg, 145, 157, 3.2f, 0);  // its ends are square
+    if (t > 0) arc(180, 180, 165, 2, START, SWEEP * t, WHITE);
+    const float up = 1 - powf(1 - fminf(t / 0.55f, 1), 3), down = t < 0.55f ? 0 : 1 - powf(1 - (t - 0.55f) / 0.45f, 2.5f);
+    const float needle = START + (up - 0.88f * down) * 261;
+    constexpr int PARTS = 16;  // from wide at the tail to a point
+    for (int k = 0; k < PARTS; k++) spoke(needle, -22 + 158.0f * k / PARTS, -22 + 158.0f * (k + 1) / PARTS, 4 - 3.6f * (k + 0.5f) / PARTS, ORANGE);
+    disc(180, 180, 8, ORANGE);
+    disc(180, 180, 3, 0);
+    char n[8];
+    snprintf(n, sizeof n, "%d%%", (int)(t * 100.001f) / 10 * 10);
+    centered(kSmall, 243, n, WHITE);
+    centered(kSmall, 290, "ESP32-S3", WHITE);
+    centered(kTiny, 311, "READY", 0x8410);
   }
 
   // Unread notifications, or else the time.

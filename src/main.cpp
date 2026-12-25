@@ -606,6 +606,8 @@ void timerTurn(int steps) {
 // The PC plays the sound between RING and STOP.
 bool covered();
 void panelTap(int x, int y);
+void slideBeginSideways();
+struct { uint32_t startedMs = 0, shownMs = 0, doneMs = 0, pictures = 0, slowest = 0; } boot;
 void startRinging(const char *label) {
   strlcpy(ringLabel, label, sizeof ringLabel);
   ringing = dirty = true;
@@ -932,6 +934,7 @@ void notesChanged() {
   unread = 0;
   for (int i = 0; i < noteCount; i++) unread += !notes[i].seen;
   noteTop = constrain(noteTop, 0, Ui::scrollRange(noteCount + 1, 2));
+  clockUnderReady = false;  // it may show the list
   dirty = true;
 }
 void noteRoom() {  // for a new one, in notes[0]
@@ -1690,6 +1693,7 @@ void parseLine(char *line) {
                   (unsigned long)(changedPixels * 100 / (SCREEN * SCREEN)), recorder.count, (unsigned long)touchSignals, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(), work.helper ? (unsigned)uxTaskGetStackHighWaterMark(work.helper) : 0, (int)net.state(), ble.enabled() ? "on" : "off", (unsigned long)slowUs, (unsigned long)slowAt);
     Serial.printf("FRAME %lu ms, usb %s, sliding %lu us, page %d panel %d\n", (unsigned long)frameMs, usbOnTop ? "top" : "bottom",
                   (unsigned long)slideUs, page, (int)panel);
+    Serial.printf("BOOT shown at %lu ms, %lu pictures, slowest %lu ms, the rest ready at %lu ms, done at %lu ms\n", (unsigned long)boot.shownMs, (unsigned long)boot.pictures, (unsigned long)boot.slowest, (unsigned long)boot.startedMs, (unsigned long)boot.doneMs);
     Serial.printf("USAGE 5h %d%% %s, 7d %d%% %s, %s\n", usage.fiveHour, usage.fiveReset, usage.sevenDay, usage.sevenReset, usage.live > 0.5f ? "live" : "grey");
     Serial.printf("WEATHER %s, told %ld s ago\n", wall.temp, weatherSeen ? (long)(epochNow() - weatherSeen) : -1L);
     Serial.printf("CLOCK %s, web %d, largest block %u, weather %s from %s, time from %s\n", wall.time, net.lastAnswer(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), wall.temp, net.ownWeather() ? "wifi" : haveData && hostWeather ? "the computer" : "the knob itself", net.ownTime() ? "wifi" : haveData ? "the computer" : "the knob itself");
@@ -1724,6 +1728,10 @@ void parseLine(char *line) {
     if (line[4] == 't') {  // "LAN t180 96": a tap in the panel
       int x = 0, y = 0;
       if (sscanf(line + 5, "%d %d", &x, &y) == 2 && panel) panelTap(x, y);
+    }
+    if (line[4] == 'a' && noteOpen) {  // the open notification goes off to one side
+      slideBeginSideways();
+      slideHeld = false, slideTarget = -SCREEN;
     }
     if (line[4] == 'r') knobSteps += atoi(line + 5);
     if (line[4] == 'w' && panel == PANEL_QUICK) noteSwiped = atoi(line + 5), memoRevealed = true;
@@ -2340,6 +2348,14 @@ void slideBeginSideways() {
 
 // The clock, drawn without the forecast or timer on top of it.
 void drawClockUnder(uint16_t *into) {
+  if (panel) {  // under an open notification: the list
+    const uint32_t tick = Ui::tickMs;
+    const bool ticking = Ui::ticking;
+    Ui::tickMs = 0, noteOpen = false;
+    drawPanel(into, PANEL_QUICK);
+    Ui::tickMs = tick, Ui::ticking = ticking, noteOpen = true;
+    return;
+  }
   if (page == PAGE_CAMERA) {  // under the photo: the camera
     const bool review = cameraReview;
     cameraReview = false;
@@ -2369,7 +2385,8 @@ void slideTo(int step) {
 
 void slideFinish() {
   if (slideSideways) {
-    if (slideTarget != 0) forecastView = timerView = cameraReview = false;  // away: the clock (or the camera) is what is left
+    if (slideTarget != 0 && panel) noteOpen = false;  // a notification: the others are left
+    else if (slideTarget != 0) forecastView = timerView = cameraReview = false;  // away: the clock (or the camera) is what is left
     if (slideToPage) page = slidePage, slideToPage = false, clockUnderReady = false;
     slideSideways = false;
     sliding = false;
@@ -2685,12 +2702,7 @@ void panelTap(int x, int y) {
     adjusting = false;
   } else {
     const int button = Ui::quickHit(x, y), hit = button < 0 && !noteOpen ? Ui::noteHit(y, noteTop, noteCount) : -1;
-    if (noteOpen) {  // a tap goes back to the list
-      noteOpen = false;
-      haptic(EFFECT_CLICK);
-      dirty = true;
-      return;
-    }
+    if (noteOpen) return;  // it is swiped away
     if (memoRevealed) {  // the red button, or any other tap, which puts it away
       memoRevealed = false;
       if (hit >= 0 && hit == noteSwiped && Ui::noteDeleteHit(x, hit - noteTop)) memoRevealNow = 0, noteDelete(hit);
@@ -2720,7 +2732,7 @@ ShownList shownList() {
   if (askShown) l = {&askTop, &askScroll, &askGlide, 0, claude->first() ? Ui::scrollRange(claude->first()->lineCount, Ui::ASK_LINES) : 0, Ui::ASK_STEP, false};
   else if (panel) {
     if (panel != PANEL_QUICK || adjusting) return l;
-    const int range = noteOpen ? Ui::scrollRange(noteLineCount, Ui::READ_LINES) : noteCount ? Ui::scrollRange(noteCount + 1, 2) : 0;
+    const int range = noteOpen ? Ui::scrollRange(noteLineCount, Ui::NOTE_SHOWN) : noteCount ? Ui::scrollRange(noteCount + 1, 2) : 0;
     if (!range) return l;
     if (noteOpen) l = {&noteLineTop, &noteLineScroll, &noteLineGlide, 0, range, Ui::READ_STEP, false};
     else l = {&noteTop, &noteScroll, &noteGlide, 0, range, Ui::NOTE_STEP};
@@ -2914,8 +2926,8 @@ void pollTouch() {
           forecastBase = forecastSlide;
           forecastGlide = Glide();
           forecastGlide.held = true;
-        } else if (((page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) && !panel) {
-          drag = DRAG_AWAY;  // swipe it off, either way, to the clock
+        } else if (panel ? panel == PANEL_QUICK && noteOpen : (page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) {
+          drag = DRAG_AWAY;  // swipe it off, either way, to the clock (or the notifications)
           dragX = x;
           slideBeginSideways();
         } else {
@@ -3018,10 +3030,6 @@ void pollTouch() {
       lastActivity = millis();
     } else if (panel && !showNote && drag == NO_DRAG && !moved) {
       panelTap(startX, startY);
-    } else if (drag == DRAG_NOTHING && panel == PANEL_QUICK && noteOpen && abs(lastX - startX) > SWIPE_BACK_MOVE) {
-      noteOpen = false;  // a swipe either way goes back to the list
-      lastActivity = millis();
-      dirty = true;
     } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE) || (page == PAGE_MEMO && memoView != MV_RECORD) || (page == PAGE_CLAUDE && (claude->hasText() || claudeView != CV_TALK)) || (page == PAGE_SCROLL && pcKeys))) {
       if (page == PAGE_CLAUDE && claudeView != CV_TALK) claudeBack();
       else if (page == PAGE_CLAUDE) claude->clearText(), claudeSend("KN");  // away with it: the next question starts a new conversation
@@ -3454,6 +3462,30 @@ void pollTouch() {
   wasDown = down;
 }
 
+// The start-up picture, drawn by a task of its own while setup() goes on.
+SemaphoreHandle_t bootDone = nullptr;
+void bootTask(void *) {
+  constexpr uint32_t BOOT_MS = 1500, HOLD_MS = 200;
+  const uint32_t from = boot.shownMs = millis();
+  for (uint32_t before = from; frame;) {
+    const uint32_t now = millis();
+    const float t = min((now - from) / (float)BOOT_MS, 1.0f);
+    boot.slowest = max(boot.slowest, now - before), before = now;
+    {
+      Drawing drawing(frame);
+      drawing.ui.boot(t);
+    }
+    present();
+    if (!boot.pictures++) ledcWrite(PIN_BACKLIGHT, max(brightness * 255 / 100, 8));
+    if (t >= 1) break;
+    delay(max(1, 16 - (int)(millis() - now)));
+  }
+  delay(HOLD_MS);
+  boot.doneMs = millis();
+  xSemaphoreGive(bootDone);
+  vTaskDelete(nullptr);
+}
+
 void setup() {
   Serial.setRxBufferSize(8192);  // the covers arrive as a burst of text
   pinMode(PIN_KNOB_CW, INPUT_PULLUP);
@@ -3485,6 +3517,20 @@ void setup() {
   usbOnTop = settings.getBool("usbOnTop", true);
   showUsage = settings.getBool("usage", true);
   volumeControl = settings.getBool("volume", true);
+  lcd->begin(80000000);
+  lcd->fillScreen(0);
+  if (!screen.begin(SPI2_HOST, PIN_LCD_CS, 80000000)) Serial.println("DRAW: no memory for the screen");
+  screen.turn(usbOnTop);
+  ledcAttach(PIN_BACKLIGHT, 20000, 8);
+  for (uint16_t **f : {&frame, &sideFrame[0], &sideFrame[1], &clockFrame}) *f = (uint16_t *)ps_malloc(SCREEN * SCREEN * sizeof(uint16_t));
+  state = new (ps_malloc(sizeof(DrawState))) DrawState;
+  int listed = 0;
+  for (uint16_t *f : {frame, sideFrame[0], sideFrame[1], clockFrame}) state->holding[listed++].pixels = f;
+  recorder.begin(ps_malloc(Recorder::size()));
+  work.done = xSemaphoreCreateBinary();
+  xTaskCreatePinnedToCore(drawHelper, "draw", 4096, nullptr, 2, &work.helper, 0);
+  bootDone = xSemaphoreCreateBinary();
+  if (xTaskCreatePinnedToCore(bootTask, "boot", 8192, nullptr, 2, nullptr, 1) != pdPASS) xSemaphoreGive(bootDone);  // it plays while the rest starts
   if (settings.getBytesLength("usageLast") == sizeof usageKnown) settings.getBytes("usageLast", &usageKnown, sizeof usageKnown);
   usage.live = 0;  // until there is news
   if (settings.getBytesLength("weatherLast") == sizeof(SavedWeather)) {
@@ -3511,18 +3557,6 @@ void setup() {
   cam.timer = settings.getInt("camTimer", 0);
   ble.begin(settings);
   mountSd();
-  lcd->begin(80000000);
-  lcd->fillScreen(0);
-  if (!screen.begin(SPI2_HOST, PIN_LCD_CS, 80000000)) Serial.println("DRAW: no memory for the screen");
-  screen.turn(usbOnTop);
-  ledcAttach(PIN_BACKLIGHT, 20000, 8);
-  for (uint16_t **f : {&frame, &sideFrame[0], &sideFrame[1], &clockFrame}) *f = (uint16_t *)ps_malloc(SCREEN * SCREEN * sizeof(uint16_t));
-  state = new (ps_malloc(sizeof(DrawState))) DrawState;
-  int listed = 0;
-  for (uint16_t *f : {frame, sideFrame[0], sideFrame[1], clockFrame}) state->holding[listed++].pixels = f;
-  recorder.begin(ps_malloc(Recorder::size()));
-  work.done = xSemaphoreCreateBinary();
-  xTaskCreatePinnedToCore(drawHelper, "draw", 4096, nullptr, 2, &work.helper, 0);
   loadWeather();  // the pictures on the SD card
 
   consumer.begin();
@@ -3530,6 +3564,9 @@ void setup() {
   mouse.begin();
   USB.begin();
   xTaskCreate(knobTask, "knob", 2048, nullptr, 5, nullptr);
+  boot.startedMs = millis();
+  xSemaphoreTake(bootDone, pdMS_TO_TICKS(6000));  // from here on only the loop draws
+  vSemaphoreDelete(bootDone);
 }
 
 void loop() {
@@ -3977,12 +4014,14 @@ void loop() {
     }
   }
   lastStep = now;
-  if (!forecastView && !timerView && !cameraReview && !slideToPage) clockUnderReady = false;  // drawn afresh each time one of them opens
+  static bool noteWasOpen = false;
+  if (noteOpen != noteWasOpen) noteWasOpen = noteOpen, clockUnderReady = false;
+  if (!noteOpen && !forecastView && !timerView && !cameraReview && !slideToPage) clockUnderReady = false;  // drawn afresh each time one of them opens
   if (dirty && !sliding && !edgeTouch) {
     dirty = false;
     draw();
     frameMs = millis() - now;
-  } else if (!sliding && !dirty && !edgeTouch && !panel && ((page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) && !showVolume && !ringing &&
+  } else if (!sliding && !dirty && !edgeTouch && (panel ? noteOpen : (page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) && !showVolume && !ringing &&
              (!clockUnderReady || strcmp(clockUnderTime, wall.time) || (timerView && millis() - clockUnderMs > 5000))) {
     // Idle: draw the clock that is revealed when this is swiped away, so the swipe can follow the finger straight away.
     drawClockUnder(clockFrame);
