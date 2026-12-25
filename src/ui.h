@@ -1244,17 +1244,18 @@ class Ui {
   }
   static bool backHit(int x, int y) { return y <= 47 && abs(x - 180) <= 100; }  // larger than it looks: it is near the edge
 
-  void menu(float selected, const char *title, const MenuRow *rows, int count, float reveal = 0, bool tabs = false) {  // tabs: at the top are the names of the timer's pages, and there is no Back
+  void menu(float selected, const char *title, const MenuRow *rows, int count, float reveal = 0, bool tabs = false, bool back = true) {  // back: it starts with the entry that goes back; tabs: at the top are the names of the timer's pages, and there is no Back
     clear();
     if (tabs) timerTabs(1);
-    else centered(kTiny, 30, title, GREY), backRow(selected, count);
+    else centered(kTiny, 30, title, GREY);
+    if (!tabs && back) backRow(selected, count);
     int held = count;  // drawn last, over the others
     for (int i = 0; i < count; i++)
       if (rows[i].lifted) held = i;
     for (int n = 0; n < count; n++) {
       const int i = n < held ? n : n + 1 < count ? n + 1 : held;
       const float at = i + rows[i].offset;
-      const float away = rowAway(at, selected, count, tabs ? 0 : LIST_BACK);
+      const float away = rowAway(at, selected, count, tabs || !back ? 0 : LIST_BACK);
       if (away > (tabs && at < selected ? 1.4f : 2.4f)) continue;
       auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
       const float k = 1 + rows[i].grown * 0.1f;
@@ -1479,6 +1480,20 @@ class Ui {
     }
   }
 
+  // What was said in a session, the newest at the bottom, and a button to speak to it. A tap on its name shows the rest about it.
+  static constexpr int HISTORY_TOP = 74;
+  static bool historyNameHit(int x, int y) { return y < HISTORY_TOP - 4 && abs(x - 180) < 130; }
+  void history(const char *name, int state, const char *note, bool here, const Line *lines, int count, float scroll) {
+    clear();
+    ticker(kSmall, 180, 40, name, 190, WHITE);
+    const uint16_t hue = state == 2 ? rgb(255, 224, 130) : state == 1 ? agentColor : GREY;
+    fitted(kTiny, 62, note[0] ? note : state == 2 ? "Waiting for you" : state == 1 ? "Working" : "Idle", 230, note[0] ? WHITE : hue);
+    if (count) readText(kSmall, lines, count, scroll, HISTORY_TOP, READ_STEP, READ_LINES, (SCREEN - READ_WIDTH) / 2);
+    else centered(kSmall, 176, here ? "Nothing said yet" : "One moment", GREY);
+    disc(180, TALK_Y, TALK_R, agentColor);
+    iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
+  }
+
   // One session: what it does, how full its context is (along the edge), and a button to ask about it. stop: 0 can't, 1 can, 2 sure?
   static bool sessionStopHit(int x, int y) { return abs(x - 180) < 92 && abs(y - 236) < 26; }
   void session(const char *name, int state, int context, int cents, const char *model, int stop) {
@@ -1488,8 +1503,7 @@ class Ui {
       arc(180, 180, 174, 5, 40, 280, TRACK);
       if (context > 0) arc(180, 180, 174, 5, 40, 280 * fminf(1, context / 100.0f), context >= 80 ? RED : MINT);
     }
-    backButton("Sessions", 30);
-    ticker(kMedium, 180, 92, name, 260, WHITE);
+    ticker(kMedium, 180, 88, name, 260, WHITE);
     centered(kSmall, 122, state == 2 ? "Waiting for you" : state == 1 ? "Working" : "Idle", hue);
     char full[12] = "\u2013", cost[16] = "\u2013";
     if (context >= 0) snprintf(full, sizeof full, "%d%%", context);

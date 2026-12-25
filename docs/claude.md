@@ -23,6 +23,9 @@ itself, and gives them to a Claude (Sonnet) that can look at, message and start 
 ## Use
 
 - Hold the button, talk, let go. The ring or a finger scrolls the answer. Swipe back to clear it; the next question starts a new conversation.
+- In a session, what you say is typed into it as if you did it at the PC. That works for background sessions and for those that run in tmux
+  (`tmux` has to be installed). It is only typed into an empty prompt, never over a question or a line that was begun. Sessions in any other
+  terminal, with Remote Control or not, can't be typed into: Claude passes it on, and they are told it comes from another session.
 - A request shows the session, what it is for, and the exact command; a dot marks where a new line of the command starts. Allow works once
   the end has been on the screen. What is too long to show whole can only be denied on the knob. It can still be answered at the PC, and
   goes away on the knob when it is. With no knob connected, nothing changes.

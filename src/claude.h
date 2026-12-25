@@ -23,6 +23,25 @@ struct Session {  // one of the computer's Claude Code sessions
   bool canStop = false;
 };
 
+struct History {  // what was said in the session that is open
+  static constexpr int ROOM = 8000, LINES = 500;
+  char key[9] = "", text[ROOM] = "", coming[ROOM] = "", note[48] = "";  // note: what became of what was said to it
+  bool here = false;
+  Ui::Line lines[LINES];
+  int lineCount = 0;
+  void open(const char *session) { snprintf(key, sizeof key, "%s", session), here = false, text[0] = coming[0] = note[0] = 0, lineCount = 0; }
+  void lay() {
+    lineCount = 0;
+    for (char *turn = text; turn && *turn;) {
+      char *next = strchr(turn, 0x1d);
+      if (next) *next++ = 0;
+      if (lineCount && lineCount < LINES) lines[lineCount++] = {"", 0, 0, true};
+      lineCount += Ui::wrap(kSmall, turn + 1, Ui::READ_WIDTH, lines + lineCount, LINES - lineCount, *turn == 'u');
+      turn = next;
+    }
+  }
+};
+
 struct Claude {
   enum State { IDLE, HEARING, THINKING, WORKING, PROBLEM };
   static constexpr int ANSWER = 8000, LINES = 500, ASKED = 4;
@@ -38,6 +57,7 @@ struct Claude {
   static constexpr int SESSIONS = 12;
   Session sessions[SESSIONS], coming[SESSIONS];
   int sessionCount = 0, comingCount = 0;
+  History history;
 
   // Notes that a session finished something long. Called with every new list, before the next; the name, or null.
   static constexpr uint32_t LONG_MS = 180000;
@@ -91,7 +111,7 @@ struct Claude {
   void clearText() { heard[0] = answer[0] = note[0] = 0, lineCount = 0, state = IDLE; }
 
   // Takes a line that starts with K; the return says what is new.
-  enum News { NOTHING, STATE, TEXT_NEW, TEXT_MORE, ASKS, LIST, AGENT };
+  enum News { NOTHING, STATE, TEXT_NEW, TEXT_MORE, ASKS, LIST, AGENT, HISTORY, NOTE };
   News line(char *line) {
     char *rest = line[1] && line[2] == ' ' ? line + 3 : line + strlen(line);
     switch (line[1]) {
@@ -168,6 +188,21 @@ struct Claude {
         for (int i = 0; i < comingCount; i++) sessions[i] = coming[i];
         sessionCount = comingCount;
         return LIST;
+      case 'H':
+        if (strcmp(field(rest), history.key)) return NOTHING;
+        if (!atoi(field(rest))) history.coming[0] = 0;
+        add(history.coming, rest);
+        return NOTHING;
+      case 'V':
+        if (strcmp(field(rest), history.key)) return NOTHING;
+        memcpy(history.text, history.coming, sizeof history.text);
+        history.lay();
+        history.here = true;
+        return HISTORY;
+      case 'N':
+        if (strcmp(field(rest), history.key)) return NOTHING;
+        set(history.note, rest);
+        return NOTE;
       case 'Z':  // the service stopped
         offline();
         return STATE;

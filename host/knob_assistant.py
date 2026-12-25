@@ -12,6 +12,10 @@ Lines from the knob:                              Lines to the knob:
   KX                    never mind; stop              KP <id>\t<session>\t<tool>\t<1: all of it is shown>\t<parts>
   KN                    forget the conversation     KQ <id>\t<n>\t<text>  part of what KP asks permission for
   KL                    which sessions are there?   KL <count>           the sessions follow, then KJ
+  KR [session]          its history, from now on    KH <session>\t<n>\t<text>  part of its history: turns, \x1d between them,
+                        (none: no more)                                   each starts with u (the user) or a (the session)
+  KI <session>          a question starts, to be    KV <session>\t<parts>    the history is complete
+                        said to that session        KN <session>\t<note>     what became of what was said to it
   KF <session>          stop that one               KI <n>\t<session>\t<0 idle, 1 working, 2 waiting>\t<context %>\t<cost, cents>\t<1: can be stopped>\t<model>\t<name>
   KY <id> <1|0>         allow or deny               KW <id>\t<text>       what it is for, in the session's own words
                                                     KO <id>               no longer asked
@@ -49,6 +53,7 @@ KEY_FILE = os.environ.get("KNOB_CLAUDE_KEY", f"{HOME}/.config/desk-knob-claude.j
 PORT = int(os.environ.get("KNOB_CLAUDE_PORT", 47811))
 WHISPER = f"{HOME}/.local/share/desk-knob/whisper"
 RATE, LONGEST = 16000, 120  # seconds of one question
+HISTORY = 6000              # bytes of a session's history
 PART, SHOWN = 180, 1600     # characters in a part; the most of a command that is shown
 AGENTS = {"claude": "knob_claude"}  # id: the module with its Agent
 
@@ -60,6 +65,18 @@ def tidy(text, most=4000):
     text = re.sub(r"^[-*] ", "\u2022 ", text, flags=re.M)
     text = re.sub(r"\n{3,}", "\n\n", text.strip())
     return "".join(c if c == "\x1e" or c.isprintable() else " " for c in text.replace("\n", "\x1e"))[:most]
+
+
+def turns_text(turns, first=None):
+    """The last turns [(the user's?, text)] as the knob wants them, and the one it starts with. That stays the same while there is room, so
+    that what is being read stays where it is."""
+    lines = [("u" if mine else "a") + tidy(text, 2500) for mine, text in turns]
+    def fits(n, most):
+        return sum(len(t.encode()) + 1 for t in lines[n:]) <= most
+    start = next((n for n in range(len(lines)) if lines[n] == first and fits(n, HISTORY)), None)
+    if start is None:
+        start = next((n for n in range(len(lines)) if fits(n, HISTORY * 2 // 3)), max(len(lines) - 1, 0))
+    return "\x1d".join(lines[start:]), lines[start] if lines else None
 
 
 def exact(text):
@@ -159,6 +176,14 @@ class Agent:
     def stop_session(self, session):
         pass
 
+    def history(self, session):
+        """What was said in it: [(True for the user, text)], the newest last. None if it can't be told."""
+        return None
+
+    def tell(self, session, text):
+        """Says that to the session, as the user. Returns a few words for the knob on what became of it."""
+        return "Can't speak to this one"
+
     def ask(self, text):
         """A question; comes back at once, the answer follows."""
 
@@ -181,6 +206,8 @@ class Service:
         self.agent = None
         self.listed, self.listed_at, self.listed_lines, self.listing = [], 0, [], threading.Lock()
         self.about = ""  # the session a question is about
+        self.direct = None  # the session it is said to, instead of to the agent
+        self.reading, self.sending = {}, threading.Lock()  # link: [the session whose history it shows, the turn that starts with, the last text]
         self.turn = 0  # answers to questions before the last "never mind" are dropped
 
     def say(self, line):
@@ -229,6 +256,8 @@ class Service:
             agent = self.agent
             if not self.links or not agent:
                 continue
+            for link in list(self.reading):
+                self.send_history(link)
             now = (agent, agent.changed())
             if (now != seen and time.monotonic() - self.listed_at > 4) or time.monotonic() - self.listed_at > 60:
                 seen = now
@@ -236,6 +265,43 @@ class Service:
 
     def session_of(self, key):
         return next((s for s in self.listed if s["key"] == key), None)
+
+    def send_history(self, link):
+        with self.sending:
+            open_, agent = self.reading.get(link), self.agent
+            if link not in self.links:
+                self.reading.pop(link, None)
+                return
+            s = self.session_of(open_[0]) if open_ else None
+            if not s or not agent:
+                return
+            try:
+                turns = agent.history(s)
+            except (OSError, ValueError) as e:
+                print("history:", e, flush=True)
+                return
+            text, open_[1] = turns_text(turns or [], open_[1])
+            if text == open_[2]:
+                return
+            open_[2] = text
+            given = parts(text)
+            for i, p in enumerate(given):
+                link.send(f"KH {s['key']}\t{i}\t{p}")
+            link.send(f"KV {s['key']}\t{len(given)}")
+
+    def tell(self, session, sound, turn):
+        note = lambda text: self.say(f"KN {session['key']}\t{text}")
+        if len(sound) < RATE:
+            return note("")
+        note("Listening back")
+        try:
+            text = hear(sound, self.agent.name if self.agent else "", [s["name"] for s in self.listed])
+            if turn != self.turn or not self.agent:
+                return note("")
+            note(self.agent.tell(session, " ".join(text.split())) if text.strip() else "I didn't hear anything")
+        except (OSError, subprocess.SubprocessError) as e:
+            print("telling:", e, flush=True)
+            note("That did not work")
 
     def stop_session(self, key):
         s = self.session_of(key)
@@ -274,8 +340,16 @@ class Service:
             threading.Thread(target=self.look, daemon=True).start()
         elif what == "KF":
             threading.Thread(target=self.stop_session, args=(rest,), daemon=True).start()
+        elif what == "KR":
+            self.reading.pop(link, None)
+            if self.session_of(rest):
+                self.reading[link] = [rest, None, None]
+                threading.Thread(target=self.send_history, args=(link,), daemon=True).start()
+        elif what == "KI":
+            self.direct = self.session_of(rest)
+            self.sound, self.sound_from = bytearray() if self.direct else None, link
         elif what == "KA":
-            self.sound, self.sound_from = bytearray(), link
+            self.sound, self.sound_from, self.direct = bytearray(), link, None
             about = self.session_of(rest)
             self.about = about["name"] if about else ""
             self.show("hearing")
@@ -288,9 +362,13 @@ class Service:
         elif what == "KE" and self.sound is not None and link is self.sound_from:
             sound, self.sound = bytes(self.sound), None
             self.turn += 1
-            threading.Thread(target=self.question, args=(sound, self.turn), daemon=True).start()
+            direct, self.direct = self.direct, None
+            threading.Thread(target=self.tell if direct else self.question, args=(direct, sound, self.turn) if direct else (sound, self.turn), daemon=True).start()
         elif what == "KX":
             recording, self.sound = self.sound is not None, None
+            if self.direct:
+                self.direct = None
+                return
             self.turn += 1
             if not recording and self.state in ("thinking", "working"):  # the stop button: the conversation goes on with the next question
                 self.agent.stop()

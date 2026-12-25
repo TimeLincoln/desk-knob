@@ -17,6 +17,9 @@ class Agent(a.Agent):
         return [{"key": "00000001", "name": "idle", "state": 0, **one}, {"key": "00000002", "name": "waits", "state": 2, **one, "can_stop": False}]
 
     def stop_session(self, s): self.calls.append(("stop session", s["name"]))
+    said = [(True, "hello"), (False, "**hi**\nthere")]
+    def history(self, s): return self.said
+    def tell(self, s, text): self.calls.append(("tell", s["name"], text)); return "Sent"
     def ask(self, text): self.calls.append(("ask", text)), self.service.show("thinking")
     def stop(self): self.calls.append("stop")
     def forget(self): self.calls.append("forget")
@@ -58,6 +61,24 @@ s.line(k, "KX")
 assert Agent.calls[-1] == "stop" and k.take() == ["KS idle\tStopped"]
 s.give("one\ntwo")
 assert k.take() == ["KT 0\tone\x1etwo", "KE 1"]
+s.line(k, "KR 00000001")
+time.sleep(.2)
+assert k.take() == ["KH 00000001\t0\tuhello\x1dahi\x1ethere", "KV 00000001\t1"]
+s.send_history(k)
+assert not k.take()  # nothing new
+Agent.said = Agent.said + [(True, "more")]
+s.send_history(k)
+assert k.take()[0].endswith("\x1dumore")
+s.line(k, "KR"), s.send_history(k)
+assert not k.take() and not s.reading
+s.line(k, "KI 00000001"), s.line(k, "KD " + base64.b64encode(bytes(40000)).decode()), s.line(k, "KE")
+time.sleep(.2)
+assert Agent.calls[-1] == ("tell", "idle", "what is it doing") and k.take() == ["KN 00000001\tListening back", "KN 00000001\tSent"]
+s.line(k, "KI 00000001"), s.line(k, "KX")
+assert s.sound is None and not k.take()
+long = [(n % 2 == 0, f"{n} " + "x" * 900) for n in range(20)]
+text, first = a.turns_text(long)
+assert len(text.encode()) <= a.HISTORY and text.endswith("x") and a.turns_text(long + [(True, "new")], first)[1] == first
 answers = []
 for text, press, want in (("ls", "1", [True]), ("ls", "0", [False]), ("x" * 5000, "1", [])):  # what is not shown in full can't be allowed
     answers.clear()

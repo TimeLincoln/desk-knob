@@ -958,7 +958,12 @@ int encode64(const uint8_t *raw, size_t got, char *to) {
 }
 
 // What the Claude page shows: the button and the answers; the sessions; one of them; the limits.
-enum ClaudeView { CV_TALK, CV_LIST, CV_SESSION, CV_USAGE } claudeView = CV_TALK;
+enum ClaudeView { CV_TALK, CV_LIST, CV_SESSION, CV_ABOUT, CV_USAGE } claudeView = CV_TALK;  // CV_SESSION: what was said in it; CV_ABOUT: its cost and so on
+bool sessionView() { return claudeView == CV_SESSION || claudeView == CV_ABOUT; }
+int histTop = 0;
+float histScroll = 0;
+Glide histGlide;
+uint32_t histNoteAt = 0;
 char sessionOpen[9] = "";
 int sessSelected = 0;
 float sessScroll = 0;
@@ -971,7 +976,7 @@ void talkPump() {
   if (!talking) return;
   if (!talkOpen) {
     char start[16];
-    snprintf(start, sizeof start, claudeView == CV_SESSION ? "KA %s" : "KA", sessionOpen);
+    snprintf(start, sizeof start, sessionView() ? "KI %s" : "KA", sessionOpen);
     claudeSend(start);
     talkOpen = true;
   }
@@ -989,7 +994,7 @@ void talkPump() {
   }
   if (talkEnded && talkIn == talkOut) {
     claudeSend(memoSamples < MEMO_RATE / 2 || talkFailed ? "KX" : "KE");  // under half a second: a stray touch
-    if (memoSamples >= MEMO_RATE / 2 && !talkFailed) claudeView = CV_TALK;  // where the answer comes
+    if (memoSamples >= MEMO_RATE / 2 && !talkFailed) claudeView = sessionView() ? CV_SESSION : CV_TALK;  // where the answer comes
     talking = talkOpen = false;
     dirty = true;
   }
@@ -1059,7 +1064,17 @@ void claudeLine(char *line) {
       snprintf(notes[0].body, sizeof notes[0].body, "Finished after %u min", (unsigned)claude->finishedMinutes);
       noteCame();
     }
-  if (news == Claude::LIST) sessSelected = constrain(sessSelected, Ui::LIST_BACK, max(sessRows() - 1, 0));
+  if (news == Claude::NOTE) histNoteAt = millis(), lastActivity = millis();
+  if (news == Claude::HISTORY) {
+    static char was[9] = "";
+    static int lines = 0;
+    const int last = Ui::scrollRange(claude->history.lineCount, Ui::READ_LINES);
+    if (strcmp(was, claude->history.key) || !lines) strlcpy(was, claude->history.key, sizeof was), histTop = last, histScroll = last, histGlide = Glide();
+    else if (histTop >= Ui::scrollRange(lines, Ui::READ_LINES)) histTop = last;  // at the end: it goes along
+    histTop = min(histTop, last);
+    lines = claude->history.lineCount;
+  }
+  if (news == Claude::LIST) sessSelected = constrain(sessSelected, 0, max(sessRows() - 1, 0));
   if (news == Claude::AGENT) {
     if (!agentChosen) settings.putBool("agent", agentChosen = true);
     strlcpy(Ui::agentName, claude->name, sizeof Ui::agentName);
@@ -1083,6 +1098,21 @@ void askTick() {
     haptic(EFFECT_ALARM);
   }
   if (askShown && !askEnd && askScroll > Ui::scrollRange(a->lineCount, Ui::ASK_LINES) - 0.2f) askEnd = dirty = true;
+}
+
+// Asks for the history of the session that is open, and for no more of it once it is left.
+void historyTick() {
+  static char told[9] = "";
+  const char *want = claude->online && page == PAGE_CLAUDE && sessionView() ? sessionOpen : "";
+  if (!claude->online) told[0] = 0;
+  else if (strcmp(told, want) && !talking) {
+    char line[16];
+    snprintf(line, sizeof line, want[0] ? "KR %s" : "KR", want);
+    strlcpy(told, want, sizeof told);
+    if (want[0]) claude->history.open(want), histTop = 0, histScroll = 0, histGlide = Glide(), dirty = true;
+    claudeSend(line);
+  }
+  if (claude->history.note[0] && millis() - histNoteAt > 6000) claude->history.note[0] = 0, dirty = true;
 }
 
 bool claudeThere() { return claude && (claude->online || (agentChosen && remote.state == Remote::LOGIN)); }
@@ -1821,10 +1851,14 @@ void parseLine(char *line) {
     sleepNow();
   } else if (!strncmp(line, "LAN s", 5)) {  // for testing: opens the list (0), the limits (1), or the first session (2), and tells what is there
     page = PAGE_CLAUDE;
-    claudeView = line[5] == '0' ? CV_LIST : line[5] == '1' ? CV_USAGE : CV_SESSION;
+    claudeView = line[5] == '0' ? CV_LIST : line[5] == '1' ? CV_USAGE : line[5] == '3' ? CV_ABOUT : CV_SESSION;
     if (claude->sessionCount) strlcpy(sessionOpen, claude->sessions[0].id, sizeof sessionOpen);
+    if (strlen(line) > 7) strlcpy(sessionOpen, line + 7, sizeof sessionOpen);  // or that one
     lastActivity = millis(), dirty = true;
     Serial.printf("VIEW %d, %d sessions, %d working, %d waiting, foot '%s'\n", claudeView, claude->sessionCount, claude->count(1), claude->count(2), sessionsFoot());
+  } else if (!strcmp(line, "LAN H")) {  // for testing: what there is of the open session's history
+    const History &h = claude->history;
+    Serial.printf("HISTORY view %d, here %d, %d bytes, %d lines, at %d, note '%s', free %u\n", claudeView, h.here, (int)strlen(h.text), h.lineCount, histTop, h.note, (unsigned)ESP.getFreeHeap());
   } else if (!strncmp(line, "LAN ", 4)) {  // for testing: 1 as if there was no cable, 0 as it is; "LAN ?" tells; "LAN k" presses volume up
     if (line[4] == '1') lanTest = true;
     if (line[4] == '0') lanTest = false;
@@ -2218,9 +2252,11 @@ void drawPage(uint16_t *into, int p) {
         else strlcpy(values[n], state, sizeof values[n]);
         rows[n] = {one.name, values[n], MI_NONE, MK_PLAIN};
       }
-      ui.menu(sessScroll, "Sessions", rows, n);
-      if (!n) ui.message("No sessions"), ui.backButton(claude->name);
+      ui.menu(sessScroll, "Sessions", rows, n, 0, false, false);
+      if (!n) ui.message("No sessions");
     } else if (const Session *one = c.session(sessionOpen); !talking && claudeView == CV_SESSION && one) {
+      ui.history(one->name, one->state, c.history.note, c.history.here, c.history.lines, c.history.lineCount, histScroll);
+    } else if (!talking && claudeView == CV_ABOUT && one) {
       ui.session(one->name, one->state, one->context, one->cents, one->model, !one->canStop ? 0 : stopAskedAt ? 2 : 1);
     } else if (!talking && claudeView == CV_USAGE) {
       Ui::Limit two[2];
@@ -2479,6 +2515,8 @@ void slideBeginSideways() {
   showVolume = showNote = false;
 }
 
+ClaudeView claudeUnder() { return claudeView == CV_LIST ? CV_TALK : claudeView == CV_ABOUT ? CV_SESSION : CV_LIST; }
+
 // The clock, drawn without the forecast or timer on top of it.
 void drawClockUnder(uint16_t *into) {
   if (panel) {  // under an open notification: the list
@@ -2494,6 +2532,16 @@ void drawClockUnder(uint16_t *into) {
     cameraReview = false;
     drawPage(into, PAGE_CAMERA);
     cameraReview = review;
+    return;
+  }
+  if (page == PAGE_CLAUDE) {  // under a view of it: the one before
+    const ClaudeView view = claudeView;
+    const uint32_t tick = Ui::tickMs;
+    const bool ticking = Ui::ticking;
+    Ui::tickMs = 0;
+    claudeView = claudeUnder();
+    drawPage(into, PAGE_CLAUDE);
+    claudeView = view, Ui::tickMs = tick, Ui::ticking = ticking;
     return;
   }
   if (alarmEditing) {  // under an alarm that is being set: the list
@@ -2535,11 +2583,13 @@ void slideTo(int step) {
   slideRelease(step);
 }
 
+void claudeBack();
 void slideFinish() {
   if (slideSideways) {
     if (slideTarget != 0 && panel) noteOpen = false;  // a notification: the others are left
     else if (slideTarget != 0 && timerView && awayTo == AWAY_TAB) alarmTab = !alarmTab, std::swap(frame, tabFrame);  // that one now holds what was left
     else if (slideTarget != 0 && timerView && awayTo == AWAY_LIST) alarmEditing = false, clockUnderReady = false;
+    else if (slideTarget != 0 && page == PAGE_CLAUDE) claudeBack();
     else if (slideTarget != 0) forecastView = timerView = cameraReview = false;  // away: the clock (or the camera) is what is left
     if (slideToPage) page = slidePage, slideToPage = false, clockUnderReady = false;
     slideSideways = false;
@@ -2871,7 +2921,8 @@ void dialTick() {
 }
 
 void claudeBack() {  // one step back in the views of the Claude page
-  claudeView = claudeView == CV_LIST ? CV_TALK : CV_LIST;
+  claudeView = claudeUnder();
+  clockUnderReady = false;
   stopAskedAt = 0;
 }
 
@@ -2974,7 +3025,8 @@ ShownList shownList() {
     if (noteOpen) l = {&noteLineTop, &noteLineScroll, &noteLineGlide, 0, range, Ui::READ_STEP, false};
     else l = {&noteTop, &noteScroll, &noteGlide, 0, range, Ui::NOTE_STEP};
   } else if (alarmListShown()) l = {&alarmSelected, &alarmScroll, &alarmGlide, 0, alarms.count};
-  else if (page == PAGE_CLAUDE && claudeView == CV_LIST) l = {&sessSelected, &sessScroll, &sessGlide, Ui::LIST_BACK, sessRows() - 1};
+  else if (page == PAGE_CLAUDE && claudeView == CV_LIST) l = {&sessSelected, &sessScroll, &sessGlide, 0, sessRows() - 1};
+  else if (page == PAGE_CLAUDE && claudeView == CV_SESSION) l = {&histTop, &histScroll, &histGlide, 0, Ui::scrollRange(claude->history.lineCount, Ui::READ_LINES), Ui::READ_STEP, false};
   else if (page == PAGE_CLAUDE && claudeView != CV_TALK) return l;
   else if (page == PAGE_CLAUDE) l = {&readTop, &readScroll, &readGlide, 0, Ui::scrollRange(claude->lineCount, Ui::READ_LINES), Ui::READ_STEP, false};
   else if (page == PAGE_MEMO && memoView == MV_LIST) l = {&memoSelected, &memoScroll, &memoGlide, 0, memoListCount - 1};
@@ -3049,7 +3101,7 @@ void pollTouch() {
   }
   if (down && !wasDown && drag == NO_DRAG && page == PAGE_CLAUDE && !panel && !covered() && !memoBusy && !talking && !moved && claude->online &&
       claude->state != Claude::THINKING && claude->state != Claude::WORKING && claudeView != CV_LIST && claudeView != CV_USAGE &&
-      Ui::talkHit(x, y, claudeView == CV_SESSION || (claude->hasText() && claude->state != Claude::PROBLEM))) {
+      Ui::talkHit(x, y, sessionView() || (claude->hasText() && claude->state != Claude::PROBLEM))) {
     drag = DRAG_MEMO;  // the same for a question: it listens until the finger lifts
     edgeTouch = false;
     fallbackStep = 0;
@@ -3170,7 +3222,7 @@ void pollTouch() {
           forecastBase = forecastSlide;
           forecastGlide = Glide();
           forecastGlide.held = true;
-        } else if (panel ? panel == PANEL_QUICK && noteOpen : (page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) {
+        } else if (panel ? panel == PANEL_QUICK && noteOpen : (page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview) || (page == PAGE_CLAUDE && claudeView != CV_TALK)) {
           drag = DRAG_AWAY;  // swipe it off, either way, to the clock (or the notifications)
           dragX = x;
           const bool right = x > startX;
@@ -3250,7 +3302,7 @@ void pollTouch() {
     } else if (drag == DRAG_LIST) {  // let go: it flies on if that was a flick, and stops on an entry
       if (const ShownList l = shownList(); l.glide && l.glide->held)
         *l.selected = l.glide->release(*l.scroll, millis() - listMovedAt > 80 ? 0 : -vy / l.step, l.first, l.last, millis());
-      listGlide.held = settingsGlide.held = memoGlide.held = readGlide.held = askGlide.held = noteGlide.held = noteLineGlide.held = alarmGlide.held = false;
+      listGlide.held = settingsGlide.held = memoGlide.held = readGlide.held = histGlide.held = askGlide.held = noteGlide.held = noteLineGlide.held = alarmGlide.held = false;
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_MEMO) {
@@ -3597,8 +3649,7 @@ void pollTouch() {
         dirty = true;
       } else if (page == PAGE_CLAUDE && claudeView == CV_LIST) {
         const int rows = sessRows(), hit = Ui::listHit(startY, sessSelected, rows);
-        if (rows ? Ui::backRowHit(startY, sessSelected, rows) : Ui::backHit(startX, startY)) claudeBack();
-        else if (hit >= 0 && hit != sessSelected) sessSelected = hit;
+        if (hit >= 0 && hit != sessSelected) sessSelected = hit;
         else if (hit == 0 && usageRow()) claudeView = CV_USAGE;
         else if (hit >= 0) strlcpy(sessionOpen, claude->sessions[hit - usageRow()].id, sizeof sessionOpen), claudeView = CV_SESSION, stopAskedAt = 0;
         haptic(EFFECT_TICK);
@@ -3606,14 +3657,15 @@ void pollTouch() {
         dirty = true;
       } else if (page == PAGE_CLAUDE && claudeView != CV_TALK) {
         const Session *one = claude->session(sessionOpen);
-        if (claudeView == CV_USAGE ? Ui::limitsBackHit(startX, startY) : Ui::backHit(startX, startY - 8)) claudeBack();
-        else if (claudeView == CV_SESSION && one && one->canStop && Ui::sessionStopHit(startX, startY)) {
+        if (claudeView == CV_USAGE && Ui::limitsBackHit(startX, startY)) claudeBack();
+        else if (claudeView == CV_SESSION && Ui::historyNameHit(startX, startY)) claudeView = CV_ABOUT, stopAskedAt = 0;
+        else if (claudeView == CV_ABOUT && one && one->canStop && Ui::sessionStopHit(startX, startY)) {
           haptic(EFFECT_CLICK);
           if (stopAskedAt) {
             char line[16];
             snprintf(line, sizeof line, "KF %s", one->id);
             claudeSend(line);
-            claudeBack();
+            claudeView = CV_LIST;
           } else stopAskedAt = millis() | 1;
         }
         lastActivity = millis();
@@ -4119,7 +4171,8 @@ void loop() {
       lastActivity = millis();
       dirty = true;
     } else if (page == PAGE_CLAUDE && claudeView != CV_TALK) {
-      if (claudeView == CV_LIST) sessSelected = sessGlide.turn(sessSelected + 1, steps, sessRows() + 1) - 1;
+      if (claudeView == CV_LIST) sessSelected = sessGlide.turn(sessSelected, steps, max(sessRows(), 1));
+      if (claudeView == CV_SESSION) histTop = histGlide.turn(histTop, steps, shownList().last + 1);
       steps = 0;
       showVolume = showNote = false;
       lastActivity = millis();
@@ -4336,15 +4389,16 @@ void loop() {
   {  // names too long for their button run while the list stands still
     static uint32_t movedAt = 0, drawnAt = 0;
     static uint32_t where = 0;
-    const float at = page * 100 + flow * 10000 + claudeView * 1000 + (page == PAGE_CLAUDE ? sessScroll : page == PAGE_MEMO ? memoScroll : alarmListShown() ? alarmScroll : flow == FLOW_NONE ? settingsScroll : listScroll);
+    const float at = page * 100 + flow * 10000 + claudeView * 1000 + (page == PAGE_CLAUDE ? claudeView == CV_LIST ? sessScroll : 0 : page == PAGE_MEMO ? memoScroll : alarmListShown() ? alarmScroll : flow == FLOW_NONE ? settingsScroll : listScroll);
     const uint32_t now = hashOf(at, int(panel), noteScroll, int(noteOpen), noteCount, int(scrubView), (const char *)title, (const char *)artist, (const char *)notes[0].title);
     if (now != where) where = now, movedAt = millis();
     Ui::tickMs = millis() - movedAt;
     if (Ui::ticking && millis() - drawnAt >= 33 && (!panel || panel == PANEL_QUICK) && !sliding && !covered() && !showVolume && !showNote && millis() - lastActivity < DIM_AFTER_MS) drawnAt = millis(), Ui::ticking = false, dirty = true;
   }
+  if (histGlide.step(histScroll, histTop, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
   if (sessGlide.step(sessScroll, sessSelected, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
   if (page != PAGE_CLAUDE) claudeView = CV_TALK;
-  if (claudeView == CV_SESSION && !claude->session(sessionOpen) && !talking) claudeView = CV_LIST, dirty = true;  // it ended
+  if (sessionView() && !claude->session(sessionOpen) && !talking) claudeView = CV_LIST, dirty = true;  // it ended
   if (stopAskedAt && millis() - stopAskedAt > 4000) stopAskedAt = 0, dirty = true;
   if (claudeView != CV_TALK) {  // looked at: kept up to date
     static uint32_t listedAt = 0;
@@ -4357,6 +4411,7 @@ void loop() {
     if ((talking || claude->state == Claude::THINKING || claude->state == Claude::WORKING) && millis() - movedAt >= (talking ? 25 : 40)) movedAt = millis(), dirty = true, lastActivity = millis();
   }
   remoteTick();
+  historyTick();
   askTick();
   talkPump();
   static int flownPast = 0;  // a tick for every entry that flies by, as when the ring is turned
@@ -4440,14 +4495,17 @@ void loop() {
   lastStep = now;
   static bool noteWasOpen = false;
   if (noteOpen != noteWasOpen) noteWasOpen = noteOpen, clockUnderReady = false;
-  if (!noteOpen && !forecastView && !timerView && !cameraReview && !slideToPage) clockUnderReady = false;  // drawn afresh each time one of them opens
+  static ClaudeView viewWas = CV_TALK;
+  if (claudeView != viewWas) viewWas = claudeView, clockUnderReady = false;
+  const bool claudeOver = page == PAGE_CLAUDE && claudeView != CV_TALK && !talking;
+  if (!noteOpen && !forecastView && !timerView && !cameraReview && !slideToPage && !claudeOver) clockUnderReady = false;  // drawn afresh each time one of them opens
   if (checking) {  // nothing is drawn: the screen is off
   } else if (dirty && !sliding && !edgeTouch) {
     dirty = false;
     draw();
     frameMs = millis() - now;
-  } else if (!sliding && !dirty && !edgeTouch && (panel ? noteOpen : (page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) && !showVolume && !ringing &&
-             (!clockUnderReady || strcmp(clockUnderTime, wall.time) || (timerView && millis() - clockUnderMs > 5000))) {
+  } else if (!sliding && !dirty && !edgeTouch && (panel ? noteOpen : (page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview) || claudeOver) && !showVolume && !ringing &&
+             (!clockUnderReady || strcmp(clockUnderTime, wall.time) || ((timerView || claudeOver) && millis() - clockUnderMs > 5000))) {
     // Idle: draw the clock that is revealed when this is swiped away, so the swipe can follow the finger straight away.
     drawClockUnder(clockFrame);
     clockUnderReady = true;
