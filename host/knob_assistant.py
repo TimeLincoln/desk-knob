@@ -288,7 +288,7 @@ class Service:
         return [f"KT {i}\t{p}" for i, p in enumerate(given)] + [f"KE {len(given)}"]
 
     def give(self, text):
-        self.answer, self.aloud = tidy(text), spoken(text)
+        self.answer, self.aloud = tidy(text), "" if re.fullmatch(r"\s*Sent to [^.\n]{1,80}\.?\s*", text) else spoken(text)  # only that it was sent: to see, not to hear
         for line in self.answer_lines():
             self.say(line)
 
@@ -421,7 +421,10 @@ class Service:
                 if now:
                     now.stop()
                 text, self.to_say = self.to_say or self.aloud, None
-                self.aloud_to[link] = Reading(link, text)
+                if text:
+                    self.aloud_to[link] = Reading(link, text)
+                else:
+                    link.send("KP 0")
             elif now and rest.isdigit():
                 now.more(int(rest)) if rest != "0" else self.aloud_to.pop(link).stop()
         elif what == "KF":

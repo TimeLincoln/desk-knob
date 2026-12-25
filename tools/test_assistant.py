@@ -105,6 +105,8 @@ got += k.take()
 assert got[-1] == "KP end 4" and b"".join(base64.b64decode(line.split()[2]) for line in got[:-1]) == sound
 s.line(k, "KP"), time.sleep(0.2), s.line(k, "KP 0")
 assert not s.aloud_to
+s.give("Sent to web app."), k.take(), s.line(k, "KP")
+assert k.take() == ["KP 0"]
 import threading
 k.take(), threading.Timer(0.3, lambda: s.line(k, "KP")).start()
 assert s.say_this("**Hello**") == "speaking" and k.take()[0] == "KP go" and s.to_say is None
