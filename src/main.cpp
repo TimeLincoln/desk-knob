@@ -406,8 +406,18 @@ bool ringing = false;  // alarm or timer going off
 char ringLabel[64] = "";
 uint32_t ringStart = 0, ringBuzz = 0;
 constexpr uint32_t RING_MAX_MS = 60000, RING_BUZZ_MS = 900;
-Note notes[NOTES_KEPT];  // newest first
-int unread = 0;
+Note *const notes = new (ps_malloc(sizeof(Note) * NOTES_KEPT)) Note[NOTES_KEPT];  // newest first; 32 KB, in the slower memory
+int noteCount = 0, unread = 0;  // unread: of those, the ones not seen
+int noteTop = 0;  // in the panel: the row at the top
+float noteScroll = 0;
+Glide noteGlide;
+int noteSwiped = -1;  // the row that is moved aside, off its delete button
+bool noteOpen = false;  // one is open to be read: a copy, as the list moves when another arrives
+Note &openNote = *new (ps_malloc(sizeof(Note))) Note;
+Ui::Line noteLines[Ui::NOTE_LINES];
+int noteLineCount = 0, noteLineTop = 0;
+float noteLineScroll = 0;
+Glide noteLineGlide;
 bool showNote = false;  // a new notification is shown over the page
 uint32_t noteShownAt = 0;
 int volume = -1;  // unknown until the PC reports it
@@ -595,6 +605,7 @@ void timerTurn(int steps) {
 
 // The PC plays the sound between RING and STOP.
 bool covered();
+void panelTap(int x, int y);
 void startRinging(const char *label) {
   strlcpy(ringLabel, label, sizeof ringLabel);
   ringing = dirty = true;
@@ -917,9 +928,36 @@ void talkPump() {
 }
 
 // A line from the computer's Claude.
-void noteRoom() { memmove(notes + 1, notes, sizeof(Note) * (NOTES_KEPT - 1)); }  // for a new one, in notes[0]
+void notesChanged() {
+  unread = 0;
+  for (int i = 0; i < noteCount; i++) unread += !notes[i].seen;
+  noteTop = constrain(noteTop, 0, Ui::scrollRange(noteCount + 1, 2));
+  dirty = true;
+}
+void noteRoom() {  // for a new one, in notes[0]
+  memmove(notes + 1, notes, sizeof(Note) * (NOTES_KEPT - 1));
+  noteCount = min(noteCount + 1, NOTES_KEPT);
+  notes[0].seen = false;
+  if (noteSwiped >= 0) noteSwiped++;
+  if (noteTop) noteTop++, noteScroll++;  // the list that is looked at stays where it is
+}
+void noteDelete(int i) {
+  if (i < 0 || i >= noteCount) return;
+  memmove(notes + i, notes + i + 1, sizeof(Note) * (--noteCount - i));
+  noteSwiped = -1;
+  notesChanged();
+}
+void noteRead(int i) {  // opens it
+  notes[i].seen = true;
+  openNote = notes[i];
+  noteLineCount = Ui::wrap(kSmall, openNote.title, Ui::NOTE_WIDTH, noteLines, Ui::NOTE_LINES, 1);
+  noteLineCount += Ui::wrap(kSmall, openNote.body, Ui::NOTE_WIDTH, noteLines + noteLineCount, Ui::NOTE_LINES - noteLineCount, 0);
+  noteLineTop = 0, noteLineScroll = 0, noteLineGlide = Glide();
+  noteOpen = true;
+  notesChanged();
+}
 void noteCame() {
-  unread++;
+  notesChanged();
   dirty = true;
   if (quiet) return;
   lastActivity = noteShownAt = millis();
@@ -1683,6 +1721,13 @@ void parseLine(char *line) {
     if (line[4] == 'm') page = PAGE_SETTINGS, flow = FLOW_COMPUTER, dirty = true;
     if (line[4] == 'h') page = PAGE_HOME, panel = PANEL_NONE, dirty = true;
     if (line[4] == 'n') page = PAGE_MEDIA, dirty = true;
+    if (line[4] == 't') {  // "LAN t180 96": a tap in the panel
+      int x = 0, y = 0;
+      if (sscanf(line + 5, "%d %d", &x, &y) == 2 && panel) panelTap(x, y);
+    }
+    if (line[4] == 'r') knobSteps += atoi(line + 5);
+    if (line[4] == 'w' && panel == PANEL_QUICK) noteSwiped = atoi(line + 5), memoRevealed = true;
+    if (line[4] == '#') Serial.printf("NOTES %d, unread %d, top %d, open %d, line %d of %d, moved aside %d\n", noteCount, unread, noteTop, noteOpen, noteLineTop, noteLineCount, noteSwiped);
     if (line[4] == 'q') panel = PANEL_QUICK, lastActivity = millis(), dirty = true;
     Serial.printf("LAN linked %d, link '%s' by %d, claude via %d, volume %d, song %d letters, cover %d, error %d, computers %d:", lan.linked(), linkName(), linkKind(), claudeVia, volume, (int)strlen(title), artReady, lan.lastFailure(), pcCount);
     for (int i = 0; i < pcCount; i++) Serial.printf(" [%s%s%s%s]", pcs[i].paired ? "paired " : "", pcs[i].seen ? "seen " : "", pcs[i].chosen ? "chosen " : "", pcs[i].connected ? "connected" : "");
@@ -1909,7 +1954,8 @@ void lanTick() {
 }
 
 void readSerial() {
-  static char line[500];
+  constexpr size_t ROOM = 1500;
+  static char *line = (char *)ps_malloc(ROOM);
   static size_t len = 0;
   while (Serial.available()) {
     if (putLeft) {  // a file: bytes, not lines
@@ -1938,7 +1984,7 @@ void readSerial() {
       else if (line[0] == 'K') claudeVia = VIA_USB, awayTest = false, claudeLine(line);
       else parseLine(line);
       len = 0;
-    } else if (len < sizeof line - 1) {
+    } else if (len < ROOM - 1) {
       line[len++] = c;
     }
   }
@@ -2205,7 +2251,8 @@ void drawPanel(uint16_t *into, Panel which) {
   Drawing drawing(into);
   Ui &ui = drawing.ui;
   if (which == PANEL_QUICK && adjusting) ui.adjust("Brightness", brightness, true, CREAM);
-  else if (which == PANEL_QUICK) ui.quickPanel(notes, unread, vibrate, quiet, linkName(), linkKind(), power.percent, power.external);
+  else if (which == PANEL_QUICK && noteOpen) ui.noteText(openNote, noteLines, noteLineCount, noteLineScroll);
+  else if (which == PANEL_QUICK) ui.quickPanel(notes, noteCount, vibrate, quiet, linkName(), linkKind(), power.percent, power.external, noteScroll, noteSwiped, memoRevealNow);
   else {
     int list[PAGE_COUNT];
     const int n = shownPages(list);
@@ -2252,11 +2299,11 @@ uint32_t sideWant(int side) {
   if (panel) return side == (panel == PANEL_QUICK ? 1 : 0) ? 0x80000000u | panelSerial : 0;
   if (side) return 0x40000000u | Ui::agentColor << 13 | page << 8 | linkUp << 4 | 1;
   uint32_t h = 2166136261u;
-  h = (h ^ (uint32_t)unread) * 16777619u;
+  h = (h ^ (uint32_t)noteCount) * 16777619u;
   h = (h ^ (vibrate | quiet << 1 | adjusting << 2 | linkUp << 3)) * 16777619u;
   if (adjusting) h = (h ^ (uint32_t)brightness) * 16777619u;
   h = (h ^ (uint32_t)(power.external ? 200 : power.percent)) * 16777619u;
-  for (int i = 0; i < 2 && i < unread && i < NOTES_KEPT; i++) h = mix(mix(h, notes[i].app), notes[i].title);
+  for (int i = 0; i < 2 && i < noteCount; i++) h = mix(mix(h, notes[i].app), notes[i].title) ^ notes[i].seen;
   return h | 1;
 }
 
@@ -2637,15 +2684,30 @@ void panelTap(int x, int y) {
     if (!Ui::okHit(x, y)) return;
     adjusting = false;
   } else {
-    const int button = Ui::quickHit(x, y);
+    const int button = Ui::quickHit(x, y), hit = button < 0 && !noteOpen ? Ui::noteHit(y, noteTop, noteCount) : -1;
+    if (noteOpen) {  // a tap goes back to the list
+      noteOpen = false;
+      haptic(EFFECT_CLICK);
+      dirty = true;
+      return;
+    }
+    if (memoRevealed) {  // the red button, or any other tap, which puts it away
+      memoRevealed = false;
+      if (hit >= 0 && hit == noteSwiped && Ui::noteDeleteHit(x, hit - noteTop)) memoRevealNow = 0, noteDelete(hit);
+      haptic(EFFECT_CLICK);
+      dirty = true;
+      return;
+    }
+    if (hit >= 0) {
+      if (hit < noteCount) noteRead(hit);
+      else noteCount = 0, notesChanged();
+      haptic(EFFECT_CLICK);
+      return;
+    }
     if (button < 0) return;
     if (button == 0) adjusting = true;
     if (button == 1) settings.putBool("vibrate", vibrate = !vibrate);
     if (button == 2) settings.putBool("quiet", quiet = !quiet);
-    if (button == QUICK_NOTES) {
-      if (!unread) return;
-      unread = 0;
-    }
   }
   haptic(EFFECT_CLICK);
   dirty = true;
@@ -2656,7 +2718,13 @@ struct ShownList { int *selected = nullptr; float *scroll = nullptr; Glide *glid
 ShownList shownList() {
   ShownList l;
   if (askShown) l = {&askTop, &askScroll, &askGlide, 0, claude->first() ? Ui::scrollRange(claude->first()->lineCount, Ui::ASK_LINES) : 0, Ui::ASK_STEP, false};
-  else if (page == PAGE_CLAUDE && claudeView == CV_LIST) l = {&sessSelected, &sessScroll, &sessGlide, Ui::LIST_BACK, sessRows() - 1};
+  else if (panel) {
+    if (panel != PANEL_QUICK || adjusting) return l;
+    const int range = noteOpen ? Ui::scrollRange(noteLineCount, Ui::READ_LINES) : noteCount ? Ui::scrollRange(noteCount + 1, 2) : 0;
+    if (!range) return l;
+    if (noteOpen) l = {&noteLineTop, &noteLineScroll, &noteLineGlide, 0, range, Ui::READ_STEP, false};
+    else l = {&noteTop, &noteScroll, &noteGlide, 0, range, Ui::NOTE_STEP};
+  } else if (page == PAGE_CLAUDE && claudeView == CV_LIST) l = {&sessSelected, &sessScroll, &sessGlide, Ui::LIST_BACK, sessRows() - 1};
   else if (page == PAGE_CLAUDE && claudeView != CV_TALK) return l;
   else if (page == PAGE_CLAUDE) l = {&readTop, &readScroll, &readGlide, 0, Ui::scrollRange(claude->lineCount, Ui::READ_LINES), Ui::READ_STEP, false};
   else if (page == PAGE_MEMO && memoView == MV_LIST) l = {&memoSelected, &memoScroll, &memoGlide, 0, memoListCount - 1};
@@ -2699,7 +2767,7 @@ void pollTouch() {
     moved = false;
     drag = NO_DRAG;
     if (sliding) slideFinish();
-    if (const ShownList l = shownList(); l.glide && l.glide->flying && (!panel || askShown) && !ringing) {  // a touch stops a list that is flying, and does no more
+    if (const ShownList l = shownList(); l.glide && l.glide->flying && !ringing) {  // a touch stops a list that is flying, and does no more
       *l.selected = constrain((int)lroundf(*l.scroll), l.first, l.last);
       l.glide->flying = false, l.glide->speed = 0, l.glide->end = 0;
       moved = true;
@@ -2791,8 +2859,8 @@ void pollTouch() {
     moved = true;
     lastActivity = millis();
   } else if (down) {
-    if (drag == NO_DRAG && !ringing && (askShown || !panel) && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE && abs(y - startY) > abs(x - startX) &&
-        startY > EDGE_TOP && startY < EDGE_BOTTOM &&
+    if (drag == NO_DRAG && !ringing && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE && abs(y - startY) > abs(x - startX) &&
+        (startY > EDGE_TOP || (panel && !askShown)) && startY < (panel && !askShown && !noteOpen ? 230 : EDGE_BOTTOM) &&  // under the cards a swipe up closes the panel
         shownList().glide) {
       drag = DRAG_LIST;  // from the middle of a list, up and down moves along it; the panels come from the edges
       if (const ShownList l = shownList(); l.glide) listBase = *l.scroll, l.glide->held = true;
@@ -2826,7 +2894,13 @@ void pollTouch() {
       const bool toPanel = (startY >= EDGE_BOTTOM && y < startY) || (startY <= EDGE_TOP && y > startY);
       const bool crooked = edgeTouch && toPanel && abs(y - startY) * 2 >= abs(x - startX);
       if (abs(x - startX) > abs(y - startY) && !crooked) {
-        if (!panel && !edgeTouch && (memoRevealed || x < startX) &&
+        const int card = panel == PANEL_QUICK && !noteOpen && !adjusting ? Ui::noteHit(startY, noteTop, noteCount) : -1;
+        if (card >= 0 && card < noteCount && (x < startX || (memoRevealed && card == noteSwiped))) {
+          if (card != noteSwiped) memoRevealed = false, memoRevealNow = 0;
+          noteSwiped = card;
+          drag = DRAG_REVEAL;
+          revealDragging = true;
+        } else if (!panel && !edgeTouch && (memoRevealed || x < startX) &&
             ((page == PAGE_MEMO && memoView == MV_LIST && memoListCount && Ui::listHit(startY, memoSelected, memoListCount) == memoSelected) ||
              (page == PAGE_SETTINGS && flow == FLOW_WIFI && listSelected >= 0 && wifiRowIds[listSelected] == 1 && Ui::listHit(startY, listSelected, wifiRowCount()) == listSelected) ||
              (page == PAGE_SETTINGS && flow == FLOW_COMPUTER && listSelected >= 1 && listSelected <= pcCount && pcs[listSelected - 1].paired && Ui::listHit(startY, listSelected, flowCount()) == listSelected) ||
@@ -2916,7 +2990,7 @@ void pollTouch() {
     } else if (drag == DRAG_LIST) {  // let go: it flies on if that was a flick, and stops on an entry
       if (const ShownList l = shownList(); l.glide && l.glide->held)
         *l.selected = l.glide->release(*l.scroll, millis() - listMovedAt > 80 ? 0 : -vy / l.step, l.first, l.last, millis());
-      listGlide.held = settingsGlide.held = memoGlide.held = readGlide.held = askGlide.held = false;
+      listGlide.held = settingsGlide.held = memoGlide.held = readGlide.held = askGlide.held = noteGlide.held = noteLineGlide.held = false;
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_MEMO) {
@@ -2944,6 +3018,10 @@ void pollTouch() {
       lastActivity = millis();
     } else if (panel && !showNote && drag == NO_DRAG && !moved) {
       panelTap(startX, startY);
+    } else if (drag == DRAG_NOTHING && panel == PANEL_QUICK && noteOpen && abs(lastX - startX) > SWIPE_BACK_MOVE) {
+      noteOpen = false;  // a swipe either way goes back to the list
+      lastActivity = millis();
+      dirty = true;
     } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE) || (page == PAGE_MEMO && memoView != MV_RECORD) || (page == PAGE_CLAUDE && (claude->hasText() || claudeView != CV_TALK)) || (page == PAGE_SCROLL && pcKeys))) {
       if (page == PAGE_CLAUDE && claudeView != CV_TALK) claudeBack();
       else if (page == PAGE_CLAUDE) claude->clearText(), claudeSend("KN");  // away with it: the next question starts a new conversation
@@ -2972,7 +3050,7 @@ void pollTouch() {
     } else if (!moved && millis() - startMs <= TAP_MAX_MS) {
       haptic(EFFECT_CLICK);
       if (showNote) {  // the popup: seen that one
-        unread--;
+        notes[0].seen = true, notesChanged();
         showNote = false;
         lastActivity = millis();
         dirty = true;
@@ -3535,7 +3613,10 @@ void loop() {
         if (adjusting) {
           brightness = constrain(brightness + steps * 5, 5, 100);
           brightnessChangedAt = millis() | 1;
-        }  // otherwise the knob does nothing here
+        } else if (const ShownList l = shownList(); l.glide) {  // through the notifications, or the open one
+          *l.selected = l.glide->turn(*l.selected, steps, l.last + 1);
+          memoRevealed = false;
+        }
         steps = 0;
       } else {
         int list[PAGE_COUNT];
@@ -3648,7 +3729,7 @@ void loop() {
     if (!memoBusy && memoState != MEMO_READY) memoState = MEMO_READY;
     if (playBusy) playStop = true;  // leaving the page stops it
     memoView = MV_RECORD;
-    if (!(page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) {  // the same delete layer is on the Wi-Fi and Bluetooth lists
+    if (panel != PANEL_QUICK && !(page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) {  // the same delete layer is on the Wi-Fi and Bluetooth lists
       memoRevealed = false;
       revealDragging = false;
       memoRevealNow = 0;
@@ -3672,11 +3753,11 @@ void loop() {
       dirty = true;
     }
   }
-  if (((page == PAGE_MEMO && memoView == MV_LIST) || (page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
+  if ((panel == PANEL_QUICK || (page == PAGE_MEMO && memoView == MV_LIST) || (page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
     const float goal = memoRevealed ? 1.0f : 0.0f;
     memoRevealNow += (goal - memoRevealNow) * 0.4f;
     if (fabsf(goal - memoRevealNow) < 0.02f) memoRevealNow = goal;
-    if (!panel) dirty = true;
+    dirty = true;
   }
   if (page == PAGE_MEMO && memoView == MV_LIST && memoGlide.step(memoScroll, memoSelected, 24, millis()) && !panel) dirty = true;
   if (page != PAGE_SCROLL && pcKeys) pcKeys = false, typed[0] = 0;  // leaving the touchpad closes its keyboard
@@ -3692,7 +3773,15 @@ void loop() {
     listScroll = 0;
     dirty = true;
   }
-  if (panel && !sliding && !covered() && millis() - lastActivity > PANEL_CLOSE_MS) slideTo(panel == PANEL_QUICK ? 1 : -1);
+  static Panel lastPanel = PANEL_NONE;
+  if (panel != lastPanel) {  // opened or closed: from the top, with nothing moved aside
+    lastPanel = panel;
+    noteOpen = false, noteTop = 0, noteScroll = 0, noteGlide = Glide(), noteSwiped = -1;
+    memoRevealed = revealDragging = false, memoRevealNow = 0;
+  }
+  if (noteGlide.step(noteScroll, noteTop, 24, millis()) && panel == PANEL_QUICK) dirty = true;
+  if (noteLineGlide.step(noteLineScroll, noteLineTop, 24, millis()) && noteOpen) dirty = true;
+  if (panel && !sliding && !covered() && millis() - lastActivity > (noteOpen ? DIM_AFTER_MS : PANEL_CLOSE_MS)) slideTo(panel == PANEL_QUICK ? 1 : -1);
 
   static uint32_t lastTouch = 0;
   if (millis() - lastTouch >= (page == PAGE_SCROLL && !panel && !sliding ? 15 : 5)) {  // the touchpad's moves are not to pile up over Bluetooth
@@ -3786,7 +3875,7 @@ void loop() {
     static uint32_t movedAt = 0, drawnAt = 0;
     static uint32_t where = 0;
     const float at = page * 100 + flow * 10000 + claudeView * 1000 + (page == PAGE_CLAUDE ? sessScroll : page == PAGE_MEMO ? memoScroll : flow == FLOW_NONE ? settingsScroll : listScroll);
-    const uint32_t now = hashOf(at, int(panel), int(scrubView), (const char *)title, (const char *)artist, (const char *)notes[0].title);
+    const uint32_t now = hashOf(at, int(panel), noteScroll, int(noteOpen), noteCount, int(scrubView), (const char *)title, (const char *)artist, (const char *)notes[0].title);
     if (now != where) where = now, movedAt = millis();
     Ui::tickMs = millis() - movedAt;
     if (Ui::ticking && millis() - drawnAt >= 33 && (!panel || panel == PANEL_QUICK) && !sliding && !covered() && !showVolume && !showNote && millis() - lastActivity < DIM_AFTER_MS) drawnAt = millis(), Ui::ticking = false, dirty = true;

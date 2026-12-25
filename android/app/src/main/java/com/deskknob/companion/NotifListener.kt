@@ -26,7 +26,7 @@ class NotifListener : NotificationListenerService() {
         if (n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_FOREGROUND_SERVICE) != 0) return
         val x = n.extras
         val title = x.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
-        val body = (x.getCharSequence(Notification.EXTRA_TEXT) ?: x.getCharSequence(Notification.EXTRA_BIG_TEXT))?.toString() ?: ""
+        val body = listOf(Notification.EXTRA_TEXT, Notification.EXTRA_BIG_TEXT).map { x.getCharSequence(it)?.toString() ?: "" }.maxByOrNull { it.length } ?: ""
         if (title.isBlank() && body.isBlank()) return
         val app = label(sbn)
         val key = "${sbn.packageName}|$title|$body"
@@ -35,11 +35,11 @@ class NotifListener : NotificationListenerService() {
         lastKey = key; lastAt = now
         val a = clean(app, 40)
         val t = clean(title, 100)
-        var b = clean(body, 100)
-        // the link's lines are at most 200 bytes (with the newline)
-        while (("N $a\t$t\t$b").toByteArray().size > 199 && b.isNotEmpty()) b = b.dropLast(1)
+        var b = clean(body, 500)
+        // the link's lines are at most 600 bytes, so that one and its icon fit in the knob's buffer (with the newline)
+        while (("N $a\t$t\t$b").toByteArray().size > 599 && b.isNotEmpty()) b = b.dropLast(1)
         var t2 = t
-        while (("N $a\t$t2\t$b").toByteArray().size > 199 && t2.isNotEmpty()) t2 = t2.dropLast(1)
+        while (("N $a\t$t2\t$b").toByteArray().size > 599 && t2.isNotEmpty()) t2 = t2.dropLast(1)
         val link = KnobLink.get(this)
         val ni = iconLine(sbn)
         if (ni != null) link.send(ni)

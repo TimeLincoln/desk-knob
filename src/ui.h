@@ -25,7 +25,7 @@ constexpr int SCREEN = 360;
 
 constexpr int MEMO_DELETE_X = 302, MEMO_DELETE_ROOM = 52;  // the delete layer under a memo: where its trash can is, and how far the memo slides off it
 constexpr int PAD_RADIUS = 162;  // the touchpad; a touch outside it is for the notification and menu swipes
-constexpr int QUICK_BUTTONS = 3, QUICK_NOTES = 3;  // QUICK_NOTES: what quickHit says for a tap on the notifications
+constexpr int QUICK_BUTTONS = 3;
 constexpr int QUICK_X[QUICK_BUTTONS] = {108, 180, 252}, QUICK_Y = 262;
 constexpr int OK_X = 110, OK_Y = 196, OK_W = 140, OK_H = 60;  // the button that ends an adjustment
 constexpr int MEDIA_BUTTONS_Y = 218;
@@ -122,12 +122,12 @@ struct Usage {  // Claude limits; the resets are text (usage.h)
 // without (the PC's, say) gets a bell.
 constexpr int NOTE_ICON = 32;
 struct Note {
-  char app[44] = "", title[104] = "", body[104] = "";
+  char app[44] = "", title[104] = "", body[520] = "";
   uint8_t icon[NOTE_ICON * NOTE_ICON] = {};
   uint16_t color = 0;
-  bool hasIcon = false;
+  bool hasIcon = false, seen = false;
 };
-constexpr int NOTES_KEPT = 3;
+constexpr int NOTES_KEPT = 20;
 
 constexpr uint16_t rgb(int r, int g, int b) { return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3); }
 constexpr uint16_t WHITE = rgb(237, 229, 244), GREY = rgb(169, 163, 177), TRACK = rgb(48, 46, 54);
@@ -656,11 +656,13 @@ class Ui {
   }
 
   // The app's icon in a round badge of radius r at (cx, cy): its mask in white over its colour (darkened), or a bell in lavender over grey.
-  void appIcon(const Note &n, int cx, int cy, int r) {
+  void appIcon(const Note &n, int cx, int cy, int r, float there = 1) {  // there: less than 1 while it fades away
+    const int lit = (int)(255 * there);
+    const uint16_t CHIP = mix(0, ::CHIP, lit);
     if (!n.hasIcon) {
       disc(cx, cy, r, CHIP);
       const float k = r / 24.0f;  // the Android robot's head: a dome with two eyes and two aerials
-      const uint16_t droid = rgb(164, 198, 57);
+      const uint16_t droid = mix(0, rgb(164, 198, 57), lit);
       dome(cx, cy + lroundf(9 * k), 14 * k, droid);
       disc(cx - 5.5f * k, cy + 4 * k, 2 * k, CHIP);
       disc(cx + 5.5f * k, cy + 4 * k, 2 * k, CHIP);
@@ -668,8 +670,8 @@ class Ui {
       stroke(cx + 7 * k, cy - 3 * k, cx + 11 * k, cy - 10 * k, 1.8f * k, droid);
       return;
     }
-    disc(cx, cy, r, mix(0, n.color, 150));
-    noteGlyph(n.icon, cx, cy, r);
+    disc(cx, cy, r, mix(0, n.color, 150 * lit / 255));
+    noteGlyph(n.icon, cx, cy, r, mix(0, WHITE, lit));
   }
 
   void dome(int cx, int cy, float radius, uint16_t color) {  // the top half of a disc
@@ -681,8 +683,8 @@ class Ui {
     }
   }
 
-  void noteGlyph(const uint8_t *mask, int cx, int cy, int r) {
-    if (rec) return rec->add(cx - r, cy - r, cx + r, cy + r, hashBytes(hashOf(3, cx, cy, r), mask, NOTE_ICON * NOTE_ICON), [=](Ui &u) { u.noteGlyph(mask, cx, cy, r); });
+  void noteGlyph(const uint8_t *mask, int cx, int cy, int r, uint16_t color) {
+    if (rec) return rec->add(cx - r, cy - r, cx + r, cy + r, hashBytes(hashOf(3, cx, cy, r, color), mask, NOTE_ICON * NOTE_ICON), [=](Ui &u) { u.noteGlyph(mask, cx, cy, r, color); });
     const float size = r * 1.3f, scale = NOTE_ICON / size;  // the glyph fills about two thirds of the badge
     const int x0 = lroundf(cx - size / 2), y0 = lroundf(cy - size / 2), side = (int)ceilf(size);
     for (int j = 0; j < side; j++) {
@@ -695,7 +697,7 @@ class Ui {
         const int px = x0 + i, py = y0 + j;
         if (a < 1 || px < left || py < top || px >= right || py >= bottom) continue;
         uint16_t &p = fb[py * SCREEN + px];
-        p = mix(p, WHITE, (int)a);
+        p = mix(p, color, (int)a);
       }
     }
   }
@@ -706,6 +708,20 @@ class Ui {
     appIcon(n, 180, 80, 30);
     int lines = paragraph(kMedium, 148, 34, n.title, 290, WHITE);
     paragraph(kSmall, 148 + lines * 34 + 6, 28, n.body, 270, GREY);
+  }
+
+  struct Line { const char *start; uint16_t bytes; uint8_t tone; bool fresh; };  // fresh: it does not go on from the line before
+  // One notification to read, from the panel: its title, then all of its text. A tap goes back.
+  static constexpr int NOTE_LINES = 48, NOTE_WIDTH = 276, NOTE_TEXT_TOP = 88;
+  void noteText(const Note &n, const Line *lines, int count, float scroll) {
+    clear();
+    backButton("Notifications", 30);
+    char app[136];
+    cut(app, kTiny, n.app, 190);
+    const int x = 180 - (30 + width(kTiny, app)) / 2;
+    appIcon(n, x + 11, 68, 11);
+    text(kTiny, x + 30, 74, app, GREY);
+    readText(kSmall, lines, count, scroll, NOTE_TEXT_TOP, READ_STEP, READ_LINES, (SCREEN - NOTE_WIDTH) / 2);
   }
 
   // Unread notifications, or else the time.
@@ -1188,12 +1204,12 @@ class Ui {
     ticks(START, SWEEP, 174);
     char t[16] = "Plugged in";
     if (!external) snprintf(t, sizeof t, "%d%%", percent);
-    constexpr int ICON = 30, GAP = 7, Y = 319;
-    const int x = 180 - (ICON + GAP + width(kSmall, t)) / 2;
-    box(x, Y - 8, ICON - 4, 16, 4, GREY);
-    stroke(x + ICON - 1, Y - 2, x + ICON - 1, Y + 2, 1.3f, GREY);
-    if (external) bolt(x + (ICON - 4) / 2, Y, 0.9f, 0);
-    text(kSmall, x + ICON + GAP, Y + 7, t, WHITE);
+    constexpr int ICON = 21, GAP = 5, Y = 325;
+    const int x = 180 - (ICON + GAP + width(kTiny, t)) / 2;
+    box(x, Y - 6, ICON - 3, 12, 3, GREY);
+    stroke(x + ICON - 1, Y - 1, x + ICON - 1, Y + 1, 1, GREY);
+    if (external) bolt(x + (ICON - 3) / 2, Y, 0.65f, 0);
+    text(kTiny, x + ICON + GAP, Y + 6, t, WHITE);
   }
   void batteryIcon(int x, int y, float s, int percent, bool external, uint16_t ink, uint16_t behind) {
     const int w = lroundf(26 * s), h = lroundf(15 * s), left = x - w / 2 - 1, top = y - h / 2;
@@ -1264,7 +1280,6 @@ class Ui {
   }
 
   // Text to read, longer than the screen: wrapped once into lines, then scrolled by lines (scroll: the line at the top).
-  struct Line { const char *start; uint16_t bytes; uint8_t tone; bool fresh; };  // fresh: it does not go on from the line before
   static constexpr int READ_WIDTH = 262, READ_TOP = 66, READ_STEP = 27, READ_LINES = 7;
   static constexpr int ASK_WIDTH = 276, ASK_TOP = 105, ASK_STEP = 21, ASK_LINES = 6;
   // At spaces where it can, inside a word that is too long; \x1e is a new line. Returns how many lines.
@@ -1970,23 +1985,49 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   }
 
   // Swiped down: the notifications, then buttons for brightness, vibrate and quiet.
-  void quickPanel(const Note *list, int unread, bool vibrate, bool quiet, const char *link = nullptr, LinkKind linkKind = LINK_NONE, int battery = -1, bool external = false) {
+  // scroll: the row at the top. swiped: the one that is moved aside, by reveal (0 to 1).
+  static constexpr int NOTE_TOP = 96, NOTE_STEP = 70;  // the middle of the upper card, and down to the next
+  static int noteWidth(float row) { return 260 + lroundf(32 * fmaxf(0, fminf(1, row))); }  // as wide as the round screen allows
+  static int noteHit(int y, int top, int count) {  // the row under a finger; count is the one that clears them all, -1 none
+    for (int row = 0; row < 2; row++)
+      if (count && top + row <= count && abs(y - NOTE_TOP - row * NOTE_STEP) < 33) return top + row;
+    return -1;
+  }
+  static bool noteDeleteHit(int x, int row) { return x > (SCREEN + noteWidth(row)) / 2 - MEMO_DELETE_ROOM; }
+  void quickPanel(const Note *list, int count, bool vibrate, bool quiet, const char *link = nullptr, LinkKind linkKind = LINK_NONE, int battery = -1, bool external = false, float scroll = 0, int swiped = -1, float reveal = 0) {
     clear();
     if (link) linkLine(link, linkKind, 150);  // inside the battery's ring
-    if (!unread) {
-      centered(kSmall, 132, "No notifications", GREY);
-    } else {
-      for (int i = 0; i < 2 && i < NOTES_KEPT && i < unread; i++) {
-        const int w = i ? 292 : 260, x = (SCREEN - w) / 2, y = 64 + i * 70;
-        box(x, y, w, 64, 24, CARD);
-        appIcon(list[i], x + 36, y + 32, 22);
-        const int room = w - 84, wide = width(kSmall, list[i].title);
-        ticker(kSmall, x + 70 + (wide < room ? wide : room) / 2, y + 40, list[i].title, room, WHITE);
+    if (!count) centered(kSmall, 132, "No notifications", GREY);
+    for (int i = 0; count && i <= count; i++) {  // the last row clears them all
+      const float row = i - scroll, out = fmaxf(-row, row - 1);  // two are shown; past them a card shrinks and fades away
+      if (out >= 0.8f) continue;
+      const float there = out > 0 ? 1 - out / 0.8f : 1;
+      auto lit = [&](uint16_t c) { return there < 1 ? mix(0, c, (int)(255 * there)) : c; };
+      const int cy = NOTE_TOP + lroundf(row * NOTE_STEP), h = lroundf(64 - 18 * (1 - there));
+      if (i == count) {
+        const int w = width(kSmall, "Clear all") + 48;
+        box((SCREEN - w) / 2, cy - 23, w, 46, 23, lit(CARD));
+        centered(kSmall, cy + 7, "Clear all", lit(WHITE));
+        continue;
       }
-      char more[24];
-      if (unread > 2) snprintf(more, sizeof more, "%d more, tap to clear", unread - 2);
-      else snprintf(more, sizeof more, "Tap to clear");
-      centered(kTiny, 216, more, GREY);
+      const int w = noteWidth(row) - lroundf(40 * (1 - there)), under = (SCREEN - w) / 2;
+      const float slide = i == swiped ? reveal : 0;  // swiped sideways: the card gives way to a delete button
+      const int x = under - lroundf(slide * MEMO_DELETE_ROOM);
+      if (slide > 0.01f) {
+        box(under, cy - h / 2, w, h, 24, rgb(255, 107, 107));
+        iconCentred(0xf1f8, under + w - 26, cy, WHITE, 0.62f);
+      }
+      box(x, cy - h / 2, w, h, 24, lit(CARD));
+      appIcon(list[i], x + 36, cy, 22, there);
+      const int room = w - 84 - (list[i].seen ? 0 : 8), wide = width(kSmall, list[i].title);
+      ticker(kSmall, x + 70 + (wide < room ? wide : room) / 2, cy + 8, list[i].title, room, lit(list[i].seen ? GREY : WHITE));
+      if (!list[i].seen) disc(x + w - 13, cy, 4, lit(LAVENDER));  // not read yet
+    }
+    const int top = lroundf(scroll), more = count - top - 2;
+    if (const float still = 1 - 5 * fabsf(scroll - top); more > 0 && still > 0) {
+      char n[16];
+      snprintf(n, sizeof n, "%d more", more);
+      centered(kTiny, 216, n, mix(0, GREY, (int)(255 * still)));
     }
     const bool on[QUICK_BUTTONS] = {false, vibrate, quiet};
     for (int i = 0; i < QUICK_BUTTONS; i++) {
@@ -2025,11 +2066,11 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
 
   static bool okHit(int x, int y) { return x > OK_X - 16 && x < OK_X + OK_W + 16 && y > OK_Y - 16 && y < OK_Y + OK_H + 24; }
 
-  // A button of quickPanel, or QUICK_NOTES for the notifications above them, or -1.
+  // A button of quickPanel, or -1.
   static int quickHit(int x, int y) {
     for (int i = 0; i < QUICK_BUTTONS; i++)
       if (abs(x - QUICK_X[i]) < 34 && abs(y - QUICK_Y) < 40) return i;
-    return y < 232 && y > 48 ? QUICK_NOTES : -1;
+    return -1;
   }
 
   // The pages that are shown as slices like the dice, the one the knob is on lit and its name in the middle. pages lists the ones shown

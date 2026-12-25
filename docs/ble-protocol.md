@@ -22,7 +22,7 @@ with GATT and opens the service above. The knob only talks to bonded devices.
 | `HELLO <phone name>` | the app is connected; send this first, the knob shows the name. Must be sent again after every connection. |
 | `PHOTO <n>` | then exactly `n` raw bytes: a JPEG of the photo just taken (by any camera app), 360x360 pixels, centre-cropped, quality about 70. No newline after the bytes. At most 60000 bytes. |
 | `NI <color> <data>` | icon of the notification whose `N` line follows immediately: `color` is 4 lowercase hex digits, the app colour as RGB565; `data` is base64 (no wrapping) of exactly 1024 bytes, a 32x32 alpha mask (row-major, icon about 28x28 centred). Sent only when the app has a usable shaped icon; otherwise no `NI` line and the knob shows a placeholder. The knob reads lines up to 1500 bytes. |
-| `N <app>\t<title>\t<body>` | a new phone notification (app at most 40 characters, title and body at most 100; tabs and newlines replaced by spaces; the whole line stays within 200 bytes; the knob ignores `<app>` for display and shows the `NI` icon) |
+| `N <app>\t<title>\t<body>` | a new phone notification (app at most 40 characters, title at most 100, body at most 500; tabs and newlines replaced by spaces; the whole line stays within 600 bytes; the knob ignores `<app>` for display and shows the `NI` icon) |
 | `M <title>\t<artist>` | now playing (`M \t` when nothing is playing) |
 | `J <positionSec> <lengthSec> <playing 0/1> <canSeek 0/1> 0` | playback position, sent after `M`, on every state change and about every 5 s while playing; position `-1` and length `0` when unknown or when nothing is playing |
 

@@ -370,7 +370,7 @@ class Notifications:
         if app == knob_config.APP_NAME or replaces or "x-canonical-private-synchronous" in hints or hints.get("transient", {}).get("data"):
             return None
         body = html.unescape(re.sub(r"<[^>]+>", " ", body))
-        return f"N {clean(app or 'Notification', 40)}\t{clean(title, 100)}\t{clean(body, 100)}\n"
+        return f"N {clean(app or 'Notification', 40)}\t{clean(title, 100)}\t{clean(body, 500)}\n"
 
 
 class Cover:
