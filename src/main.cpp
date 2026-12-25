@@ -1681,7 +1681,9 @@ void parseLine(char *line) {
     } else if (line[4] == 'd') rowDrop();
     if (line[4] == 'p') page = PAGE_SETTINGS, flow = FLOW_LINKS, listSelected = 0, dirty = true, Serial.printf("LINKS %s\n", linkOrderText());
     if (line[4] == 'm') page = PAGE_SETTINGS, flow = FLOW_COMPUTER, dirty = true;
-    if (line[4] == 'h') page = PAGE_HOME, dirty = true;
+    if (line[4] == 'h') page = PAGE_HOME, panel = PANEL_NONE, dirty = true;
+    if (line[4] == 'n') page = PAGE_MEDIA, dirty = true;
+    if (line[4] == 'q') panel = PANEL_QUICK, lastActivity = millis(), dirty = true;
     Serial.printf("LAN linked %d, link '%s' by %d, claude via %d, volume %d, song %d letters, cover %d, error %d, computers %d:", lan.linked(), linkName(), linkKind(), claudeVia, volume, (int)strlen(title), artReady, lan.lastFailure(), pcCount);
     for (int i = 0; i < pcCount; i++) Serial.printf(" [%s%s%s%s]", pcs[i].paired ? "paired " : "", pcs[i].seen ? "seen " : "", pcs[i].chosen ? "chosen " : "", pcs[i].connected ? "connected" : "");
     Serial.println();
@@ -2263,9 +2265,15 @@ bool sideIsReady(int side) {
 }
 
 void drawSide(int side) {
-  if (panel) return drawPage(sideFrame[side], page);
-  if (side) launcherSelected = page;
-  drawPanel(sideFrame[side], side ? PANEL_LAUNCHER : PANEL_QUICK);
+  const uint32_t tick = Ui::tickMs;
+  const bool ticking = Ui::ticking;
+  Ui::tickMs = 0;  // it slides in with its long names at their start
+  if (panel) drawPage(sideFrame[side], page);
+  else {
+    if (side) launcherSelected = page;
+    drawPanel(sideFrame[side], side ? PANEL_LAUNCHER : PANEL_QUICK);
+  }
+  Ui::tickMs = tick, Ui::ticking = ticking;
 }
 
 void slideBegin() {
@@ -3775,11 +3783,12 @@ void loop() {
   if (askGlide.step(askScroll, askTop, 24, millis()) && askShown) dirty = true;
   {  // names too long for their button run while the list stands still
     static uint32_t movedAt = 0, drawnAt = 0;
-    static float where = 0;
-    const float now = page * 100 + flow * 10000 + claudeView * 1000 + (page == PAGE_CLAUDE ? sessScroll : page == PAGE_MEMO ? memoScroll : flow == FLOW_NONE ? settingsScroll : listScroll);
+    static uint32_t where = 0;
+    const float at = page * 100 + flow * 10000 + claudeView * 1000 + (page == PAGE_CLAUDE ? sessScroll : page == PAGE_MEMO ? memoScroll : flow == FLOW_NONE ? settingsScroll : listScroll);
+    const uint32_t now = hashOf(at, int(panel), int(scrubView), (const char *)title, (const char *)artist, (const char *)notes[0].title);
     if (now != where) where = now, movedAt = millis();
     Ui::tickMs = millis() - movedAt;
-    if (Ui::ticking && millis() - drawnAt >= 33 && !panel && !sliding && !covered() && !showVolume && !showNote && millis() - lastActivity < DIM_AFTER_MS) drawnAt = millis(), Ui::ticking = false, dirty = true;
+    if (Ui::ticking && millis() - drawnAt >= 33 && (!panel || panel == PANEL_QUICK) && !sliding && !covered() && !showVolume && !showNote && millis() - lastActivity < DIM_AFTER_MS) drawnAt = millis(), Ui::ticking = false, dirty = true;
   }
   if (sessGlide.step(sessScroll, sessSelected, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
   if (page != PAGE_CLAUDE) claudeView = CV_TALK;

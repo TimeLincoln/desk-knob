@@ -1352,7 +1352,7 @@ class Ui {
       if (context > 0) arc(180, 180, 174, 5, 40, 280 * fminf(1, context / 100.0f), context >= 80 ? RED : MINT);
     }
     backButton("Sessions", 30);
-    fitted(kMedium, 92, name, 260, WHITE);
+    ticker(kMedium, 180, 92, name, 260, WHITE);
     centered(kSmall, 122, state == 2 ? "Waiting for you" : state == 1 ? "Working" : "Idle", hue);
     char full[12] = "\u2013", cost[16] = "\u2013";
     if (context >= 0) snprintf(full, sizeof full, "%d%%", context);
@@ -1824,9 +1824,8 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     const uint16_t pink = rgb(255, 170, 200);
     if (idle) centered(kMedium, 130, "Nothing playing", GREY);
     if (!idle) {
-      const bool two = width(kMedium, title) > 262;
-      const int lines = paragraph(kMedium, two ? 88 : 106, 32, title, two ? 250 : 262, WHITE);
-      fitted(kSmall, lines > 1 ? 150 : 140, artist, 262, GREY);
+      const int lines = songTitle(88, 106, 32, title, 250, 262);
+      ticker(kSmall, 180, lines > 1 ? 150 : 140, artist, 262, GREY);
     }
     for (int side = -1; side <= 1; side += 2) {
       const int x = 180 + side * 84;
@@ -1863,12 +1862,11 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     }
     if (art && art->pixels) {
       blit(*art, (SCREEN - art->w) / 2, 44 + (128 - art->h) / 2, 12);
-      fitted(kSmall, 204, title, 250, WHITE);
-      fitted(kTiny, 226, artist, 250, GREY);
+      ticker(kSmall, 180, 204, title, 250, WHITE);
+      ticker(kTiny, 180, 226, artist, 250, GREY);
     } else {
-      const bool two = width(kMedium, title) > 254;
-      const int lines = paragraph(kMedium, two ? 92 : 118, 34, title, two ? 222 : 254, WHITE);
-      fitted(kMedium, lines > 1 ? 168 : 160, artist, 254, GREY);
+      const int lines = songTitle(92, 118, 34, title, 222, 254);
+      ticker(kMedium, 180, lines > 1 ? 168 : 160, artist, 254, GREY);
     }
     position(284, kMedium, shown, length, 236, 8, live);  // lifted a little if it wraps, to clear the hint
     centered(kTiny, 316, canSeek ? "Turn or drag" : "Can't scrub", GREY);
@@ -1964,11 +1962,10 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     } else {
       for (int i = 0; i < 2 && i < NOTES_KEPT && i < unread; i++) {
         const int w = i ? 292 : 260, x = (SCREEN - w) / 2, y = 64 + i * 70;
-        char line[136];
         box(x, y, w, 64, 24, CARD);
         appIcon(list[i], x + 36, y + 32, 22);
-        cut(line, kSmall, list[i].title, w - 84);
-        text(kSmall, x + 70, y + 40, line, WHITE);
+        const int room = w - 84, wide = width(kSmall, list[i].title);
+        ticker(kSmall, x + 70 + (wide < room ? wide : room) / 2, y + 40, list[i].title, room, WHITE);
       }
       char more[24];
       if (unread > 2) snprintf(more, sizeof more, "%d more, tap to clear", unread - 2);
@@ -2537,6 +2534,24 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     centered(f, baseline, first, color);
     fitted(f, baseline + lineHeight, s + split + 1, maxWidth, color);
     return 2;
+  }
+
+  // A song's title: one line, or two narrower ones; too long even for two, it runs on one. Returns how many lines.
+  int songTitle(int first, int only, int lineHeight, const char *s, int narrow, int wide) {
+    if (width(kMedium, s) > wide) {
+      int split = 0;  // where the first line ends
+      char line[136];
+      for (int i = 1; s[i] && i < 128; i++) {
+        if (s[i] != ' ') continue;
+        memcpy(line, s, i);
+        line[i] = 0;
+        if (width(kMedium, line) > narrow) break;
+        split = i;
+      }
+      if (split && width(kMedium, s + split + 1) <= narrow) return paragraph(kMedium, first, lineHeight, s, narrow, WHITE);
+    }
+    ticker(kMedium, 180, only, s, wide, WHITE);
+    return 1;
   }
 
   void centeredAt(const Font &f, int cx, int baseline, const char *s, uint16_t color) {
