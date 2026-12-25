@@ -2008,7 +2008,6 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
       }
     }
     batteryRing(battery, external);
-    stroke(164, 346, 196, 346, 2, GREY);
   }
 
   // The brightness: a dial and the number to turn the knob for, and OK in the middle to go back.
@@ -2077,7 +2076,6 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     } else {
       centered(kSmall, 192, name, WHITE);
     }
-    stroke(164, 14, 196, 14, 2, GREY);
   }
 
   // Which slice, of the n shown, clockwise from the top; n for the middle, -1 outside.
