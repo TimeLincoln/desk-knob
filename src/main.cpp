@@ -191,22 +191,18 @@ size_t photoLeft = 0, photoGot = 0;
 JPEGDEC &jpeg = *new (ps_malloc(sizeof(JPEGDEC))) JPEGDEC;  // 18 KB, in the slower memory
 bool useBle() { return ble.connected() && !ble.phoneMode() && (!usbUp || bluetoothFirst); }
 bool canSend() { return useBle() ? true : hid.ready(); }
-const char *linkName() {
-  static char text[40];
-  if (phoneUp && !usbUp) {
-    snprintf(text, sizeof text, "Phone · %s", appUp && phoneName[0] ? phoneName : ble.peer());
-    return text;
+char usbHost[32] = "";  // the name of the computer on the cable, once its program has said it
+LinkKind linkKind() {
+  if (phoneUp && !usbUp) return LINK_BLUETOOTH;
+  return !linkUp ? LINK_NONE : useBle() ? LINK_BLUETOOTH : lan.linked() && (!usbUp || lanTest) ? LINK_WIFI : LINK_USB;
+}
+const char *linkName() {  // who is on the other end
+  switch (linkKind()) {
+    case LINK_NONE: return "Not connected";
+    case LINK_BLUETOOTH: return appUp && phoneName[0] ? phoneName : ble.peer();
+    case LINK_WIFI: return lan.peer();
+    default: return usbHost[0] ? usbHost : "USB";
   }
-  if (!linkUp) return "Not connected";
-  if (useBle()) {
-    snprintf(text, sizeof text, "Bluetooth · %s", appUp && phoneName[0] ? phoneName : ble.peer());
-    return text;
-  }
-  if (!usbUp && lan.linked()) {
-    snprintf(text, sizeof text, "Wi-Fi · %s", lan.peer());
-    return text;
-  }
-  return "USB";
 }
 void sendMouse(int dx, int dy, int wheel) {
   if (useBle()) ble.mouseMove(dx, dy, wheel);
@@ -1499,7 +1495,7 @@ void parseLine(char *line) {
     if (line[4] == 'f') lan.forget(line + 5);
     if (line[4] == 'm') page = PAGE_SETTINGS, flow = FLOW_COMPUTER, dirty = true;
     if (line[4] == 'h') page = PAGE_HOME, dirty = true;
-    Serial.printf("LAN linked %d, link '%s', claude via %d, volume %d, song %d letters, cover %d, error %d, computers %d:", lan.linked(), linkName(), claudeVia, volume, (int)strlen(title), artReady, lan.lastFailure(), pcCount);
+    Serial.printf("LAN linked %d, link '%s' by %d, claude via %d, volume %d, song %d letters, cover %d, error %d, computers %d:", lan.linked(), linkName(), linkKind(), claudeVia, volume, (int)strlen(title), artReady, lan.lastFailure(), pcCount);
     for (int i = 0; i < pcCount; i++) Serial.printf(" [%s%s%s%s]", pcs[i].paired ? "paired " : "", pcs[i].seen ? "seen " : "", pcs[i].chosen ? "chosen " : "", pcs[i].connected ? "connected" : "");
     Serial.println();
   } else if (!strcmp(line, "AWAY")) {  // for testing: Claude over Tailscale although USB is plugged in, until a line about it comes over USB
@@ -1736,6 +1732,7 @@ void readSerial() {
       line[len] = 0;
       if (!strncmp(line, "KK ", 3)) remote.learn(line);  // the keys: over the cable only
       else if (!strncmp(line, "LK ", 3)) lan.learn(line);
+      else if (!strncmp(line, "HOST ", 5)) strlcpy(usbHost, line + 5, sizeof usbHost), dirty = true;
       else if (line[0] == 'K') claudeVia = VIA_USB, awayTest = false, claudeLine(line);
       else parseLine(line);
       len = 0;
@@ -1884,7 +1881,7 @@ void drawPage(uint16_t *into, int p) {
     if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
-    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkUp, bluetoothFirst, !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText());
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), bluetoothFirst, !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText());
   } else if (!haveData && p != PAGE_HOME) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
@@ -1900,7 +1897,7 @@ void drawPanel(uint16_t *into, Panel which) {
   Drawing drawing(into);
   Ui &ui = drawing.ui;
   if (which == PANEL_QUICK && adjusting) ui.adjust("Brightness", brightness, true, CREAM);
-  else if (which == PANEL_QUICK) ui.quickPanel(notes, unread, vibrate, quiet, linkName(), linkUp);
+  else if (which == PANEL_QUICK) ui.quickPanel(notes, unread, vibrate, quiet, linkName(), linkKind());
   else {
     int list[PAGE_COUNT];
     const int n = shownPages(list);
@@ -3005,6 +3002,7 @@ void loop() {
     linkSeenAt = millis();
   } else if (usbUp && millis() - linkSeenAt > 2500) {
     usbUp = false;
+    usbHost[0] = 0;
   }
   ble.tick();
   if (!ble.connected()) appUp = false;

@@ -16,7 +16,7 @@ report = lambda t24, seen, place, extra=(): [f"CFG time24\t{t24}\t{seen}", "CFG 
 feed = lambda lines: [d.line(x.strip().encode()) for x in lines]  # noqa: E731
 assert not knob_config.device()["connected"]
 d.connected(True)
-assert sent == ["CFG?\n"]
+assert len(sent) == 2 and sent[0].startswith("HOST ") and sent[1] == "CFG?\n"
 sent.clear()
 assert all(feed(report(0, 0, "")))
 assert sent == ["SET time24\t1\n", "SET place\t59.91 10.75 Oslo\n"], sent  # what this PC had, for a knob that never chose

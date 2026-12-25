@@ -73,8 +73,8 @@ int main(int argc, char **) {
       case 200: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, false, true); break;
       case 201: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, true, true); ui.topLine(3, ""); break;
       case 202: ui.clock(c, -1, 0, false, nullptr); ui.linkSymbols(true, true, false, false, false); break;
-      case 203: ui.settings(9, "Home", "Automatic", true, false, true, true, "USB", true, false, "Off", "Last seen 72%", 72, true); break;
-      case 226: ui.settings(9.25f, "Home", "Automatic", true, false, true, true, "USB", true, false, "Off", "72%", 72, false); break;
+      case 203: ui.settings(9, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, false, "Off", "Last seen 72%", 72, true); break;
+      case 226: ui.settings(9.25f, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, false, "Off", "72%", 72, false); break;
       case 223: case 224: case 225: case 227: { MenuRow rows[3] = {{"Wi-Fi", "On", MI_WIFI, MK_SWITCH_ON}, {"Connected", "Home", MI_WIFI, MK_FORGET}, {"Join a network", "", MI_PLUS, MK_PLAIN}}; ui.menu(shots[n].kind == 223 ? -1 : shots[n].kind == 225 ? -1.25f : shots[n].kind == 227 ? 2.25f : -0.4f, "Wi-Fi", rows, 3); break; }
       case 230: ui.claudeTalk(false, 0, 0, nullptr, ""); break;
       case 231: { float b[Ui::MEMO_BANDS]; for (float &v : b) v = 0.5f; ui.claudeTalk(true, 4, 0.5f, b, ""); break; }
@@ -114,7 +114,7 @@ int main(int argc, char **) {
         for (int i = 0; i < Power::ROWS; i++) p.value(i, values[i], 32), rows[i] = {Power::name(i), values[i], MI_NONE, MK_PLAIN};
         ui.menu(shots[n].kind == 205 ? 5 : 1, "Battery", rows, Power::ROWS); break;
       }
-      case 204: ui.settings(9, "Home", "Automatic", true, false, true, true, "USB", true, false, "Off", "72%", 72, false); break;
+      case 204: ui.settings(9, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, false, "Off", "72%", 72, false); break;
       case 1: ui.clock(c, 272, 300, true, &u); break;
       case 18: ui.clock(c, 70, 300, true, &u); break;
       case 20: { Clock k = c; k.icon = ICON_SUN; strcpy(k.sky, "Sunny"); ui.clock(k, -1, 0, false, &u); break; }
@@ -181,7 +181,7 @@ int main(int argc, char **) {
       case 5: ui.quickPanel(notes, 3, true, false); break;
       case 6: ui.adjust("Brightness", 80, true, CREAM); break;
       case 7: ui.forecast(c, d, h, 1766600640, false, 0); break;
-      case 243: ui.settings(7, "Home", "Automatic", true, false, true, true, "Wi-Fi · desktop", true, false, "Off", "72%", 72, false, "desktop"); break;
+      case 243: ui.settings(7, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, false, "Off", "72%", 72, false, "desktop"); break;
       case 244: case 245: {
         const MenuRow rows[4] = {{"Automatic", "Any paired PC", MI_NONE, MK_SWITCH_OFF}, {"desktop", "Connected", MI_PC, MK_SWITCH_ON}, {"laptop", "Not found", MI_PC, MK_SWITCH_OFF}, {"studio", "Pair by USB", MI_PC, MK_DIM}};
         ui.menu(shots[n].kind == 244 ? 1 : 3, "Computer", rows, 4, 0);

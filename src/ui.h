@@ -38,6 +38,7 @@ constexpr int SWIPE_BACK_MOVE = 48;  // pixels sideways, on the forecast, to go 
 
 // One row of a settings submenu (Wi-Fi, Bluetooth). kind: a plain row, a switch (off, on), a remembered thing that a swipe can forget, or a row that does nothing now.
 enum MenuIcon { MI_NONE, MI_WIFI, MI_BLUETOOTH, MI_PLUS, MI_PC, MI_PHONE };
+enum LinkKind { LINK_NONE, LINK_USB, LINK_WIFI, LINK_BLUETOOTH };
 enum MenuKind { MK_PLAIN, MK_SWITCH_OFF, MK_SWITCH_ON, MK_FORGET, MK_DIM };
 struct MenuRow {
   const char *name, *value;
@@ -698,20 +699,24 @@ class Ui {
   // only its place moves.
   static float rowAway(int i, float selected, int count, int first = 0) { return fabsf(i - fmaxf(first, fminf(count - 1, selected))); }
   // What the knob is connected to, small at the top: a dot (lit when there is a link) and the name of it.
-  void linkLine(int baseline, const char *label, bool up) {
-    (void)baseline;
-    constexpr int DOT = 4, GAP = 8;
+  // Who the knob is connected to, after a sign for how; both follow the edge.
+  void linkLine(const char *label, LinkKind kind) {
+    constexpr int DOT = 8, GAP = 7;
     constexpr float RADIUS = 160;  // the letters stand on this circle, near the top edge
     const float total = 2 * DOT + GAP + width(kTiny, label), first = -total / 2;
     const float a = (first + DOT) / RADIUS;
-    disc(180 + (RADIUS + 5) * sinf(a), 180 - (RADIUS + 5) * cosf(a), DOT, up ? MINT : GREY);
-    arcTextTop(kTiny, RADIUS, (first + 2 * DOT + GAP + width(kTiny, label) / 2.0f) / RADIUS, label, up ? WHITE : GREY);
+    const int x = lroundf(180 + (RADIUS + 5) * sinf(a)), y = lroundf(180 - (RADIUS + 5) * cosf(a));
+    if (kind == LINK_USB) usbTrident(x, y, 0.85f, MINT);
+    else if (kind == LINK_WIFI) iconCentred(0xf1eb, x, y, MINT, 0.42f);
+    else if (kind == LINK_BLUETOOTH) bluetoothRune(x, y, 0.6f, MINT);
+    else noWifi(x, y, 0.85f, GREY);
+    arcTextTop(kTiny, RADIUS, (first + 2 * DOT + GAP + width(kTiny, label) / 2.0f) / RADIUS, label, kind ? WHITE : GREY);
   }
 
-  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, bool linkUp = false, bool bluetoothFirst = false, const char *bluetooth = "Not paired",
+  void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, LinkKind linkKind = LINK_NONE, bool bluetoothFirst = false, const char *bluetooth = "Not paired",
                 const char *battery = "", int percent = -1, bool external = false, const char *computer = "Automatic") {
     clear();
-    if (link) linkLine(30, link, linkUp);
+    if (link) linkLine(link, linkKind);
     static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Preferred link", "Computer", "Bluetooth", "Battery"};
     const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", bluetoothFirst ? "Bluetooth first" : "USB first", computer, bluetooth, battery};
     for (int i = 0; i < SETTING_COUNT; i++) {
@@ -1809,9 +1814,9 @@ class Ui {
   }
 
   // Swiped down: the notifications, then buttons for brightness, vibrate and quiet.
-  void quickPanel(const Note *list, int unread, bool vibrate, bool quiet, const char *link = nullptr, bool linkUp = false) {
+  void quickPanel(const Note *list, int unread, bool vibrate, bool quiet, const char *link = nullptr, LinkKind linkKind = LINK_NONE) {
     clear();
-    if (link) linkLine(30, link, linkUp);
+    if (link) linkLine(link, linkKind);
     if (!unread) {
       centered(kSmall, 132, "No notifications", GREY);
     } else {

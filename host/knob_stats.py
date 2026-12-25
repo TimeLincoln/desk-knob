@@ -8,6 +8,7 @@ Lines sent:
   M <title>\t<artist>       (playing or paused; both empty if nothing)
   J <position s, -1 unknown> <length s> <playing> <can seek> <live: 1 if the length is only how far a stream has got>
   C <time>\t<AM|PM>\t<weekday, month>\t<day>\t<city>
+  HOST <this PC's name>    (once, when the knob connects)
   Z <seconds since 1970> <seconds east of UTC>   (to go on from when the PC leaves)
   W <temp>\t<sky>\t<high and low>\t<icon>\t<wind>   (empty until known)
   F <day>\t<high>\t<low>\t<chance of rain>\t<icon>, three times   (forecast)
@@ -687,6 +688,7 @@ class Device:
         self.migrated = False
         self.state["connected"], self.state["wireless"] = up, wireless
         if up:
+            self.send(f"HOST {knob_lan.name()}\n")
             self.send("CFG?\n")
         else:
             self.write()
