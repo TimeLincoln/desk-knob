@@ -71,6 +71,7 @@ std::atomic<int> knobSteps{0};
 
 Arduino_DataBus *bus =
     new Arduino_ESP32QSPI(PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_D0, PIN_LCD_D1, PIN_LCD_D2, PIN_LCD_D3, true);
+bool volumeControl = true;  // the ring changes the computer's volume, and the volume screen comes up
 bool showUsage = true;  // the Claude limits as bars round the clock
 bool usbOnTop = true;  // turns the picture and touch half way round
 Arduino_TFT *lcd = new Arduino_ST77916(bus, PIN_LCD_RST, 0, true, SCREEN, SCREEN, 0, 0, 0, 0,
@@ -477,7 +478,7 @@ void haptic(uint8_t effect) {
 
 void touchVolume() {  // bring up the volume screen
   lastActivity = volumeShownAt = millis();
-  if (panel || timerView) return;
+  if (panel || timerView || !volumeControl) return;
   sliding = false;
   showVolume = true;
   showNote = false;
@@ -1402,6 +1403,7 @@ void reportSettings() {
   flag("fahrenheit", net.fahrenheitUnits(), "fahrenheit");
   flag("usbtop", usbOnTop, "usbOnTop");
   flag("usage", showUsage, "usage");
+  flag("volume", volumeControl, "volume");
   flag("notify", notifyWanted, "notify");
   flag("btfirst", before(LINK_BLUETOOTH, LINK_USB), "links");  // for programs from before "links"
   hostf("CFG links\t%s\t%d", linkOrderText(), settings.isKey("links"));
@@ -1418,6 +1420,12 @@ void reportSettings() {
   hostf("CFG end");
 }
 
+void setVolumeControl(bool on) {
+  settings.putBool("volume", volumeControl = on);
+  if (!on) showVolume = false;
+  dirty = true;
+}
+
 void changeSetting(const char *name, const char *value) {
   const bool on = value[0] == '1';
   auto is = [&](const char *n) { return !strcmp(name, n); };
@@ -1425,6 +1433,7 @@ void changeSetting(const char *name, const char *value) {
   else if (is("fahrenheit")) net.setFahrenheit(on);
   else if (is("usbtop")) setUsbOnTop(on);
   else if (is("usage")) settings.putBool("usage", showUsage = on), clockUnderReady = false;
+  else if (is("volume")) setVolumeControl(on);
   else if (is("notify")) settings.putBool("notify", notifyWanted = on);
   else if (is("links")) {
     if (setLinkOrder(value)) keepLinkOrder();
@@ -1543,7 +1552,7 @@ void parseLine(char *line) {
     bool changed = v != volume || (m != 0) != muted, first = volume < 0;
     volume = v;
     muted = m != 0;
-    if (changed && !first) touchVolume();
+    if (changed && !first && volumeControl) touchVolume();
   } else if (line[0] == 'M' && line[1] == ' ') {
     char *tab = strchr(line, '\t');
     if (!tab) return;
@@ -2178,7 +2187,7 @@ void drawPage(uint16_t *into, int p) {
     if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
-    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), linkOrder[0], !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText());
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), linkOrder[0], !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText(), volumeControl);
   } else if (!haveData && p != PAGE_HOME) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
@@ -3208,7 +3217,8 @@ void pollTouch() {
               setUsbOnTop(!usbOnTop);
               break;
             case 5: settings.putBool("usage", showUsage = !showUsage); clockUnderReady = false; break;
-            case 6:  // which link goes first
+            case Ui::SETTING_VOLUME: setVolumeControl(!volumeControl); break;
+            case Ui::SETTING_LINKS:  // which one goes first
               flow = FLOW_LINKS;
               listSelected = 0, listScroll = 0;
               break;
@@ -3225,7 +3235,7 @@ void pollTouch() {
               listScroll = listSelected;
               memoRevealed = false, memoRevealNow = 0;
               break;
-            case 8:  // the Bluetooth menu
+            case Ui::SETTING_BLUETOOTH:
               flow = FLOW_BT;
               listSelected = 0, listScroll = 0;
               memoRevealed = false, memoRevealNow = 0;
@@ -3387,6 +3397,7 @@ void setup() {
   notifyWanted = settings.getBool("notify", true);
   usbOnTop = settings.getBool("usbOnTop", true);
   showUsage = settings.getBool("usage", true);
+  volumeControl = settings.getBool("volume", true);
   if (settings.getBytesLength("usageLast") == sizeof usageKnown) settings.getBytes("usageLast", &usageKnown, sizeof usageKnown);
   usage.live = 0;  // until there is news
   if (settings.getBytesLength("weatherLast") == sizeof(SavedWeather)) {
@@ -3595,10 +3606,10 @@ void loop() {
       showVolume = showNote = false;
       lastActivity = millis();
       dirty = true;
-    } else if (usbUp || useBle() || lan.linked()) {
+    } else if (volumeControl && (usbUp || useBle() || lan.linked())) {
       touchVolume();
     } else {
-      steps = 0;  // nothing is connected whose volume it could be
+      steps = 0;  // nothing is connected whose volume it could be, or it was turned off
     }
   }
   for (; steps > 0; steps--) sendKey(CONSUMER_CONTROL_VOLUME_INCREMENT);

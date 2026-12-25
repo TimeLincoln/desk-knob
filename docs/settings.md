@@ -20,7 +20,7 @@ The report, which the knob also sends when something is changed on it:
 | `CFG bond\t<address> <connected>\t<name>` | one for each paired device |
 | `CFG end` | the report is complete |
 
-Settings: `time24`, `fahrenheit`, `usbtop` (USB port on top), `usage` (Claude usage on the clock), `notify` (show the computer's
+Settings: `time24`, `fahrenheit`, `usbtop` (USB port on top), `usage` (Claude usage on the clock), `volume` (the ring changes the volume), `notify` (show the computer's
 notifications), `btfirst` (Bluetooth before USB; older), each `0` or `1`; `links`, which link goes first (`usb bluetooth wifi`, in any order); and `place`, `<latitude> <longitude> <name>`, or empty to find it from
 the Wi-Fi address.
 

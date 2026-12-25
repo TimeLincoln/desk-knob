@@ -732,7 +732,7 @@ class Ui {
 
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
   // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
-  static constexpr int SETTING_COUNT = 10, SETTING_STEP = 62;
+  static constexpr int SETTING_COUNT = 11, SETTING_STEP = 62;
   // A list that opens rises into its place (lift from 1 to 0), and one that is gone back to comes down (from -1); the outer rows from further.
   float lift = 0;
   int rowMiddle(float i, float selected) const { return 180 + lroundf((i - selected) * SETTING_STEP + lift * 44 * (1 + 0.3f * fabsf(i - selected))); }
@@ -755,11 +755,11 @@ class Ui {
   }
 
   void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, LinkKind linkKind = LINK_NONE, LinkKind linkFirst = LINK_USB, const char *bluetooth = "Not paired",
-                const char *battery = "", int percent = -1, bool external = false, const char *computer = "Automatic") {
+                const char *battery = "", int percent = -1, bool external = false, const char *computer = "Automatic", bool volume = true) {
     clear();
     if (link) linkLine(link, linkKind);
-    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Preferred link", "Computer", "Bluetooth", "Battery"};
-    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", linkFirst == LINK_USB ? "USB first" : linkFirst == LINK_WIFI ? "Wi-Fi first" : "Bluetooth first", computer, bluetooth, battery};
+    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Volume control", "Preferred link", "Computer", "Bluetooth", "Battery"};
+    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", volume ? "On" : "Off", linkFirst == LINK_USB ? "USB first" : linkFirst == LINK_WIFI ? "Wi-Fi first" : "Bluetooth first", computer, bluetooth, battery};
     for (int i = 0; i < SETTING_COUNT; i++) {
       const float away = rowAway(i, selected, SETTING_COUNT);
       if (away > 2.4f) continue;
@@ -1180,7 +1180,7 @@ class Ui {
     }
   }
 
-  static constexpr int SETTING_COMPUTER = 7, SETTING_BATTERY = 9;
+  static constexpr int SETTING_VOLUME = 6, SETTING_LINKS = 7, SETTING_COMPUTER = 8, SETTING_BLUETOOTH = 9, SETTING_BATTERY = 10;
   void batteryIcon(int x, int y, float s, int percent, bool external, uint16_t ink, uint16_t behind) {
     const int w = lroundf(26 * s), h = lroundf(15 * s), left = x - w / 2 - 1, top = y - h / 2;
     box(left, top, w, h, 4 * s, ink);
@@ -1241,7 +1241,7 @@ class Ui {
   }
 
   void settingIcon(int which, int x, int y, float s, uint16_t color) {
-    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf0c1, 0xf108, 0, 0};
+    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf028, 0xf0c1, 0xf108, 0, 0};
     if (!codes[which]) {  // the Bluetooth rune: a spine with two arrowheads on the right
       bluetoothRune(x, y, 0.8f * s, color);
       return;

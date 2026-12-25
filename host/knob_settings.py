@@ -309,6 +309,9 @@ class Window(Adw.PreferencesWindow):
         usage = Adw.SwitchRow(title="Claude usage on the clock")
         self.follow(usage, "usage")
         group.add(usage)
+        volume = Adw.SwitchRow(title="Volume control", subtitle="Turning the knob changes the volume")
+        self.follow(volume, "volume")
+        group.add(volume)
         return group
 
     # The knob holds the settings. This window shows its last report and asks it for changes; it answers with a new report.

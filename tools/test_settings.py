@@ -10,7 +10,7 @@ os.makedirs(os.path.dirname(knob_config.CONFIG))
 json.dump({"clock": 24, "place": "Oslo, Norway", "latitude": 59.91, "longitude": 10.75, "alarms": []}, open(knob_config.CONFIG, "w"))
 sent = []
 d = knob_stats.Device(sent.append)
-report = lambda t24, seen, place, extra=(): [f"CFG time24\t{t24}\t{seen}", "CFG fahrenheit\t1\t0", "CFG usbtop\t0\t1", "CFG usage\t1\t0",  # noqa: E731
+report = lambda t24, seen, place, extra=(): [f"CFG time24\t{t24}\t{seen}", "CFG fahrenheit\t1\t0", "CFG usbtop\t0\t1", "CFG usage\t1\t0", "CFG volume\t1\t0",  # noqa: E731
                                              "CFG notify\t1\t0", "CFG btfirst\t0\t0", "CFG links\tusb bluetooth wifi\t0", f"CFG place\t{place}\t{seen}", "CFG wifi\t1 3\tMy net 5",
                                              "CFG bt\t1 0 0", "CFG bond\taa:bb:cc:dd:ee:ff 1\tPixel", *extra, "CFG end"]
 feed = lambda lines: [d.line(x.strip().encode()) for x in lines]  # noqa: E731
