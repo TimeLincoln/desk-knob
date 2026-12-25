@@ -33,5 +33,26 @@ int main() {
   assert(!strcmp(Alarms::daysText(0, t, sizeof t), "Once") && !strcmp(Alarms::daysText(31, t, sizeof t), "Weekdays") && !strcmp(Alarms::daysText(5, t, sizeof t), "Mon Wed"));
   a.hour = 0, a.minute = 5;
   assert(!strcmp(Alarms::timeText(a, false, t, sizeof t), "12:05 AM") && !strcmp(Alarms::timeText(a, true, t, sizeof t), "0:05"));
+  {  // when the next one rings
+    Alarms n;
+    const uint32_t monday = 1735516800;  // 30 December 2024, 00:00 UTC
+    assert(n.next(monday, 0) == 0);
+    Alarm a;
+    a.hour = 7, a.minute = 30;
+    n.put(a);
+    assert(n.next(0, 0) == 0);
+    assert(n.next(monday, 0) == monday + 27000);
+    assert(n.next(monday + 27000, 0) == monday + 27000 + 86400);  // the one of now has rung
+    assert(n.next(monday, 3600) == monday + 27000 - 3600 && n.next(monday, -8 * 3600) == monday + 27000 + 8 * 3600 - (27000 + 8 * 3600 >= 86400 ? 86400 : 0));
+    n.at[0].days = 1 << 2;  // Wednesdays
+    assert(n.next(monday, 0) == monday + 2 * 86400 + 27000);
+    n.at[0].days = 1;
+    assert(n.next(monday + 27000, 0) == monday + 7 * 86400 + 27000);  // in a week
+    a.minute = 10, a.days = 127;
+    n.put(a);
+    assert(n.next(monday, 0) == monday + 25800);
+    n.at[0].on = n.at[1].on = 0;
+    assert(n.next(monday, 0) == 0);
+  }
   puts("alarms ok");
 }

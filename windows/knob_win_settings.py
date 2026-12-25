@@ -85,6 +85,9 @@ class Settings(tk.Tk):
         for name, value in self.flags.items():
             value.set(values.get(name) == "1")
         self.units.set("celsius" if values.get("fahrenheit") == "0" else "fahrenheit")
+        if self.shown.get("sleep") != values.get("sleep"):
+            self.shown["sleep"] = values.get("sleep")
+            self.sleep.current(knob_config.sleep_choice(values))
         self.target.set("phone" if bt.get("phone") else "computer")
         if self.shown.get("alarms") != self.sorted_alarms():
             self.shown["alarms"] = self.sorted_alarms()
@@ -376,6 +379,13 @@ class Settings(tk.Tk):
         ttk.Label(f, textvariable=self.link, wraplength=400).pack(anchor="w", pady=(0, 8))
         self.flag(f, "USB port on top", "usbtop")
         self.flag(f, "Claude usage on the clock", "usage")
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="Screen timeout on battery").pack(side="left")
+        self.sleep = ttk.Combobox(row, state="readonly", width=12, values=[text for _, text in knob_config.SLEEP])
+        self.sleep.pack(side="left", padx=8)
+        self.sleep.bind("<<ComboboxSelected>>", lambda _: self.tell(f"set sleep\t{knob_config.SLEEP[self.sleep.current()][0]}"))
+        ttk.Label(f, text="The knob then sleeps, off every link, until it is touched or turned or an alarm rings.", wraplength=400).pack(anchor="w")
         ttk.Label(f, text="Desktop notifications are not supported on Windows.").pack(anchor="w", pady=12)
 
     def wifi_tab(self, f):

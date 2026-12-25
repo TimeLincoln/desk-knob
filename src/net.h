@@ -67,6 +67,14 @@ class Net {
     if (!enabled) return NET_OFF;
     return current;
   }
+  // For the knob's sleep: turns the radio off, whatever is set, and back on. asleep(): it is off.
+  void sleep(bool wanted) {
+    if (wanted == paused) return;
+    off = false;
+    paused = wanted;
+    restart = true;
+  }
+  bool asleep() const { return paused && off; }
   const char *network() const { return ssid; }
   const char *place() const { return where; }
   // The place the weather is for: "<latitude> <longitude> <name>", or "" to find it from the IP address.
@@ -125,6 +133,7 @@ class Net {
 
   // Looking for networks: ask, then wait until scanDone(); the strongest come first.
   void requestScan() { scanning = 1; scanRequested = true; }
+  bool scanBusy() const { return scanning == 1; }
   bool scanDone() const { return scanning == 2; }
   int foundCount() const { return found; }
   const Found &foundAt(int i) const { return list[i]; }
@@ -213,6 +222,7 @@ class Net {
   volatile NetState current = NET_CONNECTING;
   NetWeather shared;
   Found list[FOUND_MAX];
+  volatile bool paused = false, off = false;
   volatile int found = 0, scanning = 0;  // scanning: 0 idle, 1 looking, 2 done
   volatile bool scanRequested = false;
   FoundPlace places[PLACES_MAX];
@@ -317,15 +327,16 @@ class Net {
     for (;;) {
       restart = false;
       if (easyWanted) easy(), restart = false;
-      if (!ssid[0] || !enabled) {
+      if (!ssid[0] || !enabled || paused) {
         WiFi.disconnect(true);
         WiFi.mode(WIFI_OFF);
+        off = !restart;
         while (!restart) {
-          if (scanRequested) {
+          if (scanRequested && !paused) {
             scan();
             if (!ssid[0] || !enabled) WiFi.mode(WIFI_OFF);
           }
-          vTaskDelay(pdMS_TO_TICKS(500));
+          vTaskDelay(pdMS_TO_TICKS(paused ? 30 : 500));
         }
         continue;
       }

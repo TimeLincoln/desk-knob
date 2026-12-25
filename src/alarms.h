@@ -78,6 +78,22 @@ struct Alarms {
     checked = minute;
     return rings;
   }
+  // When the next one rings, in seconds since 1970; 0 if none does.
+  uint32_t next(uint32_t now, int zone) const {
+    if (!now) return 0;
+    uint32_t soonest = 0;
+    const uint32_t day = (now + zone) / 86400;
+    for (int i = 0; i < count; i++) {
+      const Alarm &a = at[i];
+      for (uint32_t d = day; a.on && d <= day + 7; d++) {
+        const uint32_t when = d * 86400 + a.hour * 3600 + a.minute * 60 - zone;
+        if (when <= now || (a.days && !(a.days >> ((d + 3) % 7) & 1))) continue;
+        if (!soonest || when < soonest) soonest = when;
+        break;
+      }
+    }
+    return soonest;
+  }
   uint32_t checked = 0;
 
   static const char *daysText(int days, char *out, size_t size) {

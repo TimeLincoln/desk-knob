@@ -45,6 +45,23 @@ class BleLink : public NimBLEServerCallbacks {
     else stop();
   }
 
+  // For the knob's sleep: the whole of Bluetooth goes, whatever is set, and comes back as at the start.
+  bool sleep() {
+    if (!started) return true;
+    stop();
+    delay(120);  // for the goodbye to go out
+    stream.end();
+    if (!NimBLEDevice::deinit(true)) return false;
+    delete hid;
+    hid = nullptr, server = nullptr;
+    qCount = 0;
+    started = false;
+    return true;
+  }
+  void wake() {
+    if (on && !started) start();
+  }
+
   bool connected() const { return up; }
   const char *peer() const { return peerName; }  // what to call the one connected: its label if it has one
 
@@ -324,7 +341,7 @@ class BleLink : public NimBLEServerCallbacks {
     NimBLEDevice::setSecurityAuth(true, true, true);  // bond, with a code to compare, secure connections
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_YESNO);
     server = NimBLEDevice::createServer();
-    server->setCallbacks(this);
+    server->setCallbacks(this, false);  // not the server's to delete
     hid = new NimBLEHIDDevice(server);
     hid->setManufacturer("Desk Knob");
     hid->setPnp(0x02, 0x303A, 0x4001, 0x0100);

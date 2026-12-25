@@ -57,6 +57,10 @@ feed(report(0, 1, "", ["CFG alarm\t1 07:30 1 31\tGet up", "CFG alarm\t2 21:00 0 
 assert not sent and knob_config.load()["alarms"] == []
 assert knob_config.alarms(knob_config.load(), knob_config.device()) == [{"id": 1, **mine[0]}, {"id": 2, **mine[1]}]
 assert d.command("set alarm\t2 21:15 1 64 Bins") and d.command("set alarmdel\t1") and sent == ["SET alarm\t2 21:15 1 64 Bins\n", "SET alarmdel\t1\n"], sent
+feed(report(0, 1, "", ["CFG sleep\t600\t1"]))
+assert knob_config.SLEEP[knob_config.sleep_choice(knob_config.device()["settings"])] == (600, "10 minutes") and knob_config.sleep_choice({}) == 3
+sent.clear()
+assert d.command("set sleep\t0") and sent == ["SET sleep\t0\n"], sent
 now_s = int(__import__("time").time())
 knob_stats.CLAUDE_USAGE = os.path.join(home, "u.json")
 assert knob_stats.usage_known_line() is None  # no file: the knob keeps what it has

@@ -30,6 +30,9 @@
 #include "display.h"
 #include "motion.h"
 #include "power.h"
+#include <driver/gpio.h>
+#include <esp_sleep.h>
+#include <tusb.h>
 #include "claude.h"
 #include "remote.h"
 #include "lan.h"
@@ -157,6 +160,13 @@ uint16_t *artPixels = nullptr;
 int artW = 0, artH = 0;
 size_t artBytes = 0;   // received so far
 bool artReady = false;
+
+// On battery it sleeps after this long without use; 0: never.
+constexpr struct { int seconds; const char *text; } SLEEP_CHOICES[] = {{30, "30 seconds"}, {60, "1 minute"}, {120, "2 minutes"}, {300, "5 minutes"}, {600, "10 minutes"}, {1800, "30 minutes"}, {0, "Never"}};
+int sleepAfterS = 300;
+struct { int times = 0, failed = 0, looks = 0; const char *why = "not yet"; uint32_t ms = 0, stopMs = 0, wakeMs = 0; } nap;  // the last sleep, for tests
+uint32_t wokeAt = 0;
+bool wakeTouch = false;  // the finger that woke it does nothing else
 
 uint32_t frameMs = 0;  // how long the last picture took
 // Pages sliding under the finger, or settling after it.
@@ -1492,6 +1502,7 @@ void reportSettings() {
   flag("usage", showUsage, "usage");
   flag("volume", volumeControl, "volume");
   flag("notify", notifyWanted, "notify");
+  hostf("CFG sleep\t%d\t%d", sleepAfterS, settings.isKey("sleep"));
   flag("btfirst", before(LINK_BLUETOOTH, LINK_USB), "links");  // for programs from before "links"
   for (int i = 0; i < alarms.count; i++) {
     const Alarm &a = alarms.at[i];
@@ -1512,6 +1523,17 @@ void reportSettings() {
   hostf("CFG end");
 }
 
+void setSleepAfter(int seconds) {
+  for (const auto &c : SLEEP_CHOICES)
+    if (c.seconds == seconds) settings.putInt("sleep", sleepAfterS = seconds);
+  dirty = true;
+}
+const char *sleepText() {
+  for (const auto &c : SLEEP_CHOICES)
+    if (c.seconds == sleepAfterS) return c.text;
+  return "";
+}
+
 void setVolumeControl(bool on) {
   settings.putBool("volume", volumeControl = on);
   if (!on) showVolume = false;
@@ -1527,6 +1549,7 @@ void changeSetting(const char *name, const char *value) {
   else if (is("usage")) settings.putBool("usage", showUsage = on), clockUnderReady = false;
   else if (is("volume")) setVolumeControl(on);
   else if (is("notify")) settings.putBool("notify", notifyWanted = on);
+  else if (is("sleep")) setSleepAfter(atoi(value));
   else if (is("alarm")) {
     Alarm a;
     if (Alarms::parse(value, a) && alarms.put(a) >= 0) alarmsChanged();
@@ -1566,6 +1589,7 @@ void changeSetting(const char *name, const char *value) {
   reportSettings();
 }
 
+void sleepNow(uint32_t testMs);
 void parseLine(char *line) {
   if (!strcmp(line, "CFG?")) return reportSettings();
   if (!strncmp(line, "SET ", 4)) {
@@ -1750,6 +1774,7 @@ void parseLine(char *line) {
     Serial.printf("FRAME %lu ms, usb %s, sliding %lu us, page %d panel %d\n", (unsigned long)frameMs, usbOnTop ? "top" : "bottom",
                   (unsigned long)slideUs, page, (int)panel);
     Serial.printf("BOOT shown at %lu ms, %lu pictures, slowest %lu ms, the rest ready at %lu ms, done at %lu ms\n", (unsigned long)boot.shownMs, (unsigned long)boot.pictures, (unsigned long)boot.slowest, (unsigned long)boot.startedMs, (unsigned long)boot.doneMs);
+    Serial.printf("SLEEP %d times, failed %d, last %lu ms with %d looks, woken by %s, stopping took %lu ms, waking %lu ms, after %d s, wifi %d, bluetooth %d\n", nap.times, nap.failed, (unsigned long)nap.ms, nap.looks, nap.why, (unsigned long)nap.stopMs, (unsigned long)nap.wakeMs, sleepAfterS, net.state(), ble.enabled());
     Serial.printf("USAGE 5h %d%% %s, 7d %d%% %s, %s\n", usage.fiveHour, usage.fiveReset, usage.sevenDay, usage.sevenReset, usage.live > 0.5f ? "live" : "grey");
     Serial.printf("WEATHER %s, told %ld s ago\n", wall.temp, weatherSeen ? (long)(epochNow() - weatherSeen) : -1L);
     Serial.printf("CLOCK %s, web %d, largest block %u, weather %s from %s, time from %s\n", wall.time, net.lastAnswer(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), wall.temp, net.ownWeather() ? "wifi" : haveData && hostWeather ? "the computer" : "the knob itself", net.ownTime() ? "wifi" : haveData ? "the computer" : "the knob itself");
@@ -1761,6 +1786,8 @@ void parseLine(char *line) {
     Asking *a = claude->first();
     Serial.printf("CLAUDE %s, state %d, heard '%s', answer %d bytes in %d lines, asked: %s, over the page: %d, read to the end: %d, note '%s'\n", claude->online ? "there" : "not there", claude->state, claude->heard, (int)strlen(claude->answer), claude->lineCount, a ? a->text : "nothing", askShown, askEnd, claude->note);
     Serial.printf("REMOTE via %d, state %d, key %s, refused %lu\n", claudeVia, remote.state, remote.known() ? "known" : "none", (unsigned long)remote.refused);
+  } else if (!strncmp(line, "LAN Z", 5)) {  // for testing: sleeps for that many seconds, cable or not
+    sleepNow(atoi(line + 5) * 1000);
   } else if (!strncmp(line, "LAN s", 5)) {  // for testing: opens the list (0), the limits (1), or the first session (2), and tells what is there
     page = PAGE_CLAUDE;
     claudeView = line[5] == '0' ? CV_LIST : line[5] == '1' ? CV_USAGE : CV_SESSION;
@@ -2318,7 +2345,7 @@ void drawPage(uint16_t *into, int p) {
     if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
-    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), linkOrder[0], !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText(), volumeControl);
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), linkOrder[0], !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText(), volumeControl, sleepText());
   } else if (!haveData && p != PAGE_HOME) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
@@ -2594,8 +2621,9 @@ void slideDraw() {
   slideUs = micros() - t0;
 }
 
+int backlight = -1;  // as it is now
 void updateBacklight() {
-  static int current = -1;
+  int &current = backlight;
   const int bright = max(brightness * 255 / 100, 8);
   int target = millis() - lastActivity < DIM_AFTER_MS ? bright : max(bright / (haveData ? 3 : 12), 4);
   if (target != current) ledcWrite(PIN_BACKLIGHT, current = target);
@@ -2941,6 +2969,11 @@ void pollTouch() {
   static uint32_t fallbackUntil = 0, settleUntil = 0;
   bool down;
   int x, y;
+  if (wakeTouch) {
+    touchNow.sawDown = touchNow.swipe = false;
+    if (!touchNow.down && millis() - wokeAt > 250) wakeTouch = false;
+    return;
+  }
   if (!readTouch(down, x, y, vx, vy)) return;
   fingerDown = down;
   if (!down) edgeTouch = false;
@@ -3498,6 +3531,12 @@ void pollTouch() {
               break;
             case 5: settings.putBool("usage", showUsage = !showUsage); clockUnderReady = false; break;
             case Ui::SETTING_VOLUME: setVolumeControl(!volumeControl); break;
+            case Ui::SETTING_SLEEP: {  // the next choice
+              int at = 0;
+              while (at < (int)std::size(SLEEP_CHOICES) - 1 && SLEEP_CHOICES[at].seconds != sleepAfterS) at++;
+              setSleepAfter(SLEEP_CHOICES[(at + 1) % std::size(SLEEP_CHOICES)].seconds);
+              break;
+            }
             case Ui::SETTING_LINKS:  // which one goes first
               flow = FLOW_LINKS;
               listSelected = 0, listScroll = 0;
@@ -3701,6 +3740,7 @@ void setup() {
   vibrate = settings.getBool("vibrate", true);
   loadPageOrder();
   alarmsLoad();
+  sleepAfterS = settings.getInt("sleep", 300);
   quiet = settings.getBool("quiet", false);
   notifyWanted = settings.getBool("notify", true);
   usbOnTop = settings.getBool("usbOnTop", true);
@@ -3759,7 +3799,94 @@ void setup() {
   vSemaphoreDelete(bootDone);
 }
 
+char timeWas[8] = "";  // the time the clock showed last
+
+// The sleep: the screen and the radios go off and the processor stops, its memory kept. Not while it does something, nor with a cable.
+bool sleepDue() {
+  return sleepAfterS && millis() - lastActivity > sleepAfterS * 1000u && !power.external && power.percent >= 0 && !usbUp && !ringing && !askShown && !talking && !memoBusy && !playBusy && !putFile &&
+         claude->state != Claude::THINKING && claude->state != Claude::WORKING && !ble.pairing() && !net.scanBusy() && !net.easyCode()[0] && !cameraCountEnd && !cameraAsking && !sliding && !fingerDown && flow != FLOW_PAIRCODE;
+}
+
+int readBattery() {
+  int sum = 0;
+  for (int i = 0; i < 32; i++) sum += analogReadMilliVolts(PIN_BATTERY);
+  return sum / 16;
+}
+
+void sleepNow(uint32_t testMs) {  // testMs: for that long, cable or not
+  const uint32_t began = millis();
+  static const uint8_t wakers[] = {PIN_TOUCH_INT, PIN_KNOB_CW, PIN_KNOB_CCW};
+  auto used = [&] { return touchNow.down || knobSteps.load() != 0; };
+  ledcWrite(PIN_BACKLIGHT, 0);
+  backlight = -1;
+  net.sleep(true);
+  while (!net.asleep() && !used() && millis() - began < 15000) delay(10);  // a page being fetched is let finish
+  nap.why = "used meanwhile";
+  bool off = net.asleep() && !used();
+  if (!net.asleep() && !used()) nap.failed++, nap.why = "the Wi-Fi did not stop";
+  if (off && !ble.sleep()) off = false, nap.failed++, nap.why = "the Bluetooth did not stop";
+  if (off) {
+    nap.times++, nap.looks = 0;
+    screen.command(0x28), screen.command(0x10), screen.wait();
+    hapticWrite(0x01, 0x40);
+    tud_disconnect();
+    xSemaphoreTake(i2cLock, portMAX_DELAY);  // the touch task waits
+    for (const int pin : {PIN_TOUCH_INT, PIN_TOUCH_RST, PIN_KNOB_CW, PIN_KNOB_CCW, PIN_SDA, PIN_SCL, PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_RST, PIN_BACKLIGHT}) gpio_sleep_sel_dis((gpio_num_t)pin);  // they stay as they are
+    gpio_intr_disable((gpio_num_t)PIN_TOUCH_INT);
+    for (const uint8_t pin : wakers) gpio_wakeup_enable((gpio_num_t)pin, GPIO_INTR_LOW_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
+    const uint32_t alarmAt = alarms.next(epochNow(), net.zoneSeconds()), start = millis();
+    nap.stopMs = start - began;
+    for (nap.why = nullptr; !nap.why;) {
+      uint32_t most = 15000;  // now and then it looks whether a cable came
+      if (alarmAt) most = min(most, alarmAt > epochNow() ? (alarmAt - epochNow()) * 1000 : 1);
+      if (timerRunning) most = min(most, (uint32_t)max((int32_t)(timerEndMs - millis()), (int32_t)1));
+      if (testMs) most = min(most, (uint32_t)max((int32_t)(testMs - (millis() - start)), (int32_t)1));
+      esp_sleep_enable_timer_wakeup(most * 1000ull);
+      const esp_err_t failed = esp_light_sleep_start();
+      nap.looks++;
+      if (failed) nap.failed++, nap.why = "it could not sleep";
+      else if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) nap.why = "touched or turned";
+      else if (timerRunning && !timerSeconds()) nap.why = "the timer";
+      else if (alarmAt && epochNow() >= alarmAt) nap.why = "an alarm";
+      else if (testMs && millis() - start >= testMs) nap.why = "the test is over";
+      else if (power.read(readBattery(), millis()), power.external && !testMs) nap.why = "a cable";
+    }
+    nap.ms = millis() - start;
+    const uint32_t up = millis();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    for (const uint8_t pin : wakers) gpio_wakeup_disable((gpio_num_t)pin);
+    gpio_set_intr_type((gpio_num_t)PIN_TOUCH_INT, GPIO_INTR_NEGEDGE);
+    gpio_intr_enable((gpio_num_t)PIN_TOUCH_INT);
+    xSemaphoreGive(i2cLock);
+    tud_connect();
+    screen.command(0x11), screen.wait();
+    const uint32_t lit = millis();
+    haveData = false, volume = -1, showVolume = showNote = false;  // the computer is gone until it is heard again
+    if (claudeVia == VIA_USB) claudeGone();
+    Clock own = wall;
+    if (net.wallTime(own, net.is24Hour())) wall = own;
+    strlcpy(timeWas, wall.time, sizeof timeWas);
+    clockUnderReady = tabReady = false;
+    state->onScreen.forget();
+    lastActivity = millis();
+    draw();
+    while (millis() - lit < 120) delay(1);  // what the screen needs to start
+    screen.command(0x29), screen.wait();
+    updateBacklight();
+    nap.wakeMs = millis() - up;
+    hapticWrite(0x01, 0x00);
+  }
+  lastActivity = millis();
+  wokeAt = millis() | 1, wakeTouch = true;
+  knobSteps = 0;
+  dirty = true;
+  ble.wake();
+  net.sleep(false);
+}
+
 void loop() {
+  if (sleepDue()) sleepNow(0);
   memoPump();
   if (hid.ready()) {
     usbUp = true;
@@ -3801,10 +3928,8 @@ void loop() {
   static uint32_t powerReadAt = 0;
   if (!powerReadAt || millis() - powerReadAt >= 1000) {
     powerReadAt = millis() | 1;
-    int sum = 0;
-    for (int i = 0; i < 32; i++) sum += analogReadMilliVolts(PIN_BATTERY);
     if (page == PAGE_SETTINGS && flow == FLOW_BATTERY) dirty = true;  // the times and the voltage
-    if (power.read(sum / 16, millis())) {
+    if (power.read(readBattery(), millis())) {
       symbols = true;
       if (power.percent >= 0) ble.setBattery(power.percent);
     }
@@ -3825,6 +3950,7 @@ void loop() {
   if (!pageShown(launcherSelected)) launcherSelected = PAGE_HOME;
   static uint32_t brightnessChangedAt = 0;
   int steps = knobSteps.exchange(0);
+  if (wokeAt && millis() - wokeAt < 250) steps = 0;  // the turn that woke it
   if (steps) {
     haptic(EFFECT_TICK);
     if (ringing) {
@@ -4157,7 +4283,6 @@ void loop() {
   if (!showVolume || volumeRing < 0 || volume < 0) volumeRing = volume, volumeGlide = Glide();
   else if (volumeGlide.step(volumeRing, volume, 30, millis())) dirty = true;
   const bool clockShown = page == PAGE_HOME && !forecastView && !timerView && !panel && !sliding && !showVolume && !showNote && !covered();
-  static char timeWas[8] = "";
   if (strcmp(timeWas, wall.time)) {
     if (clockShown && timeWas[0] && wall.time[0]) strlcpy(rollFrom, timeWas, sizeof rollFrom), rollAt = millis() | 1;
     strlcpy(timeWas, wall.time, sizeof timeWas);

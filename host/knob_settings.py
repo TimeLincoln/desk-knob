@@ -312,6 +312,10 @@ class Window(Adw.PreferencesWindow):
         volume = Adw.SwitchRow(title="Volume control", subtitle="Turning the knob changes the volume")
         self.follow(volume, "volume")
         group.add(volume)
+        self.sleep_row = Adw.ComboRow(title="Screen timeout", subtitle="On battery the knob then sleeps, off every link, until it is touched or turned or an alarm rings",
+                                      model=Gtk.StringList.new([text for _, text in knob_config.SLEEP]))
+        self.sleep_row.connect("notify::selected", lambda r, _: self.showing or self.set_device("sleep", knob_config.SLEEP[r.get_selected()][0]))
+        group.add(self.sleep_row)
         return group
 
     # The knob holds the settings. This window shows its last report and asks it for changes; it answers with a new report.
@@ -366,6 +370,8 @@ class Window(Adw.PreferencesWindow):
         self.bt_switch.set_active(bt.get("on", False))
         self.bt_pairing.set_active(bt.get("pairing", 0) > 0)
         self.bt_target.set_selected(int(bt.get("phone", False)))
+        self.sleep_row.set_visible("sleep" in d["settings"])
+        self.sleep_row.set_selected(knob_config.sleep_choice(d["settings"]))
         self.showing = False
         for group in self.device_groups:
             group.set_sensitive(known)

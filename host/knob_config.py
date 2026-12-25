@@ -102,6 +102,14 @@ def place_value(name, latitude, longitude):
     return f"{latitude:.2f} {longitude:.2f} " + " ".join(name.split(",")[0].split()).encode()[:31].decode(errors="ignore")
 
 
+SLEEP = [(30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"), (300, "5 minutes"), (600, "10 minutes"), (1800, "30 minutes"), (0, "Never")]  # of no use before the knob sleeps, on battery
+
+
+def sleep_choice(settings):
+    """Which of SLEEP the knob has."""
+    return next((i for i, (seconds, _) in enumerate(SLEEP) if str(seconds) == settings.get("sleep")), 3)
+
+
 MOST_ALARMS = 12  # that a knob has room for
 
 

@@ -19,7 +19,7 @@ it to the left to delete it. Taps and the ring on each page:
 | **Scroll**: a touchpad and scroll wheel | scroll | tap to click; tap the keyboard button to type on the PC with the knob's wedge keyboard (swipe sideways to leave) |
 | **Dice**: d4, d6, d8, d10, d12, d20 | volume | roll that one; the middle rolls it again |
 | **Voice memo**: hold the button to record, let go to save | volume | the "memos" text at the bottom opens the list; tap a memo to play it, drag it left to show a red delete button and tap that to delete it |
-| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage, volume control, links, battery | scroll the list (or drag it) | change the one in the middle |
+| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage, volume control, links, battery, screen timeout | scroll the list (or drag it) | change the one in the middle |
 
 Turning the ring brings up a volume screen with a PC icon; tap it to mute. While a memo plays (or in the memo list) the ring is
 the headphone volume instead, with a headphones icon. Brightness, vibration and the rest are in the swipe-down screen.
@@ -28,6 +28,9 @@ A flick sends a list gliding on; a touch stops it. Every list under Settings sta
 Tiny symbols above the clock's date show a cable (bolt), a USB link and a Bluetooth link, or a
 crossed out Wi-Fi sign when there is neither of those nor Wi-Fi. The battery's level can only be read with the cable
 out: while plugged in, Settings shows the last level seen, and the board does not say when charging is done.
+
+On battery the knob goes to sleep after the screen timeout in Settings (5 minutes unless you change it): the screen and all its links are off,
+so nothing arrives until it wakes. A touch or a turn of the ring wakes it, and so do an alarm, the timer and plugging it in.
 
 Battery in Settings opens its status, charge level, voltage, time on battery, use an hour and time left (the last two after ten minutes on
 battery).
