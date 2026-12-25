@@ -1,5 +1,13 @@
 package com.deskknob.companion
 
+import android.Manifest
+import android.content.Intent
+import android.provider.Settings
+import android.app.Activity
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,14 +24,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private class Question(val title: String, val text: String, val verb: String, val action: () -> Unit)
 
@@ -35,6 +48,45 @@ fun SettingsSection(s: KnobSettings, visible: Boolean) {
     val r = s.report ?: return
     var question by remember { mutableStateOf<Question?>(null) }
     var joining by remember { mutableStateOf<Network?>(null) } // an empty name: one to type
+
+    var problem by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val phoneNetwork = {
+        scope.launch {
+            val name = PhoneWifi.current(context)
+            if (name == null) problem = "The phone's network can't be read. It has to be on Wi-Fi, with location turned on and precise location allowed for this app."
+            else { problem = ""; joining = Network(name, 0, true) }
+        }
+        Unit
+    }
+    val allowed = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { phoneNetwork() }
+    val picture = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            val code = withContext(Dispatchers.IO) { PhoneWifi.fromPicture(context, uri) }
+            if (code == null) problem = "No Wi-Fi code found in that picture."
+            else {
+                problem = ""
+                question = Question("Join ${code.name}?", "The knob gets this network and its password. You can delete the screenshot afterwards: it shows the password to anyone who sees it.", "Join") {
+                    if (!s.join(code.name, code.password)) problem = "That name or password can't be used."
+                }
+            }
+        }
+    }
+
+    val easily = remember { PhoneWifi.canShareEasily(context) }
+    val sharing = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val done = result.resultCode == Activity.RESULT_OK
+        problem = if (done) "" else "The network was not sent."
+        s.sharedEasily(done)
+    }
+    LaunchedEffect(s.easyCode) {
+        s.easyCode?.let { code ->
+            runCatching { sharing.launch(Intent(Settings.ACTION_PROCESS_WIFI_EASY_CONNECT_URI, Uri.parse(code))) }
+                .onFailure { problem = "This phone can't share its Wi-Fi this way."; s.sharedEasily(false) }
+        }
+    }
+    LaunchedEffect(s.easyWaiting) { if (s.easyWaiting) { delay(15000); s.sharedEasily(false); problem = "The knob did not answer. It may need newer firmware." } }
 
     Text("Knob Wi-Fi", fontSize = 18.sp, modifier = Modifier.padding(top = 12.dp))
     val state = if (!r.wifi.on) "Off" else when (r.wifi.state) {
@@ -57,6 +109,21 @@ fun SettingsSection(s: KnobSettings, visible: Boolean) {
             OutlinedButton(onClick = s::look, enabled = !s.looking) { Text(if (s.looking) "Looking..." else "Look for networks") }
             OutlinedButton(onClick = { joining = Network("", 0, true) }) { Text("Other") }
         }
+        if (easily) Line("Share from this phone", "Choose one of the phone's networks. The phone sends it to the knob itself; this app doesn't see the password.") {
+            OutlinedButton(onClick = { problem = ""; s.shareEasily() }, enabled = !s.easyWaiting) { Text(if (s.easyWaiting) "Starting..." else "Share") }
+        } else {
+        Line("This phone's Wi-Fi", "Fills in the name. Android keeps the password to itself, so that is typed once.") {
+            OutlinedButton(onClick = { allowed.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }) { Text("Use") }
+        }
+        Line("Copy a saved network", "In the phone's Wi-Fi settings open a network, choose Share, and take a screenshot of the code. Then pick it here.") {
+            Column {
+                OutlinedButton(onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } }) { Text("Settings") }
+                OutlinedButton(onClick = { picture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("Pick") }
+            }
+        }
+        }
+        if (problem.isNotEmpty()) Text(problem, fontSize = 12.sp, color = Color(0xFFD05050))
+        Text("The knob can only join 2.4 GHz networks.", fontSize = 12.sp, color = Color.Gray)
     }
 
     Text("Knob Bluetooth", fontSize = 18.sp, modifier = Modifier.padding(top = 12.dp))

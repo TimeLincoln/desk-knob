@@ -28,6 +28,17 @@ class KnobSettingsTest {
         assertFalse(s.looking)
     }
 
+    @Test fun easy() {
+        s.shareEasily()
+        assertTrue(s.easyWaiting)
+        assertTrue(s.onLine("NET easy\tDPP:C:81/6;M:aabbccddeeff;K:abc=;;"))
+        assertEquals("DPP:C:81/6;M:aabbccddeeff;K:abc=;;", s.easyCode); assertFalse(s.easyWaiting)
+        s.sharedEasily(true)
+        s.onLine("NET easy\tgot"); assertNull(s.easyCode)
+        s.sharedEasily(false)
+        assertEquals(listOf("SET easy\t1", "SET easy\t0"), sent)
+    }
+
     @Test fun commands() {
         assertTrue(s.join("Home", "a b"))
         assertFalse(s.join("", "x")); assertFalse(s.join("a\tb", "x")); assertFalse(s.join("é".repeat(17), ""))

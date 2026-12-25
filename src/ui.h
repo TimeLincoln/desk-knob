@@ -84,6 +84,28 @@ struct Day {  // forecast, as text from the PC
 };
 constexpr int FORECAST_DAYS = 3;
 
+struct Hours {  // the coming hours, and what more is known about now
+  static constexpr int MOST = 30;  // today to midnight, and a little of the night
+  uint32_t start = 0;  // the first hour, in seconds since 1970 as if the local time was UTC
+  int count = 0;
+  int8_t temp[MOST] = {};
+  uint8_t icon[MOST] = {}, chance[MOST] = {};
+  char feels[8] = "", humidity[8] = "";
+  // Which hours to show for the rest of today: n of them, evenly spread to midnight; when there are fewer left, on into the night.
+  // now: like start. Returns how many there are, their places in at.
+  int pick(uint32_t now, int n, int *at) const {
+    const uint32_t first = (now / 3600 + 1) * 3600;
+    const int hour = first / 3600 % 24, left = hour ? 24 - hour : 0, step = left > n ? (left - 1) / (n - 1) : 1;
+    int got = 0;
+    for (int i = 0; i < n; i++) {
+      const uint32_t t = first + i * step * 3600;
+      if (!start || t < start || (t - start) / 3600 >= (uint32_t)count) continue;
+      at[got++] = (t - start) / 3600;
+    }
+    return got;
+  }
+};
+
 struct Usage {  // Claude limits; the resets are text (usage.h)
   int fiveHour = -1, sevenDay = -1;
   char fiveReset[28] = "", sevenReset[28] = "";
@@ -262,8 +284,6 @@ class Ui {
     const float below = row + 24 - SCREEN / 2.0f, half = sqrtf(R * R - below * below);
     const int leftMid = lroundf(SCREEN / 2.0f - half / 2), rightMid = lroundf(SCREEN / 2.0f + half / 2);
     if (c.icon) {
-      const uint32_t playing = animMs;
-      animMs = 0;  // the clock shows the still first picture of the icon; only the forecast moves
       { const float iconTop = top - 6, iconBottom = row + 4; icon(c.icon, leftMid, (iconTop + iconBottom) / 2, S, fill, dark, false, iconBottom - iconTop, usage ? 84.0f : 108.0f, TRIM); }  // from level with the digits to just above the description
       {  // the description under the icon in a narrow font the size of the wind's, wrapped at a space when it is too wide for the column; the last line sits on the wind's baseline
         const float maxW = usage ? 100.0f : 112.0f;
@@ -284,7 +304,6 @@ class Ui {
         for (int n = 0; n < 2; n++)
           if (lines[n][0]) text(kNarrow, leftMid - width(kNarrow, lines[n]) / 2, row + (n ? 29 : 17), lines[n], dim);
       }
-      animMs = playing;
       stroke(SCREEN / 2, top, SCREEN / 2, row + 30, 0.8f, mix(fill, ink, 60));
     }
     const int tempMid = c.icon ? rightMid : SCREEN / 2;
@@ -293,19 +312,7 @@ class Ui {
     const size_t n = strlen(bare);
     if (n >= 2 && (uint8_t)bare[n - 2] == 0xC2 && (uint8_t)bare[n - 1] == 0xB0) bare[n - 2] = 0;
     textScaled(kTemp, tempMid - lroundf(width(kTemp, bare) * scale / 2), row + 9, c.temp, ink, scale);
-    if (c.wind[0]) {
-      char speed[20]; strlcpy(speed, c.wind, sizeof speed);
-      if (c.windDeg >= 0) { char *sp = strchr(speed, ' '); if (sp && (sp = strchr(sp + 1, ' '))) *sp = 0; }  // the arrow replaces the letters
-      const bool arrow = c.windDeg >= 0;
-      const int aw = arrow ? 20 : 0, tw = width(kNarrow, speed), left = tempMid - (aw + tw) / 2;
-      text(kNarrow, left, row + 29, speed, dim);
-      if (arrow) {
-        const float th = (c.windDeg + 180) / 57.29578f, ux = sinf(th), uy = -cosf(th), cx = left + tw + 4 + 9.0f, cy = row + 25.0f, L = 7.0f;  // pointing the way the wind blows
-        stroke(cx - ux * L, cy - uy * L, cx + ux * L, cy + uy * L, 1.1f, dim);
-        stroke(cx + ux * L, cy + uy * L, cx + ux * (L - 5) - uy * 3.5f, cy + uy * (L - 5) + ux * 3.5f, 1.1f, dim);
-        stroke(cx + ux * L, cy + uy * L, cx + ux * (L - 5) + uy * 3.5f, cy + uy * (L - 5) - ux * 3.5f, 1.1f, dim);
-      }
-    }
+    windSign(tempMid, row + 29, c, dim);
     if (l) {
       const float radius = usage ? 144 : 164, gap = 12;
       const int hw = width(kTiny, high), lw = width(kTiny, low), total = hw + gap + lw;
@@ -500,31 +507,87 @@ class Ui {
   // The weather on the clock: its pill and the words below it.
   static bool weatherHit(const Clock &c, int x, int y) { return c.temp[0] && y > 196 && hypotf(x - SCREEN / 2.0f, y - SCREEN / 2.0f) < 158; }  // the whole card, to its curved edge
 
-  void forecast(const Clock &c, const Day *days) {
+  // The wind's speed, and an arrow that points the way it blows.
+  void windSign(int mid, int baseline, const Clock &c, uint16_t dim) {
+    if (!c.wind[0]) return;
+    char speed[20]; strlcpy(speed, c.wind, sizeof speed);
+    if (c.windDeg >= 0) { char *sp = strchr(speed, ' '); if (sp && (sp = strchr(sp + 1, ' '))) *sp = 0; }  // the arrow replaces the letters
+    const bool arrow = c.windDeg >= 0;
+    const int aw = arrow ? 20 : 0, tw = width(kNarrow, speed), left = mid - (aw + tw) / 2;
+    text(kNarrow, left, baseline, speed, dim);
+    if (arrow) {
+      const float th = (c.windDeg + 180) / 57.29578f, ux = sinf(th), uy = -cosf(th), cx = left + tw + 4 + 9.0f, cy = baseline - 4.0f, L = 7.0f;  // pointing the way the wind blows
+      stroke(cx - ux * L, cy - uy * L, cx + ux * L, cy + uy * L, 1.1f, dim);
+      stroke(cx + ux * L, cy + uy * L, cx + ux * (L - 5) - uy * 3.5f, cy + uy * (L - 5) + ux * 3.5f, 1.1f, dim);
+      stroke(cx + ux * L, cy + uy * L, cx + ux * (L - 5) + uy * 3.5f, cy + uy * (L - 5) - ux * 3.5f, 1.1f, dim);
+    }
+  }
+  // Now in the top half; under it two pages side by side, moved by a finger: the rest of today, and the next days.
+  // slide: 0 today, 1 the days, or between them. now: see Hours.
+  static constexpr int FORECAST_TOP = 214;  // the pages are below this
+  void forecast(const Clock &c, const Day *days, const Hours &hours, uint32_t now, bool clock24, float slide) {
     if (!days[0].name[0]) return message("No forecast yet");
     clear();
     char city[sizeof c.city + 4];
-    cut(city, kTiny, c.city, 150);
-    if (city[0]) pill(63, city, CARD, WHITE);
-    int iconWidth = c.icon ? 66 : 0, x = (SCREEN - iconWidth - width(kNumber, c.temp)) / 2;
-    icon(c.icon, x + 26, 124, 0.95f, 0, false, true);
-    text(kNumber, x + iconWidth, 150, c.temp, WHITE);
-    char now[80];
-    snprintf(now, sizeof now, "%s", c.sky);
-    fitted(kSmall, 182, now, 300, WHITE);
-    fitted(kTiny, 206, c.range, 280, GREY);
-    stroke(76, 221, 284, 221, 0.6f, TRACK);
+    cut(city, kTiny, c.city, 130);
+    if (city[0]) pill(44, city, CARD, WHITE);
+    char high[20] = "", low[20] = "";
+    if (const char *l = strstr(c.range, " L")) snprintf(high, sizeof high, "%.*s", (int)(l - c.range), c.range), snprintf(low, sizeof low, "%s", l + 1);
+    const int iconWidth = c.icon ? 66 : 0, side = high[0] ? 14 + most(width(kTiny, high), width(kTiny, low)) : 0;
+    int x = (SCREEN - iconWidth - width(kNumber, c.temp) - side) / 2;
+    icon(c.icon, x + 26, 98, 0.95f, 0, false, true);
+    text(kNumber, x + iconWidth, 122, c.temp, WHITE);
+    x += iconWidth + width(kNumber, c.temp) + 14;
+    text(kTiny, x, 96, high, WHITE);
+    text(kTiny, x, 118, low, GREY);
+    fitted(kSmall, 154, c.sky, 290, WHITE);
+    // what else is known, in columns
+    const char *names[3], *values[3];
+    int n = 0, windAt = -1;
+    if (hours.feels[0]) names[n] = "Feels like", values[n++] = hours.feels;
+    if (c.wind[0]) windAt = n, names[n] = "Wind", values[n++] = "";
+    if (hours.humidity[0]) names[n] = "Humidity", values[n++] = hours.humidity;
+    for (int i = 0; i < n; i++) {
+      const int cx = SCREEN / 2 + lroundf((i - (n - 1) / 2.0f) * 94);
+      centeredAt(kNarrow, cx, 180, names[i], GREY);
+      if (i == windAt) windSign(cx, 200, c, WHITE);
+      else centeredAt(kNarrow, cx, 200, values[i], WHITE);
+    }
+    stroke(76, FORECAST_TOP, 284, FORECAST_TOP, 0.6f, TRACK);
+
+    const int off = lroundf(-slide * SCREEN);
+    int at[4];
+    const int shown = hours.pick(now, 4, at);
+    if (!shown && off > -SCREEN) centeredAt(kTiny, SCREEN / 2 + off, 275, "No hourly forecast yet", GREY);
+    for (int i = 0; i < shown; i++) {
+      const int cx = SCREEN / 2 + off + lroundf((i - (shown - 1) / 2.0f) * 63);
+      if (cx < -40 || cx > SCREEN + 40) continue;
+      const int h = (hours.start / 3600 + at[i]) % 24;
+      char label[12], temp[12], chance[8] = "";
+      if (clock24) snprintf(label, sizeof label, "%d:00", h);
+      else snprintf(label, sizeof label, "%d %s", h % 12 ? h % 12 : 12, h < 12 ? "AM" : "PM");
+      snprintf(temp, sizeof temp, "%d\u00b0", hours.temp[at[i]]);
+      if (hours.chance[at[i]]) snprintf(chance, sizeof chance, "%d%%", hours.chance[at[i]]);
+      centeredAt(kTiny, cx, 235, label, LAVENDER);
+      icon(hours.icon[at[i]], cx, 256, 0.55f, 0, false, true);
+      centeredAt(kTiny, cx, 292, temp, WHITE);
+      centeredAt(kTiny, cx, 313, chance, SKY_BLUE);
+    }
     for (int i = 0; i < FORECAST_DAYS; i++) {
-      int cx = SCREEN / 2 + (i - 1) * 88;
+      const int cx = SCREEN / 2 + off + SCREEN + (i - 1) * 88;
+      if (cx < -50 || cx > SCREEN + 50) continue;
       char temps[28];
       snprintf(temps, sizeof temps, "%s %s", days[i].high, days[i].low);
-      centeredAt(kTiny, cx, 244, days[i].name, LAVENDER);
-      icon(days[i].icon, cx, 266, 0.55f, 0, false, true);
-      int w = width(kTiny, temps), left = cx - w / 2;
-      text(kTiny, left, 304, days[i].high, WHITE);
-      text(kTiny, left + w - width(kTiny, days[i].low), 304, days[i].low, GREY);
-      if (i == 1) centeredAt(kTiny, cx, 326, days[i].chance, SKY_BLUE);
-      else centeredAt(kTiny, cx + (i - 1) * -14, 326, days[i].chance, SKY_BLUE);
+      centeredAt(kTiny, cx, 235, days[i].name, LAVENDER);
+      icon(days[i].icon, cx, 256, 0.55f, 0, false, true);
+      const int w = width(kTiny, temps), left = cx - w / 2;
+      text(kTiny, left, 292, days[i].high, WHITE);
+      text(kTiny, left + w - width(kTiny, days[i].low), 292, days[i].low, GREY);
+      centeredAt(kTiny, cx, 313, days[i].chance, SKY_BLUE);
+    }
+    for (int i = 0; i < 2; i++) {  // which page this is
+      const float on = 1 - fminf(1, fabsf(slide - i));
+      disc(SCREEN / 2 + (i ? 8 : -8), 336, 3.2f, mix(TRACK, WHITE, (int)(255 * on)));
     }
   }
 
@@ -627,7 +690,7 @@ class Ui {
 
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
   // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
-  static constexpr int SETTING_COUNT = 9, SETTING_STEP = 62;
+  static constexpr int SETTING_COUNT = 10, SETTING_STEP = 62;
   // A list that opens rises into its place (lift from 1 to 0), and one that is gone back to comes down (from -1); the outer rows from further.
   float lift = 0;
   int rowMiddle(int i, float selected) const { return 180 + lroundf((i - selected) * SETTING_STEP + lift * 44 * (1 + 0.3f * fabsf(i - selected))); }
@@ -646,11 +709,11 @@ class Ui {
   }
 
   void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, bool linkUp = false, bool bluetoothFirst = false, const char *bluetooth = "Not paired",
-                const char *battery = "", int percent = -1, bool external = false) {
+                const char *battery = "", int percent = -1, bool external = false, const char *computer = "Automatic") {
     clear();
     if (link) linkLine(30, link, linkUp);
-    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Preferred link", "Bluetooth", "Battery"};
-    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", bluetoothFirst ? "Bluetooth first" : "USB first", bluetooth, battery};
+    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Preferred link", "Computer", "Bluetooth", "Battery"};
+    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", bluetoothFirst ? "Bluetooth first" : "USB first", computer, bluetooth, battery};
     for (int i = 0; i < SETTING_COUNT; i++) {
       const float away = rowAway(i, selected, SETTING_COUNT);
       if (away > 2.4f) continue;
@@ -1063,7 +1126,7 @@ class Ui {
     }
   }
 
-  static constexpr int SETTING_BATTERY = 8;
+  static constexpr int SETTING_COMPUTER = 7, SETTING_BATTERY = 9;
   void batteryIcon(int x, int y, float s, int percent, bool external, uint16_t ink, uint16_t behind) {
     const int w = lroundf(26 * s), h = lroundf(15 * s), left = x - w / 2 - 1, top = y - h / 2;
     box(left, top, w, h, 4 * s, ink);
@@ -1122,7 +1185,7 @@ class Ui {
   }
 
   void settingIcon(int which, int x, int y, float s, uint16_t color) {
-    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf0c1, 0, 0};
+    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf0c1, 0xf108, 0, 0};
     if (!codes[which]) {  // the Bluetooth rune: a spine with two arrowheads on the right
       bluetoothRune(x, y, 0.8f * s, color);
       return;
@@ -2291,10 +2354,9 @@ class Ui {
     }
   }
 
-  // The weather icon (Meteocons, see tools/make_weather.py), about 60 pixels wide at scale 1; it plays its loop by animMs.
+  // The weather icon (Meteocons, see tools/make_weather.py), about 60 pixels wide at scale 1; the first picture of its loop unless animMs is set.
   // back is not used, dark draws a flat silhouette in ink instead of the colours.
   uint32_t animMs = 0;
-  static int iconFrames(int kind) { return kind > 0 && kind <= 10 && kWeatherLine[kind - 1].color ? kWeatherLine[kind - 1].frames : 1; }
   // fitH > 0: scale the picture so what is drawn (not its frame) is that many pixels tall, whichever picture it is
   void icon(int kind, float cx, float cy, float s, uint16_t back, bool dark = false, bool flat = false, float fitH = 0, float maxW = 0, float trim = 1) {
     (void)back;

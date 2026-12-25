@@ -44,6 +44,10 @@ class Settings(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Desk Knob")
+        try:
+            self.iconbitmap(default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "desk-knob.ico"))
+        except tk.TclError:
+            pass  # only Windows takes this kind
         self.geometry("460x560")
         self.config_data = knob_config.load()
         self.device, self.flags, self.shown = knob_config.device(), {}, {}

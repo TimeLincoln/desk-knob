@@ -10,7 +10,7 @@ $startup = Join-Path ([Environment]::GetFolderPath("Startup")) "Desk Knob.lnk"
 Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dest*" } | Stop-Process -Force
 
 New-Item -ItemType Directory -Force $dest | Out-Null
-foreach ($f in "..\host\knob_config.py", "..\host\knob_stats.py", "..\host\knob_update.py", "..\host\knob_version.py", "knob_win.py", "knob_win_settings.py") {
+foreach ($f in "..\host\knob_config.py", "..\host\knob_stats.py", "..\host\knob_lan.py", "..\host\knob_update.py", "..\host\knob_version.py", "knob_win.py", "knob_win_settings.py", "desk-knob.ico") {
     Copy-Item (Join-Path $here $f) $dest -Force
 }
 if (-not (Test-Path "$dest\venv\Scripts\python.exe")) { python -m venv "$dest\venv" }

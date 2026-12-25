@@ -13,7 +13,10 @@ static void worker(void *) {
   Job *j;
   for (;;) if (xQueueReceive(jobs, &j, portMAX_DELAY)) { j->result = j->run(); farJobs++; farStackLeft = uxTaskGetStackHighWaterMark(nullptr); TaskHandle_t t = j->from; xSemaphoreGive((SemaphoreHandle_t)t); }
 }
-void farBegin() { jobs = xQueueCreate(4, sizeof(Job *)); xTaskCreate(worker, "nvsfar", 3072, nullptr, 8, nullptr); }
+void farBegin() {  // once, before the first such task
+  if (jobs) return;
+  jobs = xQueueCreate(4, sizeof(Job *)); xTaskCreate(worker, "nvsfar", 3072, nullptr, 8, nullptr);
+}
 static esp_err_t go(std::function<esp_err_t()> f) {
   int here;
   if (!esp_ptr_external_ram(&here)) return f();
@@ -28,11 +31,22 @@ static esp_err_t go(std::function<esp_err_t()> f) {
 }
 #define FAR(name, params, args) extern "C" esp_err_t __real_##name params; extern "C" esp_err_t __wrap_##name params { return go([=] { return __real_##name args; }); }
 FAR(nvs_open, (const char *n, nvs_open_mode_t m, nvs_handle_t *h), (n, m, h))
+FAR(nvs_open_from_partition, (const char *p, const char *n, nvs_open_mode_t m, nvs_handle_t *h), (p, n, m, h))
 FAR(nvs_commit, (nvs_handle_t h), (h))
 FAR(nvs_erase_all, (nvs_handle_t h), (h))
+FAR(nvs_erase_key, (nvs_handle_t h, const char *k), (h, k))
 FAR(nvs_get_blob, (nvs_handle_t h, const char *k, void *v, size_t *l), (h, k, v, l))
 FAR(nvs_set_blob, (nvs_handle_t h, const char *k, const void *v, size_t l), (h, k, v, l))
 FAR(nvs_get_str, (nvs_handle_t h, const char *k, char *v, size_t *l), (h, k, v, l))
 FAR(nvs_set_str, (nvs_handle_t h, const char *k, const char *v), (h, k, v))
-FAR(nvs_get_u64, (nvs_handle_t h, const char *k, uint64_t *v), (h, k, v))
-FAR(nvs_set_u64, (nvs_handle_t h, const char *k, uint64_t v), (h, k, v))
+#define FAR_NUMBER(t, type) \
+  FAR(nvs_get_##t, (nvs_handle_t h, const char *k, type *v), (h, k, v)) \
+  FAR(nvs_set_##t, (nvs_handle_t h, const char *k, type v), (h, k, v))
+FAR_NUMBER(i8, int8_t)
+FAR_NUMBER(u8, uint8_t)
+FAR_NUMBER(i16, int16_t)
+FAR_NUMBER(u16, uint16_t)
+FAR_NUMBER(i32, int32_t)
+FAR_NUMBER(u32, uint32_t)
+FAR_NUMBER(i64, int64_t)
+FAR_NUMBER(u64, uint64_t)

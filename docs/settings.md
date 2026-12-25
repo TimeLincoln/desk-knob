@@ -27,6 +27,10 @@ the Wi-Fi address.
 `SET` also takes `wifi 0/1`, `bt 0/1`, `pairing 0/1`, `unbond <address>`, `btphone 0/1` (the knob restarts and its pairings go) and
 `scan 1`, which is answered a few seconds later with `NET <bars 1-3> <locked 0/1>\t<network>` lines and `NET end`.
 
+`SET easy\t1` is for a phone with Wi-Fi Easy Connect: the knob leaves its network and answers `NET easy\t<DPP code>`. The phone sends the
+network it chooses straight to the knob, encrypted, and the knob joins it. It ends with `NET easy\tgot` or `NET easy\tfailed` (also after
+two minutes, or `SET easy\t0`), and then the knob goes back to the network it had.
+
 ## Time and weather
 
 The knob's own time, from the internet, goes first while its Wi-Fi is connected. Otherwise it shows the computer's (`C` lines), and with

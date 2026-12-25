@@ -8,13 +8,14 @@ cd "$(dirname "$0")"
 APP=~/.local/share/desk-knob
 UNIT=~/.config/systemd/user/knob-stats.service
 DESKTOP=~/.local/share/applications/local.desk_knob.Settings.desktop
+ICON=~/.local/share/icons/hicolor/scalable/apps/local.desk_knob.Settings.svg
 RULE=/etc/udev/rules.d/70-desk-knob.rules
 
 [ "$(id -u)" != 0 ] || { echo "Run this as yourself, not with sudo. It asks for your password when needed."; exit 1; }
 
 if [ "${1:-}" = --uninstall ]; then
   systemctl --user disable --now knob-stats knob-claude 2>/dev/null || true
-  rm -f "$UNIT" "$(dirname "$UNIT")/knob-claude.service" "$DESKTOP"
+  rm -f "$UNIT" "$(dirname "$UNIT")/knob-claude.service" "$DESKTOP" "$ICON"
   [ ! -f "$APP/knob_claude.py" ] || python3 "$APP/knob_claude.py" disconnect  # or Claude Code would look for a program that is gone
   [ ! -d "$APP" ] || find "$APP" -mindepth 1 -maxdepth 1 ! -name whisper -exec rm -rf {} +
   rmdir "$APP" 2>/dev/null || [ ! -d "$APP/whisper" ] || echo "Kept the speech recognition in $APP/whisper; delete it if you don't need it."
@@ -47,8 +48,9 @@ if ! cmp -s host/70-desk-knob.rules "$RULE"; then
   fi
 fi
 
-mkdir -p "$APP" "$(dirname "$UNIT")" "$(dirname "$DESKTOP")"
-install -m 644 host/knob_stats.py host/knob_claude.py host/knob_config.py host/knob_settings.py host/knob_update.py host/knob_version.py "$APP/"
+mkdir -p "$APP" "$(dirname "$UNIT")" "$(dirname "$DESKTOP")" "$(dirname "$ICON")"
+install -m 644 art/desk-knob-45-right-30-leanback.svg "$ICON"
+install -m 644 host/knob_stats.py host/knob_claude.py host/knob_lan.py host/knob_config.py host/knob_settings.py host/knob_update.py host/knob_version.py "$APP/"
 rm -f "$UNIT"  # it may be a link into a checkout
 install -m 644 host/knob-stats.service "$UNIT"
 if [ -x "$APP/whisper/src/build/bin/whisper-cli" ]; then  # Claude on the knob: see docs/claude.md
@@ -63,7 +65,7 @@ Type=Application
 Name=Desk Knob
 Comment=Alarms, timer and settings for the desk knob
 Exec=/usr/bin/python3 "$APP/knob_settings.py"
-Icon=preferences-system-symbolic
+Icon=local.desk_knob.Settings
 Categories=Utility;
 END
 systemctl --user daemon-reload

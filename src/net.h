@@ -2,6 +2,11 @@
 // and sets its clock from the internet, so the clock page works on any PC (or none).
 // A task does the waiting; the main loop only ever copies finished results (take).
 #pragma once
+#include <atomic>
+#include <freertos/idf_additions.h>
+#include <esp_dpp.h>
+#include <esp_event.h>
+#include <esp_wifi.h>
 #include <Arduino.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -19,7 +24,10 @@ struct NetWeather {
   char temp[12] = "", sky[32] = "", range[32] = "", city[32] = "", wind[20] = "";
   int icon = 0;
   Day days[FORECAST_DAYS];
+  Hours hours;
 };
+
+void farBegin();  // nvs_far.cpp
 
 struct Found {  // a network seen in a scan
   char ssid[33] = "";
@@ -50,7 +58,8 @@ class Net {
     // A secure connection wants two blocks of over 16 KB, which the fast memory does not have left: they go in the big one.
     mbedtls_platform_set_calloc_free([](size_t n, size_t size) -> void * { return heap_caps_calloc_prefer(n, size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); },
                                      [](void *p) { heap_caps_free(p); });
-    xTaskCreate(task, "net", 12288, this, 1, nullptr);
+    farBegin();  // its stack is in the slower memory
+    xTaskCreateWithCaps(task, "net", 12288, this, 1, nullptr, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   }
 
   NetState state() const {
@@ -104,6 +113,16 @@ class Net {
   bool isEnabled() const { return enabled; }
   int lastAnswer() const { return answer; }  // of the last web page: 200, or what went wrong
 
+  // Wi-Fi Easy Connect: a phone sends a network straight to the knob, encrypted. Ask, then easyNews() says once that easyCode() is ready for the
+  // phone (EASY_READY), or how it ended. The knob leaves its network meanwhile.
+  enum Easy { EASY_NONE, EASY_READY, EASY_GOT, EASY_FAILED };
+  void requestEasy(bool on) {
+    if (on) easyWanted = true, restart = true;
+    else easyStop = true;
+  }
+  Easy easyNews() { return (Easy)easyTold.exchange(EASY_NONE); }
+  const char *easyCode() const { return easyUri; }
+
   // Looking for networks: ask, then wait until scanDone(); the strongest come first.
   void requestScan() { scanning = 1; scanRequested = true; }
   bool scanDone() const { return scanning == 2; }
@@ -134,6 +153,7 @@ class Net {
     prefs->putBool("fahrenheit", f);
     refreshAt = 0;  // weather is fetched again in the new units
   }
+  int zoneSeconds() const { return utcOffset; }
   bool is24Hour() const { return clock24; }
   void setClock24(bool on) {
     clock24 = on;
@@ -208,6 +228,65 @@ class Net {
   volatile bool zoneKnown = false;
   volatile int answer = 0;
 
+  volatile bool easyWanted = false, easyStop = false;
+  std::atomic<int> easyTold{EASY_NONE};
+  char easyUri[160] = "";
+  std::atomic<int> easyHeard{0};  // from the Wi-Fi: 1 the code is made, 2 a network came, 3 a try failed
+  char easySsid[33] = "", easyPass[65] = "";
+
+  static void easyEvent(void *me, esp_event_base_t, int32_t id, void *data) {
+    Net &n = *(Net *)me;
+    if (id == WIFI_EVENT_DPP_URI_READY && data) {
+      strlcpy(n.easyUri, (const char *)((wifi_event_dpp_uri_ready_t *)data)->uri, sizeof n.easyUri);
+      n.easyHeard = 1;
+    } else if (id == WIFI_EVENT_DPP_CFG_RECVD && data) {
+      const auto *all = (wifi_event_dpp_config_received_t *)data;
+      for (int i = 0; i < all->total_conf; i++) {
+        const esp_dpp_config_data_t &c = all->configs[i];
+        if (!c.password_len || !c.ssid_len || c.ssid_len > 32 || c.password_len > 64) continue;  // one without a password needs more than the knob keeps
+        memcpy(n.easySsid, c.ssid, c.ssid_len), n.easySsid[c.ssid_len] = 0;
+        memcpy(n.easyPass, c.password, c.password_len), n.easyPass[c.password_len] = 0;
+        n.easyHeard = 2;
+        return;
+      }
+      n.easyHeard = 3;
+    } else if (id == WIFI_EVENT_DPP_FAILED) {
+      n.easyHeard = 3;
+    }
+  }
+
+  void easy() {
+    easyWanted = easyStop = false;
+    easyHeard = 0;
+    current = NET_CONNECTING;
+    WiFi.disconnect();
+    WiFi.mode(WIFI_STA);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    esp_event_handler_instance_t handler = nullptr;
+    esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, easyEvent, this, &handler);
+    bool got = false;
+    if (esp_supp_dpp_init() == ESP_OK) {
+      if (esp_supp_dpp_bootstrap_gen("6", DPP_BOOTSTRAP_QR_CODE, nullptr, nullptr) == ESP_OK) {
+        int tries = 0;
+        for (const uint32_t t = millis(); millis() - t < 120000 && !easyStop && !got;) {
+          const int heard = easyHeard.exchange(0);
+          if (heard == 1 && esp_supp_dpp_start_listen() == ESP_OK) easyTold = EASY_READY;
+          if (heard == 3 && (++tries > 3 || !easyUri[0] || esp_supp_dpp_start_listen() != ESP_OK)) break;
+          got = heard == 2;
+          vTaskDelay(pdMS_TO_TICKS(50));
+        }
+      }
+      if (got) vTaskDelay(pdMS_TO_TICKS(300));  // the last word to the phone goes out
+      esp_supp_dpp_stop_listen();
+      esp_supp_dpp_deinit();
+    }
+    esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, handler);
+    if (got) setNetwork(easySsid, easyPass);
+    memset(easyPass, 0, sizeof easyPass);
+    easyUri[0] = 0;
+    easyTold = got ? EASY_GOT : EASY_FAILED;
+  }
+
   static void task(void *self) { ((Net *)self)->run(); }
 
   void scan() {
@@ -237,6 +316,7 @@ class Net {
   void run() {
     for (;;) {
       restart = false;
+      if (easyWanted) easy(), restart = false;
       if (!ssid[0] || !enabled) {
         WiFi.disconnect(true);
         WiFi.mode(WIFI_OFF);
@@ -383,14 +463,29 @@ class Net {
     }
   }
 
+  // Days from 1970 to a date.
+  static uint32_t daysTo(int y, int m, int d) {
+    y -= m <= 2;
+    const int era = y / 400, year = y - era * 400, day = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + year * 365 + year / 4 - year / 100 + day - 719468;
+  }
+
+  struct BigMemory : ArduinoJson::Allocator {  // the slower kind, there is plenty of it
+    void *allocate(size_t n) override { return ps_malloc(n); }
+    void deallocate(void *p) override { free(p); }
+    void *reallocate(void *p, size_t n) override { return ps_realloc(p, n); }
+  };
+
   bool fetchWeather() {
-    char url[400];
+    char url[640];
     snprintf(url, sizeof url,
-             "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day,wind_speed_10m,wind_direction_10m"
+             "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,is_day,wind_speed_10m,wind_direction_10m,apparent_temperature,relative_humidity_2m"
+             "&hourly=temperature_2m,weather_code,precipitation_probability,is_day&forecast_hours=30"
              "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
              "&temperature_unit=%s&wind_speed_unit=%s&timezone=auto&forecast_days=4",
              latitude, longitude, fahrenheit ? "fahrenheit" : "celsius", fahrenheit ? "mph" : "kmh");
-    JsonDocument d;
+    BigMemory memory;
+    JsonDocument d(&memory);
     if (deserializeJson(d, get(url))) return false;
     JsonObject now = d["current"], day = d["daily"];
     if (now.isNull() || day.isNull()) return false;
@@ -408,6 +503,19 @@ class Net {
     static const char *const points[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};  // where the wind comes from
     snprintf(w.wind, sizeof w.wind, "%d %s %s", (int)lroundf(now["wind_speed_10m"] | 0.0f), fahrenheit ? "mph" : "kph",
              points[((int)lroundf((now["wind_direction_10m"] | 0.0f) / 45.0f)) & 7]);
+    if (!now["apparent_temperature"].isNull()) snprintf(w.hours.feels, sizeof w.hours.feels, "%d°", (int)lroundf(now["apparent_temperature"] | 0.0f));
+    if (!now["relative_humidity_2m"].isNull()) snprintf(w.hours.humidity, sizeof w.hours.humidity, "%d%%", now["relative_humidity_2m"] | 0);
+    JsonObject hour = d["hourly"];
+    struct tm first = {};
+    if (sscanf(hour["time"][0] | "", "%d-%d-%dT%d", &first.tm_year, &first.tm_mon, &first.tm_mday, &first.tm_hour) == 4) {
+      w.hours.start = daysTo(first.tm_year, first.tm_mon, first.tm_mday) * 86400u + first.tm_hour * 3600u;
+      w.hours.count = min((int)hour["time"].size(), Hours::MOST);
+      for (int i = 0; i < w.hours.count; i++) {
+        w.hours.temp[i] = constrain((int)lroundf(hour["temperature_2m"][i] | 0.0f), -127, 127);
+        w.hours.icon[i] = iconFor(hour["weather_code"][i] | 0, (hour["is_day"][i] | 1) != 0);
+        w.hours.chance[i] = hour["precipitation_probability"][i] | 0;
+      }
+    }
     strlcpy(w.city, where, sizeof w.city);
     for (int i = 0; i < FORECAST_DAYS; i++) {  // today is the clock; the forecast starts tomorrow
       Day &f = w.days[i];

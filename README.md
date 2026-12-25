@@ -60,6 +60,14 @@ Hold the button on the Claude page and ask something: a Claude on your PC answer
 for permission from any session come up over whatever the knob shows. It works over USB, and over Tailscale when the knob is on Wi-Fi
 somewhere else. It needs some setting up: see [docs/claude.md](docs/claude.md).
 
+### Without the cable
+
+A knob that is on the same network as a Linux PC with Desk Knob gets its stats, music, notifications and Claude over Wi-Fi when it is
+unplugged, and controls the volume and the music there. Plug it into each PC once: that gives it the PC's key, and only a knob with the
+key can connect. With more than one PC, **Settings > Computer** on the knob lists them: pick one, or **Automatic** for any that is
+there. Swipe a PC sideways to forget it. The scroll page and typing need USB or Bluetooth. A guest network that keeps devices apart, or a
+firewall on the PC, stops it: allow port 47812, TCP and UDP. It can be turned off in the PC app (**Wireless**). [docs/wireless.md](docs/wireless.md) has the details.
+
 ## Set up a PC
 
 ### Linux
@@ -112,7 +120,7 @@ If the knob isn't found, turn the USB-C plug over. The board has two chips and t
 - `host/`: the Linux PC program, its settings app, and the USB permission rule. The messages between PC and knob are listed at
   the top of `knob_stats.py`.
 - `windows/`: the Windows version of the PC program.
-- `art/`: the Meteocons weather art (`meteocons/`) and the pictures made from it for the SD card (`sd/`).
+- `art/`: the apps' icon (`desk-knob-45-right-30-leanback.svg`), the Meteocons weather art (`meteocons/`) and the pictures made from it for the SD card (`sd/`).
 - `tools/`: flashing, copying files to the card, making the fonts and weather pictures, tests, and `preview.cpp`, which draws every
   screen on the PC (`python3 tools/make_docs.py` makes the picture above from it). Stop the PC program before using the
   tests that talk to the knob: `systemctl --user stop knob-stats`.
@@ -136,6 +144,8 @@ The code is under the [MIT licence](LICENSE).
 - The Tailscale connection is [microlink](https://github.com/CamM2325/microlink) by Cameron Malone, MIT licence
   ([lib/microlink/LICENSE](lib/microlink/LICENSE)), with parts of
   [wireguard-lwip](https://github.com/smartalock/wireguard-lwip) by Daniel Hope, BSD 3-Clause.
+- Wi-Fi Easy Connect comes from wpa_supplicant (BSD) in ESP-IDF (Apache 2.0): see [lib/wpa_dpp](lib/wpa_dpp/README.md).
+- The Android app reads QR codes with [ZXing](https://github.com/zxing/zxing), Apache License 2.0.
 - The firmware is built with [Arduino core for ESP32](https://github.com/espressif/arduino-esp32) (LGPL 2.1) and
   [Arduino_GFX](https://github.com/moononournation/Arduino_GFX) (BSD).
 

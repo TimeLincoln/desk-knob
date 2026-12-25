@@ -11,6 +11,7 @@ Lines sent:
   Z <seconds since 1970> <seconds east of UTC>   (to go on from when the PC leaves)
   W <temp>\t<sky>\t<high and low>\t<icon>\t<wind>   (empty until known)
   F <day>\t<high>\t<low>\t<chance of rain>\t<icon>, three times   (forecast)
+  FH <first hour, local time as seconds since 1970>\t<feels like>\t<humidity>\t<temperature> <icon> <chance of rain>, for each hour
   N <app>\t<title>\t<text>           (a new desktop notification)
   U <5h %>\t<reset>\t<7d %>\t<reset>\t<note>   (Claude usage, for firmware before UL)
   UL <5h %> <reset> <7d %> <reset> <when reported> <now>   (Claude usage; % -1 if unknown, times in seconds since 1970)
@@ -26,6 +27,7 @@ Settings: see knob_config.py. Weather: open-meteo.com.
 """
 import argparse
 import base64
+import calendar
 import glob
 import io
 import html
@@ -42,6 +44,7 @@ import urllib.parse
 import urllib.request
 
 import knob_config
+import knob_lan
 from knob_config import fetch_json
 
 try:
@@ -54,7 +57,7 @@ try:
 except ImportError:  # no python-gobject: everything but the song still works
     Gio = None
 
-PORT_GLOB = "/dev/serial/by-id/*Desk_Knob*"
+PORT_GLOB = os.environ.get("KNOB_USB", "/dev/serial/by-id/*Desk_Knob*")
 INTERVAL = 1.0
 CLAUDE_USAGE = os.path.expanduser("~/.claude/.claude-manager/statusline.json")  # written by claude-manager
 ALARM_SOUND = "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
@@ -194,7 +197,8 @@ class Weather:
         units = self.config.get("units", "fahrenheit")
         d = fetch_json("api.open-meteo.com", "/v1/forecast",
                        latitude=self.config["latitude"], longitude=self.config["longitude"],
-                       current="temperature_2m,weather_code,is_day,wind_speed_10m,wind_direction_10m", daily="weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                       current="temperature_2m,weather_code,is_day,wind_speed_10m,wind_direction_10m,apparent_temperature,relative_humidity_2m",
+                       hourly="temperature_2m,weather_code,precipitation_probability,is_day", forecast_hours=30, daily="weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
                        temperature_unit=units, wind_speed_unit="mph" if units == "fahrenheit" else "kmh", timezone="auto", forecast_days=4)
         now, day = d["current"], d["daily"]
         high, low = ([round(t) for t in day[f"temperature_2m_{m}"]] for m in ("max", "min"))
@@ -208,7 +212,13 @@ class Weather:
             icon = NIGHT_ICONS.get(icon, icon)
         wind = "{} {} {}".format(round(now["wind_speed_10m"]), "mph" if units == "fahrenheit" else "kph",
                                  ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[round(now["wind_direction_10m"] / 45) % 8])
-        return "W {}°\t{}\tH {}°  L {}°\t{}\t{}\nF {}\n".format(
+        hour, hours = d["hourly"], []
+        for temp, code, chance, light in zip(hour["temperature_2m"], hour["weather_code"], hour["precipitation_probability"], hour["is_day"]):
+            kind = ICONS.get(code, 0)
+            hours.append(f"{round(temp or 0)} {kind if light else NIGHT_ICONS.get(kind, kind)} {chance or 0}")
+        start = calendar.timegm(time.strptime(hour["time"][0], "%Y-%m-%dT%H:%M"))
+        more = "FH {}\t{}°\t{}%\t{}\n".format(start, round(now["apparent_temperature"]), round(now["relative_humidity_2m"]), " ".join(hours))
+        return more + "W {}°\t{}\tH {}°  L {}°\t{}\t{}\nF {}\n".format(
             round(now["temperature_2m"]), SKY.get(now["weather_code"], ""),
             high[0], low[0], icon, wind, "\t".join(fields))
 
@@ -673,9 +683,9 @@ class Device:
             json.dump(self.state, f)
         os.replace(tmp, knob_config.DEVICE)
 
-    def connected(self, up):
+    def connected(self, up, wireless=False):
         self.migrated = False
-        self.state["connected"] = up
+        self.state["connected"], self.state["wireless"] = up, wireless
         if up:
             self.send("CFG?\n")
         else:
@@ -740,12 +750,14 @@ class Program:
     def __init__(self, printing):
         self.printing = printing
         self.fd, self.last_error, self.inbox = None, None, b""
+        self.wireless = False  # the knob is reached over the network, not USB
         self.config, self.config_stamp = knob_config.load(), knob_config.stamp()
         self.weather = Weather(self.config)
         self.stats, self.network, self.media, self.alarms, self.ringer = Stats(), Network(), Media(), Alarms(), Ringer()
         self.audio, self.notes = watch_audio(), Notifications()
         self.cover_sent = None  # which picture the knob has
         self.control = None if printing else open_control()
+        self.lan = knob_lan.Lan(lambda: self.config.get("wireless", True)) if not printing and knob_lan.available() else None
         self.memos, self.device, self.claude = Memos(self.send), Device(self.send), Claude(self.send_whole)
 
     def send(self, line):
@@ -808,11 +820,40 @@ class Program:
             if self.fd is not None:
                 self.last_error, self.inbox, self.cover_sent = None, b"", None
                 print("knob connected", flush=True)
+                self.wireless = False
                 self.device.connected(True)
+                if self.lan:
+                    self.send(self.lan.pairing_line())  # only ever over USB
         except OSError as e:
             if str(e) != self.last_error:
                 self.last_error = str(e)
                 print(f"cannot open knob: {e}", flush=True)
+
+    def connect_wireless(self):
+        fd = self.lan.take() if self.lan else None
+        if fd is None:
+            return
+        if self.fd is not None and not self.wireless:
+            return os.close(fd)  # the one on USB goes first
+        if self.fd is not None:
+            self.disconnected()
+        os.set_blocking(fd, False)
+        self.fd, self.wireless, self.inbox, self.cover_sent = fd, True, b"", None
+        print("knob connected over the network", flush=True)
+        self.device.connected(True, wireless=True)
+
+    KEYS = {"cd": "play", "b5": "next", "b6": "previous"}
+
+    def key(self, usage):
+        """A key that the knob presses itself when it is on USB."""
+        if usage in self.KEYS:
+            self.media.control(self.KEYS[usage])
+        elif usage in ("e9", "ea"):
+            subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", f"{knob_config.volume_step()}%" + ("+" if usage == "e9" else "-")], timeout=2)
+            self.send(volume_line())
+        elif usage == "e2":
+            subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], timeout=2)
+            self.send(volume_line())
 
     def read_knob(self):
         try:
@@ -828,6 +869,8 @@ class Program:
         for line in map(bytes.strip, lines):
             if self.claude.line(line) or self.memos.line(line) or self.device.line(line):
                 pass
+            elif m := re.fullmatch(rb"KEY ([0-9a-f]{1,3})", line):
+                self.key(m[1].decode())
             elif line == b"RING":
                 self.ringer.start()
             elif line == b"STOP":
@@ -862,8 +905,11 @@ class Program:
             self.weather = Weather(self.config)
 
     def tick(self):
+        if self.wireless and self.fd is not None and (glob.glob(PORT_GLOB) or not self.config.get("wireless", True)):
+            self.disconnected()  # the cable goes first, or it was turned off
         if self.fd is None and not self.printing:
             self.connect()
+        self.connect_wireless()
         if self.fd is not None:
             self.claude.connect()
         self.reload_config()

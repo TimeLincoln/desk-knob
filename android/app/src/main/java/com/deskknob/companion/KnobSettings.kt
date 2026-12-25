@@ -22,6 +22,12 @@ class KnobSettings(private val send: (String) -> Unit) {
     var looking by mutableStateOf(false)
         private set
 
+    /** What the phone's Easy Connect needs to send a network to the knob; null while there is nothing to show. */
+    var easyCode by mutableStateOf<String?>(null)
+        private set
+    var easyWaiting by mutableStateOf(false)
+        private set
+
     private var wifi: Wifi? = null
     private var bluetooth: Bluetooth? = null
     private val devices = mutableListOf<Paired>()
@@ -32,7 +38,10 @@ class KnobSettings(private val send: (String) -> Unit) {
         if (line.startsWith("NET ")) {
             val f = line.substring(4).split("\t", limit = 2)
             val n = f[0].split(" ")
-            if (f[0] == "end") {
+            if (f[0] == "easy") {
+                easyWaiting = false
+                easyCode = f.getOrNull(1)?.takeIf { it.startsWith("DPP:") }
+            } else if (f[0] == "end") {
                 networks = found.toList(); found.clear(); looking = false
             } else if (f.size == 2 && n.size == 2) {
                 found += Network(f[1], n[0].toIntOrNull() ?: 1, n[1] == "1")
@@ -58,7 +67,7 @@ class KnobSettings(private val send: (String) -> Unit) {
 
     /** The link was lost: nothing is known any more. */
     fun clear() {
-        report = null; networks = emptyList(); looking = false
+        report = null; networks = emptyList(); looking = false; easyCode = null; easyWaiting = false
         wifi = null; bluetooth = null; devices.clear(); found.clear()
     }
 
@@ -68,6 +77,9 @@ class KnobSettings(private val send: (String) -> Unit) {
     fun setBluetooth(on: Boolean) = set("bt", on)
     fun forgetDevice(d: Paired) = send("SET unbond\t${d.address}")
     fun forgetNetwork() = send("WIFI")
+    fun shareEasily() { easyCode = null; easyWaiting = true; send("SET easy\t1") }
+    /** The phone's screen for it is closed. */
+    fun sharedEasily(done: Boolean) { easyCode = null; easyWaiting = false; if (!done) send("SET easy\t0") }
     fun look() { looking = true; send("SET scan\t1") }
     fun lookedTooLong() { looking = false }
 

@@ -6,9 +6,12 @@ report in CACHE/device.json for the settings app: {connected, settings, wifi, bl
 ~/.config/desk-knob.json (on Windows %APPDATA%\\desk-knob.json) holds what only the PC uses:
   alarms                       [{time: "07:30", label, days: [0-6, Monday = 0], enabled}];
                                no days = rings once
+  wireless                     false: do not answer a knob on the network, only one on USB
 Older versions kept clock, units, place, latitude, longitude, notifications and usb_on_top there too. They are given to a knob that
 never had its own, once, and used with a knob whose firmware does not report its settings.
 """
+import functools
+import subprocess
 import json
 import os
 import tempfile
@@ -115,3 +118,13 @@ def find_places(name):
     # Two decimals (about 1 km) is all a forecast needs.
     return [(", ".join(filter(None, (p["name"], p.get("admin1"), p.get("country")))),
              round(p["latitude"], 2), round(p["longitude"], 2)) for p in found]
+
+
+@functools.cache
+def volume_step():
+    """How much a volume key changes the volume here, in percent: the desktop's own setting, if it has one."""
+    try:
+        out = subprocess.run(["gsettings", "get", "org.gnome.settings-daemon.plugins.media-keys", "volume-step"], capture_output=True, text=True, timeout=2).stdout
+        return min(20, max(1, int(out)))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 5

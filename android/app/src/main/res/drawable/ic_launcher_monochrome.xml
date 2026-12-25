@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made by tools/make_icons.py from art/desk-knob-45-right-30-leanback.svg -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.5824" android:scaleY="0.5824" android:translateX="16.293" android:translateY="17.166">
+        <path android:pathData="M35.00,22.28A50.0,43.3 45.0 0,1 105.72,93.00A50.0,43.3 45.0 0,1 35.00,22.28ZM44.73,32.01A36.25,31.39 45.0 0,1 95.99,83.27A36.25,31.39 45.0 0,1 44.73,32.01Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+        <path android:pathData="M28.64,28.64L22.28,35.01A50.0,43.3 45.0 0,0 92.99,105.72L99.36,99.35A50.0,43.3 45.0 0,1 28.64,28.64Z" android:fillColor="#FFFFFF" android:fillType="evenOdd" />
+        <path android:pathData="M 57.76 72.52 A 22.50 19.49 45.00 1 1 87.22 72.52" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:fillType="evenOdd" />
+    </group>
+</vector>

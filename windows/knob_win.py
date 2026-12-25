@@ -520,13 +520,10 @@ def tray(program):
     """A tray icon with Settings and Quit, if pystray is there. Runs beside the main loop."""
     try:
         import pystray
-        from PIL import Image, ImageDraw
+        from PIL import Image
     except ImportError:
         return None
-    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.ellipse((4, 4, 60, 60), fill=(214, 197, 255, 255))
-    draw.ellipse((22, 22, 42, 42), fill=(24, 24, 28, 255))
+    image = Image.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "desk-knob.ico"))
 
     def settings(*_):
         if getattr(sys, "frozen", False):  # the packaged program opens its own settings window

@@ -311,6 +311,11 @@ class Window(Adw.PreferencesWindow):
         group = Adw.PreferencesGroup(description="These settings are kept in the knob, so they are the same on every computer.")
         self.link_row = Adw.ActionRow(title="Desk Knob")
         group.add(self.link_row)
+        if knob_config.SOCKET:  # Linux
+            wireless = Adw.SwitchRow(title="Wireless", subtitle="Reach the knob over the network when it is unplugged. Plug it in once first.",
+                                     active=self.config.get("wireless", True))
+            wireless.connect("notify::active", lambda row, _: self.save(lambda c: c.update(wireless=row.get_active())))
+            group.add(wireless)
         return group
 
     def poll_device(self):
@@ -342,8 +347,8 @@ class Window(Adw.PreferencesWindow):
         self.showing = False
         for group in self.device_groups:
             group.set_sensitive(known)
-        self.link_row.set_subtitle("Connected" if known else "Connected, but its firmware is too old to share its settings" if d["connected"]
-                                   else "The knob program is not running" if not self.running else "Not connected over USB")
+        self.link_row.set_subtitle(("Connected over the network" if d.get("wireless") else "Connected") if known else "Connected, but its firmware is too old to share its settings" if d["connected"]
+                                   else "The knob program is not running" if not self.running else "Not connected")
         place = self.place_name()
         if place != self.place_shown:
             self.place_shown = place

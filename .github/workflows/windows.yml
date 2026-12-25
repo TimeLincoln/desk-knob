@@ -42,7 +42,7 @@ jobs:
           python -c "import sys; sys.path[:0]=['host','windows']; import knob_win_settings as k; w=k.Settings(); w.update(); w.destroy(); print('settings window ok')"
       - name: Package
         run: >
-          pyinstaller --noconfirm --noconsole --name desk-knob --paths host --paths windows
+          pyinstaller --noconfirm --noconsole --name desk-knob --icon windows/desk-knob.ico --add-data "windows/desk-knob.ico;." --paths host --paths windows
           --hidden-import knob_win_settings --collect-submodules winrt --collect-all pystray
           --collect-all pycaw --collect-all comtypes windows/knob_win.py
       - name: Try the program

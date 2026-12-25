@@ -32,6 +32,7 @@
 #include "power.h"
 #include "claude.h"
 #include "remote.h"
+#include "lan.h"
 #include "usage.h"
 #include <JPEGDEC.h>
 
@@ -83,12 +84,17 @@ Preferences settings;
 Stats stats;
 Clock wall;
 Day forecast[FORECAST_DAYS];
+Hours hours;
+int forecastPage = 0;       // under the forecast's line: 0 the rest of today, 1 the next days
+float forecastSlide = 0, forecastBase = 0;  // where they are, on the way between them too
+Glide forecastGlide;
 uint32_t weatherSeen = 0;  // when the weather shown was last told, in seconds since 1970; it stays until there is newer
 uint32_t weatherToldAt = 0;  // the same in millis(), until the time is known; 0 = done
 struct SavedWeather {      // kept through a restart
   uint32_t seen;
   Clock clock;  // only its weather and city are used
   Day days[FORECAST_DAYS];
+  Hours hours;
 };
 uint32_t weatherSaved = 0;  // the weatherSeen that was saved
 Usage usage;             // as shown
@@ -114,7 +120,7 @@ bool timerView = false;    // the timer is showing in place of the clock
 bool forecastView = false;  // so is the forecast
 int settingsSelected = 0;  // the setting the knob has chosen
 enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD, FLOW_WIFI, FLOW_SECURITY, FLOW_NAME, FLOW_BT, FLOW_PAIRCODE, FLOW_BATTERY,
-            FLOW_PLACE, FLOW_PLACEFIND, FLOW_PLACEWAIT, FLOW_PLACES };  // the menus opened from the settings page. PLACE: where the weather is for; typing a city or ZIP code, the search, what it found
+            FLOW_PLACE, FLOW_PLACEFIND, FLOW_PLACEWAIT, FLOW_PLACES, FLOW_COMPUTER };  // the menus opened from the settings page. PLACE: where the weather is for; typing a city or ZIP code, the search, what it found
 Flow flow = FLOW_NONE;
 int listSelected = 0, chosen = 0;  // listSelected: Ui::LIST_BACK (-1) is the entry that goes back, before the first;  chosen: the network picked from the list, -1 for one typed in (hidden)
 char hiddenName[33] = "";  // the name typed for a hidden network
@@ -166,6 +172,8 @@ bool usbUp = false, linkUp = false;  // linkUp: a computer is there (USB, or Blu
 bool phoneUp = false;  // a phone is connected (Bluetooth set to be a phone's)
 uint32_t linkSeenAt = 0;
 BleLink ble;
+Lan lan;  // a computer over Wi-Fi, while there is no cable
+bool lanTest = false;
 Power power;
 bool appUp = false;  // the phone's companion app is connected over Bluetooth, and has said so
 char phoneName[24] = "";
@@ -194,6 +202,10 @@ const char *linkName() {
     snprintf(text, sizeof text, "Bluetooth · %s", appUp && phoneName[0] ? phoneName : ble.peer());
     return text;
   }
+  if (!usbUp && lan.linked()) {
+    snprintf(text, sizeof text, "Wi-Fi · %s", lan.peer());
+    return text;
+  }
   return "USB";
 }
 void sendMouse(int dx, int dy, int wheel) {
@@ -217,6 +229,7 @@ void hostf(const char *format, ...) {
   va_end(args);
   Serial.println(text);
   if (Stream *line = ble.line()) line->println(text);
+  if (lan.linked()) lan.send(text);
 }
 volatile uint32_t touchSignalUs = 0, touchSignals = 0;  // when the touch chip last had something to say, and how often it has
 
@@ -237,6 +250,7 @@ struct {
   TaskHandle_t helper = nullptr;
   SemaphoreHandle_t done = nullptr;
 } work;
+uint32_t pictures = 0;
 uint32_t slowUs = 0, slowAt = 0;  // the slowest, and when
 uint32_t recordUs = 0, drawUs = 0, sendUs = 0, changedPixels = 0;  // the last picture
 
@@ -292,6 +306,7 @@ struct Drawing {
     held = recorder.tiles;
     if (recorder.full) held.forget(), Serial.println("DRAW: the page has more shapes than there is room for");
     if (work.live) state->onScreen = held;
+    pictures++;
     recordUs = t0 - startUs;
     if (recordUs > slowUs) slowUs = recordUs, slowAt = millis();
     drawUs = micros() - t0;
@@ -315,7 +330,7 @@ void present() {
 }
 
 bool claudeThere();
-bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS || p == PAGE_SCROLL ? linkUp : p == PAGE_CLAUDE ? claudeThere() : true; }
+bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS ? linkUp : p == PAGE_SCROLL ? usbUp || useBle() : p == PAGE_CLAUDE ? claudeThere() : true; }
 int shownPages(int *list) {
   int n = 0;
   for (int p = 0; p < PAGE_COUNT; p++)
@@ -778,7 +793,7 @@ void memoTask(void *) {
 Claude *claude = nullptr;
 Remote remote;
 bool awayTest = false;
-enum ClaudeVia { VIA_NONE, VIA_USB, VIA_TAILSCALE } claudeVia = VIA_NONE;  // USB when it is there
+enum ClaudeVia { VIA_NONE, VIA_USB, VIA_LAN, VIA_TAILSCALE } claudeVia = VIA_NONE;  // USB when it is there
 uint8_t *talkStore = nullptr;
 constexpr size_t TALK_ROOM = 256 * 1024;  // 8 seconds the computer may lag behind
 std::atomic<size_t> talkIn{0}, talkOut{0};
@@ -826,12 +841,13 @@ void talkStart() {
 
 void claudeSend(const char *line) {
   if (claudeVia == VIA_TAILSCALE) remote.send(line);
+  else if (claudeVia == VIA_LAN) lan.send(line);
   else Serial.println(line);
 }
 // Whether another long line may go out over USB in this turn of the loop. The buffer is only 64 bytes, so a line never fits in it: a write
 // waits while the computer reads, about a millisecond for 500 bytes. A full buffer means that nobody is reading.
 bool usbTakes(uint32_t since);
-bool claudeTakes(uint32_t since) { return claudeVia == VIA_TAILSCALE ? remote.room() > 600 : usbTakes(since); }
+bool claudeTakes(uint32_t since) { return claudeVia == VIA_TAILSCALE ? remote.room() > 600 : claudeVia == VIA_LAN ? lan.room() > 600 : usbTakes(since); }
 bool usbTakes(uint32_t since) { return Serial.availableForWrite() > 0 && millis() - since < 8; }
 
 int encode64(const uint8_t *raw, size_t got, char *to) {
@@ -907,9 +923,9 @@ void claudeGone() {
 // Reaches the computer over Tailscale while USB does not.
 void remoteTick() {
   static uint32_t usbAt = 0;
-  if (claudeVia == VIA_USB && !usbUp) claudeGone();
-  if (claudeVia == VIA_USB || (usbUp && !awayTest)) usbAt = millis();
-  remote.want(claudeVia != VIA_USB && millis() - usbAt > 8000 && net.state() == NET_ONLINE);
+  if ((claudeVia == VIA_USB && !usbUp) || (claudeVia == VIA_LAN && !lan.linked())) claudeGone();
+  if (claudeVia == VIA_USB || claudeVia == VIA_LAN || (usbUp && !awayTest)) usbAt = millis();
+  remote.want(claudeVia != VIA_USB && claudeVia != VIA_LAN && millis() - usbAt > 8000 && net.state() == NET_ONLINE);
   if (claudeVia == VIA_TAILSCALE && remote.state != Remote::LINKED) claudeGone();
   static bool loginShown = false;
   if (remote.state == Remote::LOGIN && !loginShown) {
@@ -933,7 +949,7 @@ void remoteTick() {
       }
       line[len] = 0;
       len = 0;
-      if (line[0] != 'K' || claudeVia == VIA_USB) continue;
+      if (line[0] != 'K' || claudeVia == VIA_USB || claudeVia == VIA_LAN) continue;
       claudeVia = VIA_TAILSCALE;
       claudeLine(line);
     }
@@ -978,25 +994,38 @@ bool memoNameOk(const char *n) {
   return true;
 }
 
+bool fromLan = false;  // the line being handled came over Wi-Fi
+bool memoByLan = false;  // so did the last question about memos: that is where the answers go
+void memoSay(const char *format, ...) {
+  char text[120];
+  va_list args;
+  va_start(args, format);
+  vsnprintf(text, sizeof text, format, args);
+  va_end(args);
+  if (memoByLan) lan.send(text);
+  else Serial.println(text);
+}
+
 void memoCommand(char kind, const char *name) {
+  memoByLan = fromLan;
   if (kind == 'L') {
     File dir = sdReady ? SD_MMC.open("/memos") : File();
     if (dir && dir.isDirectory())
       for (File f = dir.openNextFile(); f; f = dir.openNextFile())
-        if (!f.isDirectory()) Serial.printf("ML: %s %u\n", f.name(), (unsigned)f.size());
-    Serial.println("ML: end");
+        if (!f.isDirectory()) memoSay("ML: %s %u", f.name(), (unsigned)f.size());
+    memoSay("ML: end");
   } else if (kind == 'G') {
     char path[64];
     snprintf(path, sizeof path, "/memos/%s", name);
     if (memoSending) memoSending.close();
     memoSending = memoNameOk(name) && sdReady && !memoBusy ? SD_MMC.open(path) : File();
-    if (!memoSending) Serial.printf("MG: no %s\n", name);
-    else Serial.printf("MG: %s %u\n", name, (unsigned)memoSending.size());
+    if (!memoSending) memoSay("MG: no %s", name);
+    else memoSay("MG: %s %u", name, (unsigned)memoSending.size());
   } else if (kind == 'X') {
     char path[64];
     snprintf(path, sizeof path, "/memos/%s", name);
     const bool ok = memoNameOk(name) && sdReady && !memoBusy && SD_MMC.remove(path);
-    Serial.printf("MX: %s %s\n", ok ? "ok" : "no", name);
+    memoSay("MX: %s %s", ok ? "ok" : "no", name);
     if (ok) memoCountFiles();
   }
 }
@@ -1004,15 +1033,16 @@ void memoCommand(char kind, const char *name) {
 // Sends the next piece of a memo being fetched, if the port has room. Called from the loop, so the screen carries on.
 void memoPump() {
   if (!memoSending) return;
+  if (memoByLan && !lan.linked()) return memoSending.close();
   static const char *const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   uint8_t raw[384];
   char line[3 + 512 + 2];
   const uint32_t since = millis();
-  while (usbTakes(since)) {
+  while (memoByLan ? lan.room() > 600 : usbTakes(since)) {
     const size_t got = memoSending.read(raw, sizeof raw);
     if (!got) {
       memoSending.close();
-      Serial.println("MG: end");
+      memoSay("MG: end");
       return;
     }
     int n = 0;
@@ -1022,8 +1052,9 @@ void memoPump() {
       line[n++] = digits[v >> 18 & 63], line[n++] = digits[v >> 12 & 63];
       line[n++] = i + 1 < got ? digits[v >> 6 & 63] : '=', line[n++] = i + 2 < got ? digits[v & 63] : '=';
     }
-    line[n++] = '\n';
-    Serial.write((const uint8_t *)line, n);
+    line[n] = 0;
+    if (memoByLan) lan.send(line);
+    else line[n++] = '\n', Serial.write((const uint8_t *)line, n);
   }
 }
 
@@ -1040,7 +1071,7 @@ bool memoArrivalDone = false;  // the card was looked at when the page was chose
 bool revealDragging = false;  // a finger is sliding the memo
 bool memoRevealed = false;  // the middle memo has been swiped to show its delete button
 float memoRevealNow = 0;    // 0 to 1, glides towards that
-bool listFlow() { return flow == FLOW_LIST || flow == FLOW_WIFI || flow == FLOW_SECURITY || flow == FLOW_BT || flow == FLOW_BATTERY || flow == FLOW_PLACE || flow == FLOW_PLACES; }  // flows that are a scrolling list (listSelected)
+bool listFlow() { return flow == FLOW_LIST || flow == FLOW_WIFI || flow == FLOW_SECURITY || flow == FLOW_BT || flow == FLOW_BATTERY || flow == FLOW_PLACE || flow == FLOW_PLACES || flow == FLOW_COMPUTER; }  // flows that are a scrolling list (listSelected)
 bool typingFlow() { return flow == FLOW_PASSWORD || flow == FLOW_NAME || flow == FLOW_PLACEFIND; }
 int wifiRowIds[3];  // the Wi-Fi menu's rows: 0 the switch, 1 the saved network, 2 join a network
 int wifiRowCount() {
@@ -1063,7 +1094,9 @@ int btRowCount() {
   }
   return n;
 }
-int flowCount() { return flow == FLOW_LIST ? net.foundCount() + 1 : flow == FLOW_WIFI ? wifiRowCount() : flow == FLOW_BT ? btRowCount() : flow == FLOW_BATTERY ? (int)Power::ROWS : flow == FLOW_PLACES ? net.placeCount() : 2; }  // the last network row is "Hidden network"
+Lan::Pc pcs[Lan::ROWS];  // the Computer menu: "Automatic", then these
+int pcCount = 0;
+int flowCount() { return flow == FLOW_COMPUTER ? pcCount + 1 : flow == FLOW_LIST ? net.foundCount() + 1 : flow == FLOW_WIFI ? wifiRowCount() : flow == FLOW_BT ? btRowCount() : flow == FLOW_BATTERY ? (int)Power::ROWS : flow == FLOW_PLACES ? net.placeCount() : 2; }  // the last network row is "Hidden network"
 uint32_t hpShownAt = 0, hpSaveAt = 0;  // the volume is kept two seconds after the last change
 int headphoneVolume = 30;  // 0 to 100, kept
 volatile bool playStop = false, playPaused = false, playBusy = false, playFinished = false;
@@ -1242,6 +1275,7 @@ void changeSetting(const char *name, const char *value) {
   else if (is("place")) net.setPlace(value);
   else if (is("wifi")) net.setEnabled(on);
   else if (is("scan")) net.requestScan(), scanFor = 1;
+  else if (is("easy")) net.requestEasy(value[0] == '1');
   else if (is("bt")) ble.setEnabled(on);
   else if (is("pairing")) ble.setPairing(on);
   else if (is("unbond")) {
@@ -1371,6 +1405,23 @@ void parseLine(char *line) {
     mediaLive = live != 0;
     mediaLength = length;
     mediaCanSeek = seek && length > 0 && at >= 0;
+  } else if (line[0] == 'F' && line[1] == 'H') {  // the coming hours: "FH <start>\t<feels like>\t<humidity>\t<temperature> <icon> <chance>..."
+    if (net.ownWeather()) return;
+    Hours h;
+    char *rest = line + 3;
+    char start[16] = "";
+    takeField(rest, start, sizeof start);
+    h.start = strtoul(start, nullptr, 10);
+    takeField(rest, h.feels, sizeof h.feels);
+    takeField(rest, h.humidity, sizeof h.humidity);
+    for (char *p = rest; p && h.count < Hours::MOST;) {
+      int temp, icon, chance, used = 0;
+      if (sscanf(p, "%d %d %d%n", &temp, &icon, &chance, &used) != 3) break;
+      h.temp[h.count] = temp, h.icon[h.count] = icon, h.chance[h.count++] = chance;
+      p += used;
+    }
+    if (h.count) hours = h;
+    if (page == PAGE_HOME && forecastView && !showVolume) dirty = true;
   } else if (line[0] == 'F' && line[1] == ' ') {
     if (net.ownWeather() || !hostWeather) return;
     char *rest = line + 2;
@@ -1440,9 +1491,23 @@ void parseLine(char *line) {
     Asking *a = claude->first();
     Serial.printf("CLAUDE %s, state %d, heard '%s', answer %d bytes in %d lines, asked: %s, over the page: %d, read to the end: %d, note '%s'\n", claude->online ? "there" : "not there", claude->state, claude->heard, (int)strlen(claude->answer), claude->lineCount, a ? a->text : "nothing", askShown, askEnd, claude->note);
     Serial.printf("REMOTE via %d, state %d, key %s, refused %lu\n", claudeVia, remote.state, remote.known() ? "known" : "none", (unsigned long)remote.refused);
+  } else if (!strncmp(line, "LAN ", 4)) {  // for testing: 1 as if there was no cable, 0 as it is; "LAN ?" tells; "LAN k" presses volume up
+    if (line[4] == '1') lanTest = true;
+    if (line[4] == '0') lanTest = false;
+    if (line[4] == 'k') sendKey(CONSUMER_CONTROL_VOLUME_INCREMENT);
+    if (line[4] == 'c') lan.choose(line + 5);
+    if (line[4] == 'f') lan.forget(line + 5);
+    if (line[4] == 'm') page = PAGE_SETTINGS, flow = FLOW_COMPUTER, dirty = true;
+    if (line[4] == 'h') page = PAGE_HOME, dirty = true;
+    Serial.printf("LAN linked %d, link '%s', claude via %d, volume %d, song %d letters, cover %d, error %d, computers %d:", lan.linked(), linkName(), claudeVia, volume, (int)strlen(title), artReady, lan.lastFailure(), pcCount);
+    for (int i = 0; i < pcCount; i++) Serial.printf(" [%s%s%s%s]", pcs[i].paired ? "paired " : "", pcs[i].seen ? "seen " : "", pcs[i].chosen ? "chosen " : "", pcs[i].connected ? "connected" : "");
+    Serial.println();
   } else if (!strcmp(line, "AWAY")) {  // for testing: Claude over Tailscale although USB is plugged in, until a line about it comes over USB
     awayTest = true;
     claudeGone();
+  } else if (!strncmp(line, "FORECAST ", 9)) {  // for testing: opens the forecast on one of its pages; with -1 the clock
+    page = PAGE_HOME, forecastView = line[9] != '-', forecastPage = line[9] == '1', dirty = true;
+    Serial.printf("HOURS %d, feels %s, humidity %s, pictures drawn %lu\n", hours.count, hours.feels, hours.humidity, (unsigned long)pictures);
   } else if (!strcmp(line, "RESTART")) {  // for testing
     ESP.restart();
   } else if (!strncmp(line, "FIND ", 5)) {  // for testing: search for a place as the Location menu does
@@ -1608,8 +1673,46 @@ void readBle() {
   }
 }
 
+// The computer over Wi-Fi: used while there is no cable. The same lines, but keys are only taken over the cable.
+void lanTick() {
+  static uint32_t cableAt = 0, listedAt = 0;
+  if (usbUp && !lanTest) cableAt = millis();
+  const bool menu = page == PAGE_SETTINGS && flow == FLOW_COMPUTER;
+  lan.want((!cableAt || millis() - cableAt > 3000) && net.state() == NET_ONLINE, menu);
+  if (millis() - listedAt > (menu ? 500 : 5000) && !memoRevealed && !revealDragging) {
+    static Lan::Pc now[Lan::ROWS];
+    listedAt = millis();
+    const int n = lan.list(now);
+    if (n != pcCount || memcmp(now, pcs, n * sizeof now[0])) {
+      memcpy(pcs, now, sizeof now);
+      pcCount = n;
+      if (menu) listSelected = constrain(listSelected, -1, pcCount), dirty = true;
+    }
+  }
+  static char *line = (char *)ps_malloc(1500);
+  static size_t len = 0;
+  char got[256];
+  const uint32_t since = millis();
+  for (size_t n; millis() - since < 12 && (n = lan.read(got, sizeof got)) > 0;)
+    for (size_t i = 0; i < n; i++) {
+      if (got[i] != '\n') {
+        if (len < 1499) line[len++] = got[i];
+        continue;
+      }
+      line[len] = 0;
+      len = 0;
+      if (!strncmp(line, "KK ", 3) || !strncmp(line, "LK ", 3)) continue;
+      if (line[0] == 'K') claudeVia = VIA_LAN, claudeLine(line);
+      else {
+        fromLan = true;
+        parseLine(line);
+        fromLan = false;
+      }
+    }
+}
+
 void readSerial() {
-  static char line[300];
+  static char line[500];
   static size_t len = 0;
   while (Serial.available()) {
     if (putLeft) {  // a file: bytes, not lines
@@ -1631,7 +1734,8 @@ void readSerial() {
     char c = Serial.read();
     if (c == '\n') {
       line[len] = 0;
-      if (!strncmp(line, "KK ", 3)) remote.learn(line);  // the key: over the cable only
+      if (!strncmp(line, "KK ", 3)) remote.learn(line);  // the keys: over the cable only
+      else if (!strncmp(line, "LK ", 3)) lan.learn(line);
       else if (line[0] == 'K') claudeVia = VIA_USB, awayTest = false, claudeLine(line);
       else parseLine(line);
       len = 0;
@@ -1641,15 +1745,24 @@ void readSerial() {
   }
 }
 
+// The Computer entry of the settings: which one is used, or was chosen.
+const char *computerText() {
+  static char text[48];
+  if (lan.linked()) return lan.peer();
+  if (!lan.chosen()[0]) return "Automatic";
+  for (int i = 0; i < pcCount; i++)
+    if (pcs[i].chosen) return snprintf(text, sizeof text, "%s", pcs[i].name), text;
+  return "Automatic";
+}
+
 void drawPage(uint16_t *into, int p) {
   Drawing drawing(into);
   Ui &ui = drawing.ui;
   ui.lift = p == PAGE_SETTINGS ? listLift : 0;
   if (rollAt) ui.rollFrom = rollFrom, ui.rollMs = millis() - rollAt;
-  ui.animMs = millis();  // the weather icons play their loops
   if (p == PAGE_HOME && timerView)
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
-  else if (p == PAGE_HOME && forecastView) ui.forecast(wall, forecast);
+  else if (p == PAGE_HOME && forecastView) wall.windDeg = windDegrees(wall.wind), ui.forecast(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, net.is24Hour(), forecastSlide);
   else if (p == PAGE_CLAUDE) {
     const Claude &c = *claude;
     if (talking || !c.hasText() || c.state == Claude::PROBLEM)
@@ -1704,6 +1817,15 @@ void drawPage(uint16_t *into, int p) {
       }
     }
     ui.menu(listScroll, "Bluetooth", rows, n, memoRevealNow);
+  } else if (p == PAGE_SETTINGS && flow == FLOW_COMPUTER) {
+    MenuRow rows[1 + Lan::ROWS];
+    rows[0] = {"Automatic", "Any paired PC", MI_NONE, lan.chosen()[0] ? MK_SWITCH_OFF : MK_SWITCH_ON};
+    for (int i = 0; i < pcCount; i++) {
+      const Lan::Pc &c = pcs[i];
+      rows[i + 1] = {c.name, !c.paired ? "Pair by USB" : c.connected ? "Connected" : c.seen ? "Available" : net.state() == NET_ONLINE ? "Not found" : "Needs Wi-Fi", MI_PC,
+                     !c.paired ? MK_DIM : c.chosen ? MK_SWITCH_ON : MK_SWITCH_OFF};
+    }
+    ui.menu(listScroll, "Computer", rows, pcCount + 1, memoRevealNow);
   } else if (p == PAGE_SETTINGS && flow == FLOW_BATTERY) {
     MenuRow rows[Power::ROWS];
     char values[Power::ROWS][32];
@@ -1762,7 +1884,7 @@ void drawPage(uint16_t *into, int p) {
     if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
-    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkUp, bluetoothFirst, !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external);
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkUp, bluetoothFirst, !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText());
   } else if (!haveData && p != PAGE_HOME) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
@@ -1968,7 +2090,10 @@ void updateBacklight() {
 
 void sendKey(uint16_t usage) {
   if (useBle()) return ble.consumer(usage);
-  if (!hid.ready()) return;
+  if (!hid.ready() || lanTest) {  // over Wi-Fi the knob is no keyboard: the computer's program does it
+    if (lan.linked()) hostf("KEY %x", usage);
+    return;
+  }
   consumer.press(usage);
   consumer.release();
 }
@@ -2171,7 +2296,7 @@ void pollTouch() {
   static bool wasDown = false, moved = false;
   static int startX, startY, lastX, lastY;
   static uint32_t startMs;
-  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO, DRAG_LIST, DRAG_REVEAL } drag;
+  static enum { NO_DRAG, DRAG_PANEL, DRAG_NOTHING, DRAG_RING, DRAG_PAD, DRAG_KEYS, DRAG_AWAY, DRAG_MEMO, DRAG_LIST, DRAG_FORECAST, DRAG_REVEAL } drag;
   static float listBase = 0;  // where the list was when a finger started dragging it
   static int listFromY = 0, listLastY = 0;
   static uint32_t listMovedAt = 0;
@@ -2312,9 +2437,16 @@ void pollTouch() {
         if (!panel && !edgeTouch && (memoRevealed || x < startX) &&
             ((page == PAGE_MEMO && memoView == MV_LIST && memoListCount && Ui::listHit(startY, memoSelected, memoListCount) == memoSelected) ||
              (page == PAGE_SETTINGS && flow == FLOW_WIFI && listSelected >= 0 && wifiRowIds[listSelected] == 1 && Ui::listHit(startY, listSelected, wifiRowCount()) == listSelected) ||
+             (page == PAGE_SETTINGS && flow == FLOW_COMPUTER && listSelected >= 1 && listSelected <= pcCount && pcs[listSelected - 1].paired && Ui::listHit(startY, listSelected, flowCount()) == listSelected) ||
              (page == PAGE_SETTINGS && flow == FLOW_BT && listSelected >= 0 && btRowIds[listSelected] >= 10 && Ui::listHit(startY, listSelected, btRowCount()) == listSelected))) {
           drag = DRAG_REVEAL;  // the memo slides with the finger, off the red delete layer under it
           revealDragging = true;
+        } else if (page == PAGE_HOME && forecastView && !panel && !edgeTouch && startY > Ui::FORECAST_TOP) {
+          drag = DRAG_FORECAST;  // under the line: between today and the days
+          dragX = x;
+          forecastBase = forecastSlide;
+          forecastGlide = Glide();
+          forecastGlide.held = true;
         } else if (((page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview)) && !panel) {
           drag = DRAG_AWAY;  // swipe it off, either way, to the clock
           dragX = x;
@@ -2338,6 +2470,7 @@ void pollTouch() {
       dirty = true;
     }
     if (drag == DRAG_AWAY && sliding) slideX = x - dragX;
+    if (drag == DRAG_FORECAST) forecastSlide = Glide::pulled(forecastBase - (x - dragX) / (float)SCREEN, 0, 1), dirty = true;
     if (drag == DRAG_PANEL && sliding) {
       slideX = y - dragY;
       if (!panelStepAllowed(slideX < 0 ? 1 : -1)) slideX = 0;
@@ -2370,6 +2503,15 @@ void pollTouch() {
       keyGroup = -1;  // typed, or cancelled by lifting off the keys
       keyHot = -1;
       haptic(EFFECT_CLICK);
+      lastActivity = millis();
+      dirty = true;
+    } else if (drag == DRAG_FORECAST) {  // let go: on to the page it was heading for
+      const int to = constrain((int)lroundf(forecastSlide - vx * 0.25f / SCREEN), 0, 1);
+      if (to != forecastPage) haptic(EFFECT_TICK);
+      forecastPage = to;
+      forecastGlide.held = false;
+      forecastGlide.speed = -vx / SCREEN;
+      forecastGlide.end = to ? 1 : -1;
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_LIST) {  // let go: it flies on if that was a flick, and stops on an entry
@@ -2455,6 +2597,7 @@ void pollTouch() {
         } else if ((haveData || net.timeReady()) && Ui::weatherHit(wall, startX, startY)) {
           showVolume = false;
           forecastView = true;
+          forecastPage = 0, forecastSlide = 0, forecastGlide = Glide();
           lastActivity = millis();
           dirty = true;
         } else {
@@ -2484,6 +2627,19 @@ void pollTouch() {
               flow = FLOW_SCAN;
             }
           }
+        }
+        lastActivity = millis();
+        dirty = true;
+      } else if (page == PAGE_SETTINGS && flow == FLOW_COMPUTER) {
+        if (memoRevealed) {
+          if (Ui::memoDeleteHit(startX, startY) && listSelected >= 1 && listSelected <= pcCount) lan.forget(pcs[listSelected - 1].id), pcCount = lan.list(pcs);
+          listSelected = constrain(listSelected, 0, pcCount);
+          memoRevealed = false;
+        } else {
+          const int hit = Ui::listHit(startY, listSelected, flowCount());
+          if (hit >= 0 && hit != listSelected) listSelected = hit;
+          else if (hit == 0) lan.choose("");
+          else if (hit > 0 && pcs[hit - 1].paired) lan.choose(pcs[hit - 1].id);
         }
         lastActivity = millis();
         dirty = true;
@@ -2662,7 +2818,16 @@ void pollTouch() {
               flow = FLOW_BATTERY;
               listSelected = 0, listScroll = 0;
               break;
-            case 7:  // the Bluetooth menu
+            case Ui::SETTING_COMPUTER:
+              pcCount = lan.list(pcs);
+              flow = FLOW_COMPUTER;
+              listSelected = 0;
+              for (int i = 0; i < pcCount; i++)
+                if (pcs[i].chosen) listSelected = i + 1;
+              listScroll = listSelected;
+              memoRevealed = false, memoRevealNow = 0;
+              break;
+            case 8:  // the Bluetooth menu
               flow = FLOW_BT;
               listSelected = 0, listScroll = 0;
               memoRevealed = false, memoRevealNow = 0;
@@ -2795,6 +2960,7 @@ void setup() {
       wall = kept->clock;
       wall.time[0] = wall.ampm[0] = wall.date[0] = wall.day[0] = 0;
       for (int i = 0; i < FORECAST_DAYS; i++) forecast[i] = kept->days[i];
+      hours = kept->hours;
       weatherSeen = weatherSaved = kept->seen;
       delete kept;
     }
@@ -2803,6 +2969,7 @@ void setup() {
 
   net.begin(settings);
   remote.begin(settings);
+  lan.begin(settings);
   claude = new (ps_malloc(sizeof(Claude))) Claude;
   talkStore = (uint8_t *)ps_malloc(TALK_ROOM);
   photoBuf = (uint8_t *)ps_malloc(PHOTO_MAX);
@@ -2860,7 +3027,8 @@ void loop() {
     if (cameraTakenUntil && millis() > cameraTakenUntil) cameraTakenUntil = 0, dirty = true;
     if (cameraNoteUntil && millis() > cameraNoteUntil) cameraNoteUntil = 0, dirty = true;
   }
-  const bool computer = usbUp || (ble.connected() && !ble.phoneMode()), phone = ble.connected() && ble.phoneMode();
+  lanTick();
+  const bool computer = usbUp || lan.linked() || (ble.connected() && !ble.phoneMode()), phone = ble.connected() && ble.phoneMode();
   static bool usbShown = false, bleShown = false;
   bool symbols = usbUp != usbShown || ble.connected() != bleShown;
   usbShown = usbUp, bleShown = ble.connected();
@@ -2978,7 +3146,7 @@ void loop() {
       showVolume = showNote = false;
       lastActivity = millis();
       dirty = true;
-    } else if (usbUp || useBle()) {
+    } else if (usbUp || useBle() || lan.linked()) {
       touchVolume();
     } else {
       steps = 0;  // nothing is connected whose volume it could be
@@ -3011,7 +3179,7 @@ void loop() {
     if (!memoBusy && memoState != MEMO_READY) memoState = MEMO_READY;
     if (playBusy) playStop = true;  // leaving the page stops it
     memoView = MV_RECORD;
-    if (!(page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT))) {  // the same delete layer is on the Wi-Fi and Bluetooth lists
+    if (!(page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) {  // the same delete layer is on the Wi-Fi and Bluetooth lists
       memoRevealed = false;
       revealDragging = false;
       memoRevealNow = 0;
@@ -3035,7 +3203,7 @@ void loop() {
       dirty = true;
     }
   }
-  if (((page == PAGE_MEMO && memoView == MV_LIST) || (page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT))) && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
+  if (((page == PAGE_MEMO && memoView == MV_LIST) || (page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER))) && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
     const float goal = memoRevealed ? 1.0f : 0.0f;
     memoRevealNow += (goal - memoRevealNow) * 0.4f;
     if (fabsf(goal - memoRevealNow) < 0.02f) memoRevealNow = goal;
@@ -3077,6 +3245,10 @@ void loop() {
       usageSaved = true, usageSavedAt = millis() | 1;
     }
     const bool newWeather = net.take(netWeather);
+    if (const Net::Easy easy = net.easyNews()) {
+      if (easy == Net::EASY_READY) hostf("NET easy\t%s", net.easyCode());
+      else hostf("NET easy\t%s", easy == Net::EASY_GOT ? "got" : "failed");
+    }
     if (scanFor && net.scanDone()) {
       scanFor = 0;
       for (int i = 0; i < net.foundCount(); i++) hostf("NET %d %d\t%s", net.foundAt(i).bars, net.foundAt(i).locked, net.foundAt(i).ssid);
@@ -3096,14 +3268,16 @@ void loop() {
       strlcpy(wall.wind, netWeather.wind, sizeof wall.wind);
       wall.icon = netWeather.icon;
       for (int i = 0; i < FORECAST_DAYS; i++) forecast[i] = netWeather.days[i];
+      hours = netWeather.hours;
       dirty |= page == PAGE_HOME && !showVolume;
     }
-    if (weatherToldAt && epochNow()) weatherSeen = epochNow() - (millis() - weatherToldAt) / 1000, weatherToldAt = 0;
+    if (weatherToldAt && epochNow()) weatherSeen = epochNow() - max(0, (int)(millis() - weatherToldAt)) / 1000, weatherToldAt = 0;
     if (weatherSeen != weatherSaved && weatherSeen && (weatherSeen - weatherSaved > 1800 || (!haveData && net.state() != NET_ONLINE))) {  // seldom: the memory wears
       if (auto *keep = new (std::nothrow) SavedWeather) {
         keep->seen = weatherSaved = weatherSeen;
         keep->clock = wall;
         for (int i = 0; i < FORECAST_DAYS; i++) keep->days[i] = forecast[i];
+        keep->hours = hours;
         settings.putBytes("weatherLast", keep, sizeof *keep);
         delete keep;
       }
@@ -3129,13 +3303,10 @@ void loop() {
     if (mediaSeconds() != shownAt) dirty = true;
     shownAt = mediaSeconds();
   }
-  if (page == PAGE_HOME && forecastView && !panel && !showVolume && !timerView && Ui::iconFrames(wall.icon) > 1) {  // the forecast icons move: about 12 frames a second
-    static uint32_t animatedAt = 0;
-    if (millis() - animatedAt >= 80) animatedAt = millis(), dirty = true;
-  }
   diceStep();
   if (listGlide.step(listScroll, listSelected, 24, millis()) && page == PAGE_SETTINGS && listFlow() && !panel) dirty = true;
   if (settingsGlide.step(settingsScroll, settingsSelected, 24, millis()) && page == PAGE_SETTINGS && !panel) dirty = true;
+  if (forecastGlide.step(forecastSlide, forecastPage, 16, millis()) && page == PAGE_HOME && forecastView && !panel) dirty = true;
   if (readGlide.step(readScroll, readTop, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
   if (askGlide.step(askScroll, askTop, 24, millis()) && askShown) dirty = true;
   if (page == PAGE_CLAUDE && !panel && !covered()) {  // it moves while it listens and thinks
