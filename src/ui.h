@@ -335,7 +335,7 @@ class Ui {
     const float below = row + 24 - SCREEN / 2.0f, half = sqrtf(R * R - below * below);
     const int leftMid = lroundf(SCREEN / 2.0f - half / 2), rightMid = lroundf(SCREEN / 2.0f + half / 2);
     if (c.icon) {
-      { const float iconTop = top - 6, iconBottom = row + 4; iconShadow = true; icon(c.icon, leftMid, (iconTop + iconBottom) / 2, S, fill, dark, false, iconBottom - iconTop, usage ? 84.0f : 108.0f, TRIM); iconShadow = false; }  // from level with the digits to just above the description
+      { const float iconTop = top - 6, iconBottom = row + 4; iconShadow = true; icon(c.icon, leftMid, (iconTop + iconBottom) / 2, S, fill, false, true, iconBottom - iconTop, usage ? 84.0f : 108.0f, TRIM); iconShadow = false; }  // from level with the digits to just above the description
       {  // the description under the icon in a narrow font the size of the wind's, wrapped at a space when it is too wide for the column; the last line sits on the wind's baseline
         const float maxW = usage ? 100.0f : 112.0f;
         char l1[32] = "", l2[32] = "";

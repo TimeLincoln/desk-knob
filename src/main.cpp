@@ -786,7 +786,7 @@ void loadWeather() {
     return;
   }
   weatherWhy = "ok";
-  for (int style = 0; style < 2; style++) {
+  for (int style = 1; style < 2; style++) {  // 0 is the outlines, which no page uses now
     for (int i = 0; i < 10; i++) {
       char path[64];
       snprintf(path, sizeof path, "/weather/%s-%s.wxi", style ? "fill" : "line", names[i]);
