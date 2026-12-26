@@ -335,7 +335,7 @@ class Ui {
     const float below = row + 24 - SCREEN / 2.0f, half = sqrtf(R * R - below * below);
     const int leftMid = lroundf(SCREEN / 2.0f - half / 2), rightMid = lroundf(SCREEN / 2.0f + half / 2);
     if (c.icon) {
-      { const float iconTop = top - 6, iconBottom = row + 4; icon(c.icon, leftMid, (iconTop + iconBottom) / 2, S, fill, dark, false, iconBottom - iconTop, usage ? 84.0f : 108.0f, TRIM); }  // from level with the digits to just above the description
+      { const float iconTop = top - 6, iconBottom = row + 4; iconShadow = true; icon(c.icon, leftMid, (iconTop + iconBottom) / 2, S, fill, dark, false, iconBottom - iconTop, usage ? 84.0f : 108.0f, TRIM); iconShadow = false; }  // from level with the digits to just above the description
       {  // the description under the icon in a narrow font the size of the wind's, wrapped at a space when it is too wide for the column; the last line sits on the wind's baseline
         const float maxW = usage ? 100.0f : 112.0f;
         char l1[32] = "", l2[32] = "";
@@ -489,11 +489,12 @@ class Ui {
   }
   static bool weatherDarkText(int kind) { return kind != ICON_MOON && kind != ICON_PARTLY_NIGHT; }
 
-  // A cap of the dial: the part of a circle round the middle (radius) below top, corners rounded.
-  void complication(int from, float radius, float corner, uint16_t color) {
-    if (rec) return rec->add(180 - (int)radius - 2, from - 1, 180 + (int)radius + 2, 180 + (int)radius + 2, hashOf(1, from, radius, corner, color), [=](Ui &u) { u.complication(from, radius, corner, color); });
-    for (int y = most(from - 1, top); y < bottom; y++) {
-      const float dy = y + 0.5f - SCREEN / 2.0f, b = from - (y + 0.5f) + corner;
+  // A cap of the dial: the part of a circle round the middle (radius) below from, or above it, corners rounded.
+  void complication(int from, float radius, float corner, uint16_t color, bool above = false) {
+    const int y0 = above ? 180 - (int)radius - 2 : from - 1, y1 = above ? from : 180 + (int)radius + 2;
+    if (rec) return rec->add(180 - (int)radius - 2, y0, 180 + (int)radius + 2, y1, hashOf(1, from, radius, corner, color, above), [=](Ui &u) { u.complication(from, radius, corner, color, above); });
+    for (int y = most(y0, top); y <= y1 && y < bottom; y++) {
+      const float dy = y + 0.5f - SCREEN / 2.0f, b = (above ? y + 0.5f - from : from - (y + 0.5f)) + corner;
       const float sure = b <= 0 ? radius - 1 : b <= corner - 0.5f ? radius - corner : 0;  // every pixel this near the middle is solid
       const float half2 = sure * sure - dy * dy;
       const int half = sure > 0 && half2 > 4 ? (int)sqrtf(half2) - 1 : 0;
@@ -602,10 +603,10 @@ class Ui {
   void forecast(const Clock &c, const Day *days, const Hours &hours, uint32_t now, bool clock24, float slide) {
     if (!days[0].name[0]) return message("No forecast yet");
     clear();
-    // the upper half in the weather's colour, as on the clock
+    // the upper half in the weather's colour and the shape it has on the clock, upside down
     const bool dark = weatherDarkText(c.icon);
     const uint16_t fill = weatherFill(c.icon), ink = dark ? rgb(18, 16, 26) : WHITE, dim = mix(fill, ink, dark ? 215 : 205);
-    box(0, 0, SCREEN, FORECAST_TOP, 0, fill);
+    complication(FORECAST_TOP, 174, 24, fill, true);
     char city[sizeof c.city + 4];
     cut(city, kTiny, c.city, 230);
     arcTextTop(kTiny, 155, 0, city, ink);
