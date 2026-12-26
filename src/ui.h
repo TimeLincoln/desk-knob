@@ -637,6 +637,16 @@ class Ui {
   // slide: 0 today, 1 the days, or between them. now: see Hours.
   static constexpr int FORECAST_TOP = 214;  // the pages are below this
   static constexpr float NOW_ICON = 0.95f, DAY_ICON = 0.55f;
+  // Another number whenever one of the pictures on it is at another step of its loop: the time to draw it again. Drawn at a pace of its
+  // own, some steps would stay twice as long as others.
+  static uint32_t forecastSteps(const Clock &c, const Day *days, const Hours &hours, uint32_t now, float slide, uint32_t ms) {
+    uint32_t h = iconStep(c.icon, ms);
+    int at[4];
+    const int shown = slide < 1 ? hours.pick(now, 4, at) : 0;
+    for (int i = 0; i < shown; i++) h = h * 41 + iconStep(hours.icon[at[i]], ms);
+    for (int i = 0; i < FORECAST_DAYS && slide > 0; i++) h = h * 41 + iconStep(days[i].icon, ms);
+    return h;
+  }
   static void spritesFor(int icon) {  // the large picture takes the most room, so the last weather's is not kept
     static int kept = 0;
     if (sprites.full() || kept != icon) sprites.clear(), kept = icon;
@@ -2928,13 +2938,16 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     WeatherArt &art = (flat ? kWeatherFlat : kWeatherLine)[kind - 1];  // flat: the coloured set
     if (!art.color) return;  // not loaded (no card)
     const int N = WEATHER_ART;
-    const int frame = art.loopMs ? (int)((animMs % art.loopMs) * art.frames / art.loopMs) : 0;
+    const int frame = iconStep(art, animMs);
     const float f = 1.1f * s, px = cx - art.shiftX * f, py = cy - art.shiftY * f;  // centred by the picture itself, not its frame
     const uint16_t *color = art.color + frame * N * N;
     const uint8_t *alpha = art.alpha + frame * N * N;
     if (iconShadow && !(rec && spriteAt(nullptr, alpha, px + SHADE_FALL, py + SHADE_FALL, f))) pictureShadow(alpha, px, py, f);
     if (dark || !(rec && spriteAt(color, alpha, px, py, f))) iconPicture(color, alpha, px, py, f, dark);
   }
+
+  static int iconStep(const WeatherArt &art, uint32_t ms) { return art.loopMs ? (int)((ms % art.loopMs) * art.frames / art.loopMs) : 0; }
+  static int iconStep(int kind, uint32_t ms) { return kind < 1 || kind > 10 ? 0 : iconStep(kWeatherFlat[kind - 1], ms); }
 
   // Makes one step of a picture's loop, or of its shadow's, that is not there yet; false if all are.
   static bool iconAhead(int kind, float cy, float s, bool shadow) {

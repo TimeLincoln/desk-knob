@@ -4810,8 +4810,9 @@ void loop() {
   if (listGlide.step(listScroll, listSelected, millis()) && page == PAGE_SETTINGS && listFlow() && !panel) dirty = true;
   if (settingsGlide.step(settingsScroll, settingsSelected, millis()) && page == PAGE_SETTINGS && !panel) dirty = true;
   if (page == PAGE_HOME && forecastView && !timerView && !panel && !showVolume && !showNote && !covered()) {  // the forecast's icons play their loops; the clock's stands still
-    static uint32_t movedAt = 0;
-    if (millis() - movedAt >= 80) movedAt = millis(), dirty = true;
+    static uint32_t shown = 0;
+    const uint32_t steps = Ui::forecastSteps(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, forecastSlide, millis());
+    if (steps != shown) shown = steps, dirty = true;
   }
   if (forecastGlide.step(forecastSlide, forecastPage, millis()) && page == PAGE_HOME && forecastView && !panel) dirty = true;
   if (readGlide.step(readScroll, readTop, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
