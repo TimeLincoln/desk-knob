@@ -2562,8 +2562,7 @@ void drawPage(uint16_t *into, int p) {
     ui.camera(v, cameraPressed);
   }
   else if (p == PAGE_SCROLL && pcKeys) {
-    ui.noEye = true;
-    ui.keyboard("Typing on the PC", typed, false, keyGroup, keyMode, keyHot, "Enter");
+    ui.keyboard("Typing on the PC", nullptr, false, keyGroup, keyMode, keyHot, "Enter");
   } else if (p == PAGE_SCROLL) ui.scroll(padKeyPressed);
   else if (p == PAGE_MEMO && memoView != MV_RECORD && millis() - hpShownAt < 1500) ui.volume(soundVolume(), false, "", "", true);
   else if (p == PAGE_MEMO && memoView == MV_LIST) {
@@ -3624,8 +3623,6 @@ void pollTouch() {
         const char c = Ui::keyChar(keyGroup, key, keyMode);
         if (page == PAGE_SCROLL) {
           sendType(c);
-          if (length >= 40) memmove(typed, typed + 1, length), typed[40] = 0;  // the box only shows the last few characters
-          typed[strlen(typed) + 1] = 0, typed[strlen(typed)] = c;
         } else {
           typed[length] = c, typed[length + 1] = 0;
         }
@@ -3679,7 +3676,7 @@ void pollTouch() {
     } else if (drag == DRAG_NOTHING && !panel && abs(lastX - startX) > SWIPE_BACK_MOVE && ((page == PAGE_MEDIA && scrubView) || (page == PAGE_SETTINGS && flow != FLOW_NONE) || (page == PAGE_MEMO && memoView != MV_RECORD) || (page == PAGE_CLAUDE && (claude->hasText() || claudeView != CV_TALK)) || (page == PAGE_SCROLL && pcKeys))) {
       if (page == PAGE_CLAUDE && claudeView != CV_TALK) claudeBack();
       else if (page == PAGE_CLAUDE) claude->clearText(), claudeSend("KN");  // away with it: the next question starts a new conversation
-      if (page == PAGE_SCROLL) pcKeys = false, typed[0] = 0;
+      if (page == PAGE_SCROLL) pcKeys = false;
       if (page == PAGE_MEMO) {
         if (memoView == MV_PLAY) playStop = true;
         memoView = memoView == MV_PLAY ? MV_LIST : MV_RECORD;
@@ -3744,8 +3741,8 @@ void pollTouch() {
         } else {
           lastActivity = millis();  // a tap elsewhere on the clock does nothing
         }
-      } else if (((page == PAGE_SETTINGS && typingFlow()) || (page == PAGE_SCROLL && pcKeys)) && Ui::keyBackHit(startX, startY)) {
-        if (page == PAGE_SCROLL) pcKeys = false, typed[0] = 0;
+      } else if (((page == PAGE_SETTINGS && typingFlow()) || (page == PAGE_SCROLL && pcKeys)) && Ui::keyBackHit(startX, startY, page == PAGE_SETTINGS)) {
+        if (page == PAGE_SCROLL) pcKeys = false;
         else settingsBack();
         keyGroup = -1;
         lastActivity = millis();
@@ -3920,13 +3917,11 @@ void pollTouch() {
         lastActivity = millis();
         dirty = true;
       } else if (page == PAGE_SCROLL && pcKeys) {
-        const int button = Ui::keyButtonHit(startX, startY), length = strlen(typed);
+        const int button = Ui::keyButtonHit(startX, startY);
         if (button == 0) {
           sendType(KEY_BACKSPACE);
-          if (length) typed[length - 1] = 0;
         } else if (button == 1) {
           sendType(' ');
-          if (length < 40) typed[length] = ' ', typed[length + 1] = 0;
         } else if (button == 2) {  // shift: once for the next letter, twice (quickly) to lock, again to turn off
           static uint32_t shiftAt = 0;
           const uint32_t now = millis();
@@ -3934,7 +3929,6 @@ void pollTouch() {
           shiftAt = now;
         } else if (button == 3) {  // Enter
           sendType(KEY_RETURN);
-          typed[0] = 0;
         }
         lastActivity = millis();
         dirty = true;
@@ -4697,7 +4691,7 @@ void loop() {
     dirty = true;
   }
   if (page == PAGE_MEMO && memoView == MV_LIST && memoGlide.step(memoScroll, memoSelected, millis()) && !panel) dirty = true;
-  if (page != PAGE_SCROLL && pcKeys) pcKeys = false, typed[0] = 0;  // leaving the touchpad closes its keyboard
+  if (page != PAGE_SCROLL && pcKeys) pcKeys = false;  // leaving the touchpad closes its keyboard
   lastPage = page;
   if (flow == FLOW_PLACEWAIT && (net.placesDone() || millis() - placeAskedAt > 25000)) {
     flow = FLOW_PLACES;

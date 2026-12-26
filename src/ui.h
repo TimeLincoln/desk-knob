@@ -1059,7 +1059,7 @@ class Ui {
   // The box with what has been typed: a tap on it shows or hides the text.
   static bool keyFieldHit(int x, int y) { return x > 102 && x < 308 && y > 50 && y < 100; }
   // The round button beside it, which closes the keyboard.
-  static bool keyBackHit(int x, int y) { return hypotf(x - 74, y - 75) < 28; }
+  static bool keyBackHit(int x, int y, bool field) { return hypotf(x - (field ? 74 : 180), y - 75) < (field ? 28 : 34); }
 
   // One character, centred on a point by its own shape (a dash or a quote does not sit where it would in a line of text).
   void glyphCentred(const Font &f, int cx, int cy, char c, uint16_t color) {
@@ -1085,29 +1085,33 @@ class Ui {
     if (locked) box(cx - 6, cy + bottom + 4, 13, 3, 1, color);
   }
 
+  // typed: null when it goes straight to the PC, which shows it: there is no field then.
   // group: -1 for the nine groups, otherwise the open group's keys. hot: the wedge under the finger. hidden: dots for the text.
   bool noEye = false;  // typing to the PC: the text is not a secret, so no eye
   void keyboard(const char *title, const char *typed, bool hidden, int group, int mode, int hot = -1, const char *okLabel = "OK") {
     clear();
     topTitle(title);
-    roundButton(74, 75, 21, CARD);  // back
-    stroke(78, 67, 70, 75, 1.9f, WHITE);
-    stroke(70, 75, 78, 83, 1.9f, WHITE);
-    box(104, 52, 200, 46, 23, CARD);
-    const int middle = noEye ? 204 : 188, room = noEye ? 164 : 132;  // of the text: the eye takes some at the right
-    const int len = strlen(typed);
-    if (hidden) {
-      const int shown = len < 8 ? len : 8, x0 = middle - shown * 8;
-      for (int i = 0; i < shown; i++) disc(x0 + i * 16 + 8, 75, 4.8f, WHITE);
-      box(x0 + shown * 16 + 4, 64, 2, 22, 1, LAVENDER);
-    } else {
-      const char *tail = typed;  // only the end if it is too long to fit
-      while (*tail && width(kSmall, tail) > room) tail++;
-      const int w = width(kSmall, tail);
-      text(kSmall, middle - w / 2 - 2, 83, tail, WHITE);
-      box(middle + w / 2 + 2, 64, 2, 22, 1, LAVENDER);
+    const int bx = typed ? 74 : 180;  // back: beside the text, or in its place
+    roundButton(bx, 75, typed ? 21 : 23, CARD);
+    stroke(bx + 4, 67, bx - 4, 75, 1.9f, WHITE);
+    stroke(bx - 4, 75, bx + 4, 83, 1.9f, WHITE);
+    if (typed) {
+      box(104, 52, 200, 46, 23, CARD);
+      const int middle = noEye ? 204 : 188, room = noEye ? 164 : 132;  // of the text: the eye takes some at the right
+      const int len = strlen(typed);
+      if (hidden) {
+        const int shown = len < 8 ? len : 8, x0 = middle - shown * 8;
+        for (int i = 0; i < shown; i++) disc(x0 + i * 16 + 8, 75, 4.8f, WHITE);
+        box(x0 + shown * 16 + 4, 64, 2, 22, 1, LAVENDER);
+      } else {
+        const char *tail = typed;  // only the end if it is too long to fit
+        while (*tail && width(kSmall, tail) > room) tail++;
+        const int w = width(kSmall, tail);
+        text(kSmall, middle - w / 2 - 2, 83, tail, WHITE);
+        box(middle + w / 2 + 2, 64, 2, 22, 1, LAVENDER);
+      }
+      if (!noEye) iconCentred(hidden ? 0xf070 : 0xf06e, 276, 75, hidden ? GREY : LAVENDER, 0.62f);  // tap the field to show or hide what has been typed
     }
-    if (!noEye) iconCentred(hidden ? 0xf070 : 0xf06e, 276, 75, hidden ? GREY : LAVENDER, 0.62f);  // tap the field to show or hide what has been typed
     const uint16_t soft = mix(CARD, WHITE, 40);
     button(31, 116, 70, 46, 16, soft);  // delete
     stroke(53, 139, 79, 139, 2, WHITE);
