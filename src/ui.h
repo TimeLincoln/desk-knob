@@ -602,21 +602,27 @@ class Ui {
   void forecast(const Clock &c, const Day *days, const Hours &hours, uint32_t now, bool clock24, float slide) {
     if (!days[0].name[0]) return message("No forecast yet");
     clear();
+    // the upper half in the weather's colour, as on the clock
+    const bool dark = weatherDarkText(c.icon);
+    const uint16_t fill = weatherFill(c.icon), ink = dark ? rgb(18, 16, 26) : WHITE, dim = mix(fill, ink, dark ? 215 : 205);
+    box(0, 0, SCREEN, FORECAST_TOP, 0, fill);
     char city[sizeof c.city + 4];
-    cut(city, kTiny, c.city, 130);
-    if (city[0]) pill(44, city, CARD, WHITE);
+    cut(city, kTiny, c.city, 230);
+    arcTextTop(kTiny, 155, 0, city, ink);
     char high[20] = "", low[20] = "";
     if (const char *l = strstr(c.range, " L")) snprintf(high, sizeof high, "%.*s", (int)(l - c.range), c.range), snprintf(low, sizeof low, "%s", l + 1);
     const int iconWidth = c.icon ? 66 : 0, side = high[0] ? 14 + most(width(kTiny, high), width(kTiny, low)) : 0;
     constexpr int TIGHT = 2;  // taken off between the digits
     const int tempWidth = tightText(0, 0, c.temp, 0, TIGHT, false);
     int x = (SCREEN - iconWidth - tempWidth - side) / 2;
-    icon(c.icon, x + 26, 98, 0.95f, 0, false, true);
-    tightText(x + iconWidth, 122, c.temp, WHITE, TIGHT);
+    iconShadow = true;
+    icon(c.icon, x + 26, 91, 0.95f, 0, false, true);
+    iconShadow = false;
+    tightText(x + iconWidth, 115, c.temp, ink, TIGHT);
     x += iconWidth + tempWidth + 14;
-    text(kTiny, x, 96, high, WHITE);
-    text(kTiny, x, 118, low, GREY);
-    fitted(kSmall, 154, c.sky, 290, WHITE);
+    text(kTiny, x, 89, high, ink);
+    text(kTiny, x, 111, low, dim);
+    fitted(kSmall, 149, c.sky, 290, ink);
     // what else is known, in columns
     const char *names[3], *values[3];
     int n = 0, windAt = -1;
@@ -625,11 +631,10 @@ class Ui {
     if (hours.humidity[0]) names[n] = "Humidity", values[n++] = hours.humidity;
     for (int i = 0; i < n; i++) {
       const int cx = SCREEN / 2 + lroundf((i - (n - 1) / 2.0f) * 94);
-      centeredAt(kNarrow, cx, 180, names[i], GREY);
-      if (i == windAt) windSign(cx, 200, c, WHITE);
-      else centeredAt(kNarrow, cx, 200, values[i], WHITE);
+      centeredAt(kNarrow, cx, 178, names[i], dim);
+      if (i == windAt) windSign(cx, 198, c, ink);
+      else centeredAt(kNarrow, cx, 198, values[i], ink);
     }
-    stroke(76, FORECAST_TOP, 284, FORECAST_TOP, 0.6f, TRACK);
 
     const int off = lroundf(-slide * SCREEN);
     int at[4];
@@ -874,8 +879,8 @@ class Ui {
   // Unread notifications, or else the time.
   // The time, or the count of unread notifications, at the top; lower and larger when rings run round the edge (below them).
   // waiting: Claude sessions that want the user, on the clock; with notifications too, the two stand side by side.
-  void topLine(int count, const char *time, bool belowRings = false, int waiting = 0) {
-    const int down = belowRings ? 46 : 0;
+  void topLine(int count, const char *time, bool belowRings = false, int waiting = 0, bool belowName = false) {  // belowName: of the place, on the forecast
+    const int down = belowRings ? 46 : belowName ? 13 : 0;
     if (waiting > 0) {
       const int at = count > 0 ? 199 : 180;
       char n[4];
@@ -2842,6 +2847,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   // The weather icon (Meteocons, see tools/make_weather.py), about 60 pixels wide at scale 1; the first picture of its loop unless animMs is set.
   // back is not used, dark draws a flat silhouette in ink instead of the colours.
   uint32_t animMs = 0;
+  bool iconShadow = false;  // a soft one, a little below the picture and of its shape
   // fitH > 0: scale the picture so what is drawn (not its frame) is that many pixels tall, whichever picture it is
   void icon(int kind, float cx, float cy, float s, uint16_t back, bool dark = false, bool flat = false, float fitH = 0, float maxW = 0, float trim = 1) {
     (void)back;
@@ -2873,7 +2879,60 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     }
     const int frame = art.loopMs ? (int)((animMs % art.loopMs) * art.frames / art.loopMs) : 0;
     const float f = 1.1f * s;
+    if (iconShadow) pictureShadow(art.alpha + frame * N * N, cx - art.shiftX * f, cy - art.shiftY * f + 5, f);
     iconPicture(art.color + frame * N * N, art.alpha + frame * N * N, cx - art.shiftX * f, cy - art.shiftY * f, f, dark);  // centred by the picture itself, not its frame
+  }
+
+  // The picture's shape at half its size and blurred, made once for each picture of the loop, then drawn in black.
+  static constexpr int BLUR = 2, SHADE_EDGE = 2 * BLUR + 1, SHADE = WEATHER_ART / 2 + 2 * SHADE_EDGE;
+  void pictureShadow(const uint8_t *alpha, float cx, float cy, float f) {
+    static uint8_t shade[SHADE * SHADE];
+    static const uint8_t *made = nullptr;
+    if (made != alpha) {
+      made = alpha;
+      memset(shade, 0, sizeof shade);
+      for (int y = 0; y < WEATHER_ART / 2; y++)
+        for (int x = 0; x < WEATHER_ART / 2; x++) {
+          const uint8_t *a = alpha + 2 * y * WEATHER_ART + 2 * x;
+          shade[(y + SHADE_EDGE) * SHADE + x + SHADE_EDGE] = (a[0] + a[1] + a[WEATHER_ART] + a[WEATHER_ART + 1]) / 4;
+        }
+      uint8_t line[SHADE];
+      for (int pass = 0; pass < 4; pass++) {  // along the rows and the columns, twice
+        const int step = pass & 1 ? SHADE : 1, next = pass & 1 ? 1 : SHADE;
+        for (int n = 0; n < SHADE; n++) {
+          uint8_t *p = shade + n * next;
+          int sum = 0;
+          for (int i = 0; i < SHADE; i++) line[i] = p[i * step];
+          for (int i = -BLUR; i < SHADE; i++) {
+            if (i + BLUR < SHADE) sum += line[i + BLUR];
+            if (i - BLUR - 1 >= 0) sum -= line[i - BLUR - 1];
+            if (i >= 0) p[i * step] = sum / (2 * BLUR + 1);
+          }
+        }
+      }
+    }
+    shadeDraw(shade, alpha, cx, cy, f);
+  }
+  void shadeDraw(const uint8_t *shade, const uint8_t *of, float cx, float cy, float f) {
+    const float half = SHADE * f;
+    const int x0 = (int)floorf(cx - half), y0 = (int)floorf(cy - half), x1 = (int)ceilf(cx + half), y1 = (int)ceilf(cy + half);
+    if (rec) return rec->add(x0, y0, x1, y1, hashOf(23, of, cx, cy, f), [=](Ui &u) { u.shadeDraw(shade, of, cx, cy, f); });
+    for (int y = most(y0, top); y <= y1 && y < bottom; y++) {
+      const float sy = (y + 0.5f - cy) / (2 * f) + SHADE / 2.0f - 0.5f;
+      const int j = down(sy);
+      if (j < 0 || j + 1 >= SHADE) continue;
+      const float ty = sy - j;
+      for (int x = most(x0, left); x <= x1 && x < right; x++) {
+        const float sx = (x + 0.5f - cx) / (2 * f) + SHADE / 2.0f - 0.5f;
+        const int i = down(sx);
+        if (i < 0 || i + 1 >= SHADE) continue;
+        const uint8_t *a = shade + j * SHADE + i;
+        if (!(a[0] | a[1] | a[SHADE] | a[SHADE + 1])) continue;
+        const float tx = sx - i, there = (a[0] * (1 - tx) + a[1] * tx) * (1 - ty) + (a[SHADE] * (1 - tx) + a[SHADE + 1] * tx) * ty;
+        uint16_t &p = fb[y * SCREEN + x];
+        p = mix(p, 0, (int)(there * 0.45f));
+      }
+    }
   }
 
   void iconPicture(const uint16_t *color, const uint8_t *alpha, float cx, float cy, float f, bool dark) {

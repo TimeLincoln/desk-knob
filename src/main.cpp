@@ -2705,7 +2705,7 @@ void drawPage(uint16_t *into, int p) {
   else if (p == PAGE_HOME) wall.windDeg = windDegrees(wall.wind), ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr),
       ui.linkSymbols(power.external, usbUp && !useLan(), ble.connected(), (unread > 0) + (claude->count(2) > 0), showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), wifiSign());
   else ui.stats(stats);
-  if ((p != PAGE_SETTINGS || flow == FLOW_NONE) && !(p == PAGE_HOME && timerView)) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS, p == PAGE_HOME && !forecastView && !timerView ? claude->count(2) : 0);
+  if ((p != PAGE_SETTINGS || flow == FLOW_NONE) && !(p == PAGE_HOME && timerView)) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS, p == PAGE_HOME && !forecastView && !timerView ? claude->count(2) : 0, p == PAGE_HOME && forecastView);
 }
 
 void drawPanel(uint16_t *into, Panel which) {
