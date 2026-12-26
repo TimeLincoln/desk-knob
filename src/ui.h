@@ -18,11 +18,10 @@ constexpr int WEATHER_ART = 80;
 struct WeatherArt {
   const uint16_t *color = nullptr;
   const uint8_t *alpha = nullptr;
-  int frames = 1, loopMs = 0, shiftX = 0, shiftY = 0, drawnH = 0, drawnW = 0;  // drawnH: the picture's height in its pixels over all frames, found on first use; shift: how far the picture is off the middle of its frame
+  int frames = 1, loopMs = 0, shiftX = 0, shiftY = 0;  // shift: how far the picture is off the middle of its frame
 };
 inline WeatherArt kWeatherLine[10], kWeatherFlat[10];  // outlines, and coloured and flat; in the order of Icon after ICON_NONE
 
-constexpr float TRIM = 0.25f;  // how much of the empty frame round a weather picture is cut off (0: none, 1: all)
 constexpr int SCREEN = 360;
 
 constexpr int MEMO_DELETE_X = 302, MEMO_DELETE_ROOM = 52;  // the delete layer under a memo: where its trash can is, and how far the memo slides off it
@@ -326,7 +325,7 @@ class Ui {
       snprintf(high, sizeof high, "H %.*s", (int)(l - h), h);
       snprintf(low, sizeof low, "L %s", l + 2 + (l[2] == ' '));
     }
-    const float K = usage ? 0.9f : 1.0f, S = usage ? 1.05f : 1.15f;  // the temperature is a proportional number font, scaled down; the icon's scale
+    const float K = usage ? 0.9f : 1.0f;  // the temperature is a proportional number font, scaled down
     // two sections, the icon in the left one and the temperature in the right one, each centred in its own
     const float scale = fminf(K, (usage ? 96.0f : 120.0f) / width(kTemp, c.temp));  // three digits and a minus sign shrink to fit
     const int row = usage ? 254 : 258;
@@ -335,7 +334,6 @@ class Ui {
     const float below = row + 24 - SCREEN / 2.0f, half = sqrtf(R * R - below * below);
     const int leftMid = lroundf(SCREEN / 2.0f - half / 2), rightMid = lroundf(SCREEN / 2.0f + half / 2);
     if (c.icon) {
-      { const float iconTop = top - 6, iconBottom = row + 4; iconShadow = true; icon(c.icon, leftMid, (iconTop + iconBottom) / 2, S, fill, false, true, iconBottom - iconTop, usage ? 84.0f : 108.0f, TRIM); iconShadow = false; }  // from level with the digits to just above the description
       {  // the description under the icon in a narrow font the size of the wind's, wrapped at a space when it is too wide for the column; the last line sits on the wind's baseline
         const float maxW = usage ? 100.0f : 112.0f;
         char l1[32] = "", l2[32] = "";
@@ -351,6 +349,9 @@ class Ui {
             }
           if (best > 0) snprintf(l1, sizeof l1, "%.*s", best, c.sky), snprintf(l2, sizeof l2, "%s", c.sky + best + 1);
         }
+        // the icon from level with the top of the digits to just above the words, which lie over its shadow
+        const Ink digit = Ui::ink(kTemp, '0');
+        iconBetween(c.icon, leftMid, row + 9 + digit.top * scale, row + (l2[0] ? 2 : 13), usage ? 84.0f : 108.0f);
         const char *lines[2] = {l2[0] ? l1 : l2, l2[0] ? l2 : l1};
         for (int n = 0; n < 2; n++)
           if (lines[n][0]) text(kNarrow, leftMid - width(kNarrow, lines[n]) / 2, row + (n ? 29 : 17), lines[n], dim);
@@ -2868,39 +2869,37 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   // back is not used, dark draws a flat silhouette in ink instead of the colours.
   uint32_t animMs = 0;
   bool iconShadow = false;  // a soft one, a little below the picture and of its shape
-  // fitH > 0: scale the picture so what is drawn (not its frame) is that many pixels tall, whichever picture it is
-  void icon(int kind, float cx, float cy, float s, uint16_t back, bool dark = false, bool flat = false, float fitH = 0, float maxW = 0, float trim = 1) {
+  void icon(int kind, float cx, float cy, float s, uint16_t back, bool dark = false, bool flat = false) {
     (void)back;
     if (kind < 1 || kind > 10) return;
     WeatherArt &art = (flat ? kWeatherFlat : kWeatherLine)[kind - 1];  // flat: the coloured set
     if (!art.color) return;  // not loaded (no card)
     const int N = WEATHER_ART;
-    if (!art.drawnH) {
-      int top = N, bottom = -1, left = N, right = -1;
-      for (int fr = 0; fr < art.frames; fr++)
-        for (int y = 0; y < N; y++)
-          for (int x = 0; x < N; x++)
-            if (art.alpha[(fr * N + y) * N + x] > 24) {
-              if (y < top) top = y;
-              if (y > bottom) bottom = y;
-              if (x < left) left = x;
-              if (x > right) right = x;
-            }
-      art.drawnH = bottom >= top ? bottom - top + 1 : N;
-      art.drawnW = right >= left ? right - left + 1 : N;
-    }
-    if (fitH > 0) {
-      // trim: 0 scales by the picture's frame (s as given), 1 scales what is drawn to fitH; between, part of the way. No bigger than fitH tall or maxW wide.
-      float h = fitH;
-      if (maxW > 0 && h * art.drawnW > maxW * art.drawnH) h = maxW * art.drawnH / art.drawnW;
-      const float s1 = h / art.drawnH / 1.1f;
-      s = s + trim * (s1 - s);
-      if (s > s1) s = s1;
-    }
     const int frame = art.loopMs ? (int)((animMs % art.loopMs) * art.frames / art.loopMs) : 0;
     const float f = 1.1f * s;
     if (iconShadow) pictureShadow(art.alpha + frame * N * N, cx - art.shiftX * f, cy - art.shiftY * f + 5, f);
     iconPicture(art.color + frame * N * N, art.alpha + frame * N * N, cx - art.shiftX * f, cy - art.shiftY * f, f, dark);  // centred by the picture itself, not its frame
+  }
+
+  // The coloured picture standing still, what is drawn of it (not its frame) from one row to another and no wider than maxW, with its shadow.
+  void iconBetween(int kind, float cx, float from, float to, float maxW) {
+    if (kind < 1 || kind > 10) return;
+    const WeatherArt &art = kWeatherFlat[kind - 1];
+    if (!art.color) return;  // not loaded (no card)
+    const int N = WEATHER_ART;
+    static int known = 0, x0, y0, x1, y1;  // of the one it was last asked for
+    static const uint8_t *of = nullptr;
+    if (known != kind || of != art.alpha) {
+      known = kind, of = art.alpha, x0 = y0 = N, x1 = y1 = 0;
+      for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++)
+          if (art.alpha[y * N + x] > 100) x0 = least(x0, x), x1 = most(x1, x + 1), y0 = least(y0, y), y1 = most(y1, y + 1);
+    }
+    if (x1 <= x0) return;
+    const float f = fminf((to - from) / (y1 - y0), maxW / (x1 - x0));
+    const float px = cx + (N / 2.0f - (x0 + x1) / 2.0f) * f, py = from + (N / 2.0f - y0) * f;
+    pictureShadow(art.alpha, px, py + 5, f);
+    iconPicture(art.color, art.alpha, px, py, f, false);
   }
 
   // The picture's shape at half its size and blurred, made once for each picture of the loop, then drawn in black.
