@@ -1211,7 +1211,7 @@ class Ui {
     clear();
     photoPixels(pixels);
     if (note) {  // a short, darker strip behind the hint, so it shows on any picture
-      darken(296);
+      darken(248);
       centered(kTiny, 330, "swipe to close", WHITE);
     }
   }
@@ -1225,9 +1225,14 @@ class Ui {
   }
   void darken(int from) {
     if (rec) return rec->add(0, from, SCREEN - 1, SCREEN - 1, hashOf(6, from), [=](Ui &u) { u.darken(from); });
-    for (int y = most(from, top); y < bottom; y++)
+    constexpr int DARK = 165, WAY = 64;  // how dark at the end, over how many rows
+    static const uint8_t grain[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};  // so that no steps are seen
+    for (int y = most(from, top); y < bottom; y++) {
+      const float t = fminf(1, (y - from) / (float)WAY);
+      const int by = (int)(DARK * t * t * (3 - 2 * t));
       for (int x = left; x < right; x++)
-        if (fb[y * SCREEN + x]) fb[y * SCREEN + x] = mix(fb[y * SCREEN + x], 0, 150);
+        if (uint16_t &p = fb[y * SCREEN + x]) p = mix(p, 0, least(255, by + (by ? grain[y & 3][x & 3] / 2 : 0)));
+    }
   }
 
   // The Bluetooth rune: a spine with two arrowheads on the right.
@@ -1316,7 +1321,7 @@ class Ui {
       const uint16_t fill = mix(rest, 0, (int)(PRESSED_DARKER * pressed));
       uint16_t ink = away < 0.3f || rows[i].lifted ? INK : away < 1.5f ? WHITE : GREY;
       if (rows[i].lifted) box(x0 - 4, cy - h / 2 - 4, full + 8, h + 8, h / 2 + 4, 0);  // stands off from the ones it passes
-      if (dim) ink = mix(fill, ink, 90);
+      if (dim) ink = mix(fill, ink, 128);  // half, as in LVGL's theme
       if (slide > 0.01f) {
         box(under, cy - h / 2, full, h, h / 2, rgb(255, 107, 107));
         iconCentred(0xf1f8, MEMO_DELETE_X, cy, WHITE, 0.62f);
@@ -1482,7 +1487,12 @@ class Ui {
     if (count > shown) {  // how far, along the right edge
       const float span = 50.0f, size = fmaxf(8, span * shown / count), at = 90 - span / 2 + (span - size) * fmaxf(0, fminf(1, scroll / (count - shown)));
       arc(180, 180, 174, 2, 90 - span / 2, span, TRACK);
-      arc(180, 180, 174, 2, at, size, GREY);
+      static float was = -1;
+      static uint32_t movedAt = 0;
+      if (!switches.still && scroll != was) was = scroll, movedAt = switches.now;
+      const bool moves = !switches.still && switches.now - movedAt < 700;  // plain while it is turned, faint at rest
+      if (moves) switches.moving = true;
+      arc(180, 180, 174, 2, at, size, mix(TRACK, GREY, 110 + (int)(145 * switches.where(hashOf("marker"), moves))));
     }
   }
 
