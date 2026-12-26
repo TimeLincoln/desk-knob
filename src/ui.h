@@ -2868,7 +2868,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   // The weather icon (Meteocons, see tools/make_weather.py), about 60 pixels wide at scale 1; the first picture of its loop unless animMs is set.
   // back is not used, dark draws a flat silhouette in ink instead of the colours.
   uint32_t animMs = 0;
-  bool iconShadow = false;  // a soft one, a little below the picture and of its shape
+  bool iconShadow = false;  // see pictureShadow()
   void icon(int kind, float cx, float cy, float s, uint16_t back, bool dark = false, bool flat = false) {
     (void)back;
     if (kind < 1 || kind > 10) return;
@@ -2877,7 +2877,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     const int N = WEATHER_ART;
     const int frame = art.loopMs ? (int)((animMs % art.loopMs) * art.frames / art.loopMs) : 0;
     const float f = 1.1f * s;
-    if (iconShadow) pictureShadow(art.alpha + frame * N * N, cx - art.shiftX * f, cy - art.shiftY * f + 5, f);
+    if (iconShadow) pictureShadow(art.alpha + frame * N * N, cx - art.shiftX * f, cy - art.shiftY * f, f);
     iconPicture(art.color + frame * N * N, art.alpha + frame * N * N, cx - art.shiftX * f, cy - art.shiftY * f, f, dark);  // centred by the picture itself, not its frame
   }
 
@@ -2898,11 +2898,13 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     if (x1 <= x0) return;
     const float f = fminf((to - from) / (y1 - y0), maxW / (x1 - x0));
     const float px = cx + (N / 2.0f - (x0 + x1) / 2.0f) * f, py = from + (N / 2.0f - y0) * f;
-    pictureShadow(art.alpha, px, py + 5, f);
+    pictureShadow(art.alpha, px, py, f);
     iconPicture(art.color, art.alpha, px, py, f, false);
   }
 
   // The picture's shape at half its size and blurred, made once for each picture of the loop, then drawn in black.
+  // The light comes from the top left, so it falls the same way right and down.
+  static constexpr float SHADE_FALL = 6, SHADE_DARK = 0.62f;
   static constexpr int BLUR = 2, SHADE_EDGE = 2 * BLUR + 1, SHADE = WEATHER_ART / 2 + 2 * SHADE_EDGE;
   void pictureShadow(const uint8_t *alpha, float cx, float cy, float f) {
     static uint8_t shade[SHADE * SHADE];
@@ -2930,7 +2932,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
         }
       }
     }
-    shadeDraw(shade, alpha, cx, cy, f);
+    shadeDraw(shade, alpha, cx + SHADE_FALL, cy + SHADE_FALL, f);
   }
   void shadeDraw(const uint8_t *shade, const uint8_t *of, float cx, float cy, float f) {
     const float half = SHADE * f;
@@ -2949,7 +2951,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
         if (!(a[0] | a[1] | a[SHADE] | a[SHADE + 1])) continue;
         const float tx = sx - i, there = (a[0] * (1 - tx) + a[1] * tx) * (1 - ty) + (a[SHADE] * (1 - tx) + a[SHADE + 1] * tx) * ty;
         uint16_t &p = fb[y * SCREEN + x];
-        p = mix(p, 0, (int)(there * 0.45f));
+        p = mix(p, 0, (int)(there * SHADE_DARK));
       }
     }
   }
