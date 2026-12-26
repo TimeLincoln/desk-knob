@@ -2088,6 +2088,17 @@ void parseLine(char *line) {
       Serial.printf("SPEAKER update %s\n", problem ? problem : "ok");
     }
     Serial.printf("SPEAKER link %d, on %d, known %d, missing %d, version %d, found %d, playing %d, free %u\n", speaker.link, speaker.enabled(), speaker.known(), speaker.missing, speaker.version, speaker.foundCount, speaker.playing(), (unsigned)ESP.getFreeHeap());
+  } else if (!strcmp(line, "LAN U") || !strcmp(line, "LAN U!")) {  // for testing: a socket nobody reads, and "!" the Wi-Fi off while it holds messages
+    static WiFiUDP unread;
+    if (!line[5]) Serial.printf("UNREAD %d %s\n", unread.begin(47899), WiFi.localIP().toString().c_str());
+    else {
+      net.sleep(true);
+      for (const uint32_t t = millis(); !net.asleep() && millis() - t < 15000;) delay(10);
+      Serial.printf("UNREAD off %d, closing\n", net.asleep()), Serial.flush(), delay(100);
+      unread.stop();
+      Serial.println("UNREAD closed, still here");
+      net.sleep(false);
+    }
   } else if (!strncmp(line, "LAN Z", 5)) {  // for testing: sleeps for that many seconds, cable or not
     const char *every = strchr(line, ' ') ? strchr(strchr(line, ' ') + 1, ' ') : nullptr;  // and a second number: checks for news that often
     napTestEnd = (millis() + atoi(line + 5) * 1000) | 1;

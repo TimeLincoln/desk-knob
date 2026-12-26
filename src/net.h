@@ -224,6 +224,7 @@ class Net {
   NetWeather shared;
   Found list[FOUND_MAX];
   volatile bool paused = false, off = false;
+  bool radioOn = false;
   volatile int found = 0, scanning = 0;  // scanning: 0 idle, 1 looking, 2 done
   volatile bool scanRequested = false;
   FoundPlace places[PLACES_MAX];
@@ -270,8 +271,8 @@ class Net {
     easyWanted = easyStop = false;
     easyHeard = 0;
     current = NET_CONNECTING;
+    radio(true);
     WiFi.disconnect();
-    WiFi.mode(WIFI_STA);
     vTaskDelay(pdMS_TO_TICKS(200));
     esp_event_handler_instance_t handler = nullptr;
     esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, easyEvent, this, &handler);
@@ -300,9 +301,25 @@ class Net {
 
   static void task(void *self) { ((Net *)self)->run(); }
 
+  // Off stops the radio and keeps the library's memory. WIFI_OFF would free it, and a connection that still holds a
+  // message from it (the link's, Tailscale's, a page's) then crashes the knob when it is closed.
+  void radio(bool on) {
+    if (on == radioOn) return;
+    radioOn = on;
+    if (!on) {
+      WiFi.disconnect();
+      esp_wifi_stop();
+    } else if (WiFi.getMode() == WIFI_OFF) {
+      WiFi.mode(WIFI_STA);  // the first time
+    } else {
+      esp_wifi_start();
+    }
+    for (int i = 0; i < 100 && WiFi.STA.started() != on; i++) vTaskDelay(pdMS_TO_TICKS(10));
+  }
+
   void scan() {
     scanRequested = false;
-    if (WiFi.getMode() == WIFI_OFF) WiFi.mode(WIFI_STA);
+    radio(true);
     const int n = WiFi.scanNetworks();
     int count = 0;
     Found fresh[FOUND_MAX];
@@ -329,21 +346,20 @@ class Net {
       restart = false;
       if (easyWanted) easy(), restart = false;
       if (!ssid[0] || !enabled || paused) {
-        WiFi.disconnect(true);
-        WiFi.mode(WIFI_OFF);
+        radio(false);
         if (paused) current = NET_CONNECTING;  // once it is back
         off = !restart;
         while (!restart) {
           if (scanRequested && !paused) {
             scan();
-            if (!ssid[0] || !enabled) WiFi.mode(WIFI_OFF);
+            if (!ssid[0] || !enabled) radio(false);
           }
           vTaskDelay(pdMS_TO_TICKS(paused ? 30 : 500));
         }
         continue;
       }
       current = NET_CONNECTING;
-      WiFi.mode(WIFI_STA);
+      radio(true);
       WiFi.begin(ssid, pass);
       for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED && !restart; i++) {
         if (scanRequested) scan();
