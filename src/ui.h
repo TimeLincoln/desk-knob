@@ -1330,6 +1330,8 @@ class Ui {
         const float k = h / 50.0f;
         const int tw = lroundf(38 * k), th = lroundf(22 * k), tx = right - tw + 4;
         box(tx, cy - th / 2, tw, th, th / 2, mix(mix(fill, ink, 60), middle ? INK : LAVENDER, (int)(255 * on)));
+        const int kx = tx + th / 2 + lroundf((tw - th / 2 * 2) * on), kr = th / 2 - 3;
+        shadow(kx - kr, cy - kr, 2 * kr, 2 * kr, kr, 5, 0.4f);
         disc(tx + th / 2 + (tw - th / 2 * 2) * on, cy, th / 2 - 3, mix(mix(fill, ink, 150), middle ? SOFT_GREY : INK, (int)(255 * on)));
       }
       const int textX = rows[i].icon ? x0 + full / 2 + (sw ? -10 : 0) : x0 + full / 2 + (sw ? -18 : 0);
@@ -2277,7 +2279,8 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     if (drag) {
       const int x = lroundf(drag->x[drag->page]), y = lroundf(drag->y[drag->page]);
       const float k = 1 + 0.3f * drag->grown;
-      disc(x, y, 33 * k + 8 * drag->grown, 0);
+      const int held = lroundf(33 * k + 5 * drag->grown);
+      shadow(x - held, y - held, 2 * held, 2 * held, held, 18, 0.7f * drag->grown);
       disc(x, y, 33 * k + 5 * drag->grown, WHITE);
       pageIcon(drag->page, x, y, k);
       selected = drag->page;
@@ -2446,6 +2449,25 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   }
 
   void disc(float cx, float cy, float radius, uint16_t color) { stroke(cx, cy, cx, cy, radius, color); }
+
+  // The soft shadow of a rounded rectangle, a little below it. Drawn before what casts it.
+  void shadow(int x, int y, int w, int h, float radius, int spread, float strength) {
+    const int down = spread / 3, x0 = most(0, x - spread), y0 = most(0, y + down - spread), x1 = least(SCREEN - 1, x + w - 1 + spread), y1 = least(SCREEN - 1, y + down + h - 1 + spread);
+    if (x1 < x0 || y1 < y0) return;
+    if (rec) return rec->add(x0, y0, x1, y1, hashOf(22, x, y, w, h, radius, spread, strength), [=](Ui &u) { u.shadow(x, y, w, h, radius, spread, strength); });
+    const float cx = x + w / 2.0f, cy = y + down + h / 2.0f, hw = w / 2.0f - radius, hh = h / 2.0f - radius;
+    for (int j = most(y0, top); j <= y1 && j < bottom; j++) {
+      uint16_t *row = fb + j * SCREEN;
+      const float dy = fmaxf(fabsf(j + 0.5f - cy) - hh, 0);
+      for (int i = most(x0, left); i <= x1 && i < right; i++) {
+        if (!row[i]) continue;  // black already
+        const float dx = fmaxf(fabsf(i + 0.5f - cx) - hw, 0), out = sqrtf(dx * dx + dy * dy) - radius;
+        if (out >= spread) continue;
+        const float k = out <= 0 ? 1 : 1 - out / spread;
+        row[i] = mix(row[i], 0, (int)(255 * strength * k * k));
+      }
+    }
+  }
 
   // Rounded rectangle, inside the screen.
   void box(int x, int y, int w, int h, float radius, uint16_t color) {

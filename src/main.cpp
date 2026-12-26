@@ -438,7 +438,9 @@ void present() {
 
 bool claudeThere();
 int viewShown = 0;      // see viewNow()
+uint32_t fadeOther = 0, fadeDraws = 0;
 uint32_t fadeUs = 0, fadePictures = 0;  // of the last fade: the slowest picture, and how many
+bool frameOld = false;  // a slide went over the screen without frame: that still has what was there before
 bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS ? linkUp : p == PAGE_SCROLL ? useBle() || (usbUp && (!useLan() || !strcmp(usbHost, lan.peer()))) : p == PAGE_CLAUDE ? claudeThere() : true; }
 uint8_t pageOrder[PAGE_COUNT];  // the menu's order, which holding and dragging changes; kept
 void loadPageOrder() {
@@ -2033,6 +2035,7 @@ void parseLine(char *line) {
     tilesOf(frame).forget(), state->onScreen.forget();
     dirty = true;
   } else if (line[0] == '?') {
+    Serial.printf("DRAW fade: %lu redraws took %lu us\n", (unsigned long)fadeDraws, (unsigned long)fadeOther);
     Serial.printf("DRAW fade: the slowest picture of the last one %lu us, %lu pictures, view %d\n", (unsigned long)fadeUs, (unsigned long)fadePictures, viewShown);
     Serial.printf("DRAW record %lu us, draw %lu us, send %lu us, %lu%% changed, %d shapes, touch signals %lu, free %u (least %u) + %u, helper stack %u, network %d, bluetooth %s, slowest record %lu us at %lu ms\n", (unsigned long)recordUs, (unsigned long)drawUs, (unsigned long)sendUs,
                   (unsigned long)(changedPixels * 100 / (SCREEN * SCREEN)), recorder.count, (unsigned long)touchSignals, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(), work.helper ? (unsigned)uxTaskGetStackHighWaterMark(work.helper) : 0, (int)net.state(), ble.enabled() ? "on" : "off", (unsigned long)slowUs, (unsigned long)slowAt);
@@ -2708,12 +2711,12 @@ void drawPanel(uint16_t *into, Panel which) {
 }
 
 // What the screen is about: when that changes in one go, the old view fades into the new one. What slides or glides in counts as the same.
-int viewNow() {
-  if (ringing) return 1;
-  if (askShown) return 2;
-  if (showNote) return 3;
+int viewNow(bool over = true) {  // over: with what comes over a page
+  if (over && ringing) return 1;
+  if (over && askShown) return 2;
+  if (over && showNote) return 3;
   if (panel) return 10 + panel + (panel == PANEL_QUICK ? adjusting ? 10 : noteOpen ? 20 : 0 : 0);
-  if (showVolume) return 4;
+  if (over && showVolume) return 4;
   int part = 0;
   if (page == PAGE_HOME) part = timerView ? alarmEditing ? 3 : alarmTab ? 2 : 1 : forecastView ? 4 : 0;
   else if (page == PAGE_CLAUDE) part = talking ? 9 : claudeView != CV_TALK ? claudeView : claude->hasText() && claude->state != Claude::PROBLEM ? 8 : 0;
@@ -2726,12 +2729,19 @@ int viewNow() {
   return 1000 * (page + 1) + part;
 }
 uint16_t *fadeFrame = nullptr;  // the view that is left
-uint32_t fadeAt = 0;            // when it began, 0 = no fade
-uint32_t fadeStep() { return min((uint32_t)(32 * easeOut((millis() - fadeAt) / (float)FADE_MS)), (uint32_t)32); }
+uint32_t fadeAt = 0;            // when it began, 0 = no fade. Odd, so it can be a moment from now
+uint32_t fadeStep() { return min((uint32_t)(32 * easeOut(max((int32_t)(millis() - fadeAt), (int32_t)0) / (float)FADE_MS)), (uint32_t)32); }
 void present();
+bool comesOver(int view) { return view >= 2 && view <= 4; }  // a request, a notification, the volume
 void fadeBegin() {  // before the new view is drawn
   const int now = viewNow();
+  const bool old = frameOld;
+  frameOld = false;
   if (now == viewShown) return;
+  if (old && comesOver(now)) {  // something came during the slide: first the page it comes over
+    if (panel) drawPanel(frame, panel);
+    else drawPage(frame, page);
+  }
   const bool jump = viewShown != 0;
   viewShown = now;
   switches.clear();
@@ -2740,7 +2750,7 @@ void fadeBegin() {  // before the new view is drawn
     const uint32_t k = fadeStep();
     for (int i = 0; i < SCREEN * SCREEN; i++) fadeFrame[i] = Display::mixed(fadeFrame[i], frame[i], k);
   } else memcpy(fadeFrame, frame, SCREEN * SCREEN * 2);
-  fadeAt = millis() | 1, fadeUs = fadePictures = 0;
+  fadeAt = millis() | 1, fadeUs = fadePictures = fadeOther = fadeDraws = 0;
   state->onScreen.forget();  // so nothing goes out as it is drawn
 }
 void fadeDraw() {
@@ -2917,7 +2927,7 @@ void slideFinish() {
     if (slideToPage) page = slidePage, slideToPage = false, clockUnderReady = false;
     slideSideways = false;
     sliding = false;
-    viewShown = viewNow();
+    viewShown = viewNow(false), frameOld = true;
     dirty = true;
     return;
   }
@@ -2932,7 +2942,7 @@ void slideFinish() {
     }
   }
   sliding = false;
-  viewShown = viewNow();  // it came in by itself
+  viewShown = viewNow(false), frameOld = true;  // it came in by itself
   dirty = true;  // with what changed meanwhile
 }
 
@@ -4860,6 +4870,7 @@ void loop() {
   if (sliding) fadeAt = 0;
   if (sliding && covered()) {
     sliding = false;
+    frameOld = true;
     dirty = true;
   } else if (sliding) {
     static float drawnAt = 0;
@@ -4885,7 +4896,10 @@ void loop() {
   if (checking) {  // nothing is drawn: the screen is off
   } else if (dirty && !sliding && !edgeTouch) {
     dirty = false;
+    const bool fading = fadeAt;
+    const uint32_t t0 = micros();
     draw();
+    if (fading) fadeOther += micros() - t0, fadeDraws++;
     fadeDraw();
     frameMs = millis() - now;
   } else if (fadeAt && !sliding) {
