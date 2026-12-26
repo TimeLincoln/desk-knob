@@ -20,6 +20,41 @@ struct WeatherArt {
   const uint8_t *alpha = nullptr;
   int frames = 1, loopMs = 0, shiftX = 0, shiftY = 0;  // shift: how far the picture is off the middle of its frame
 };
+// A picture or its shadow as it comes out at one size and at one place between the pixels, made once: drawing it is then only copying.
+struct Sprite {
+  const uint8_t *of;  // the alphas it was made from
+  float f, fx, fy;    // its size, and its middle past a whole pixel
+  int16_t x, y, w, h;  // where it begins from that pixel, and only the part where there is something
+  const uint16_t *color;  // none: black, a shadow
+  const uint8_t *cover;
+};
+inline void *farMemory(size_t n) {
+#ifdef ARDUINO
+  return ps_malloc(n);
+#else
+  return malloc(n);
+#endif
+}
+struct Sprites {
+  static constexpr int MOST = 160;
+  static constexpr size_t ROOM = 1536 * 1024;
+  Sprite *all = nullptr;
+  int count = 0;
+  size_t used = 0;
+  const Sprite *find(const uint8_t *of, bool shade, float f, float fx, float fy) const {
+    for (int i = 0; i < count; i++) {
+      const Sprite &s = all[i];
+      if (s.of == of && !s.color == shade && s.f == f && fabsf(s.fx - fx) < 0.002f && fabsf(s.fy - fy) < 0.002f) return &s;
+    }
+    return nullptr;
+  }
+  bool full() const { return count >= MOST || used >= ROOM; }
+  void clear() {  // only while no record that uses them is still to be drawn
+    for (int i = 0; i < count; i++) free((void *)(all[i].color ? (const void *)all[i].color : all[i].cover));
+    count = 0, used = 0;
+  }
+};
+inline Sprites sprites;
 inline WeatherArt kWeatherLine[10], kWeatherFlat[10];  // outlines, and coloured and flat; in the order of Icon after ICON_NONE
 
 constexpr int SCREEN = 360;
@@ -601,8 +636,26 @@ class Ui {
   // Now in the top half; under it two pages side by side, moved by a finger: the rest of today, and the next days.
   // slide: 0 today, 1 the days, or between them. now: see Hours.
   static constexpr int FORECAST_TOP = 214;  // the pages are below this
+  static constexpr float NOW_ICON = 0.95f, DAY_ICON = 0.55f;
+  static void spritesFor(int icon) {  // the large picture takes the most room, so the last weather's is not kept
+    static int kept = 0;
+    if (sprites.full() || kept != icon) sprites.clear(), kept = icon;
+  }
+  // Makes one picture that the forecast will need and does not have yet; false if it has them all. For when nothing else is going on.
+  static bool forecastAhead(const Clock &c, const Day *days, const Hours &hours, uint32_t now) {
+    spritesFor(c.icon);
+    int kinds[4 + FORECAST_DAYS], at[4], n = 0;
+    const int shown = hours.pick(now, 4, at);
+    for (int i = 0; i < shown; i++) kinds[n++] = hours.icon[at[i]];
+    for (int i = 0; i < FORECAST_DAYS; i++) kinds[n++] = days[i].icon;
+    if (iconAhead(c.icon, 91, NOW_ICON, true)) return true;
+    for (int i = 0; i < n; i++)
+      if (iconAhead(kinds[i], 256, DAY_ICON, false)) return true;
+    return false;
+  }
   void forecast(const Clock &c, const Day *days, const Hours &hours, uint32_t now, bool clock24, float slide) {
     if (!days[0].name[0]) return message("No forecast yet");
+    if (rec) spritesFor(c.icon);
     clear();
     // the upper half in the weather's colour and the shape it has on the clock, upside down
     const bool dark = weatherDarkText(c.icon);
@@ -616,7 +669,7 @@ class Ui {
     const int tempWidth = tightText(0, 0, c.temp, 0, TIGHT, false);
     int x = (SCREEN - iconWidth - tempWidth - side) / 2;
     iconShadow = true;
-    icon(c.icon, x + 26, 91, 0.95f, 0, false, true);
+    icon(c.icon, x + 26, 91, NOW_ICON, 0, false, true);
     iconShadow = false;
     tightText(x + iconWidth, 115, c.temp, ink, TIGHT);
     x += iconWidth + tempWidth + 14;
@@ -650,7 +703,7 @@ class Ui {
       snprintf(temp, sizeof temp, "%d\u00b0", hours.temp[at[i]]);
       if (hours.chance[at[i]]) snprintf(chance, sizeof chance, "%d%%", hours.chance[at[i]]);
       centeredAt(kTiny, cx, 235, label, LAVENDER);
-      icon(hours.icon[at[i]], cx, 256, 0.55f, 0, false, true);
+      icon(hours.icon[at[i]], cx, 256, DAY_ICON, 0, false, true);
       centeredAt(kTiny, cx, 292, temp, WHITE);
       centeredAt(kTiny, cx, 313, chance, SKY_BLUE);
     }
@@ -660,7 +713,7 @@ class Ui {
       char temps[28];
       snprintf(temps, sizeof temps, "%s %s", days[i].high, days[i].low);
       centeredAt(kTiny, cx, 235, days[i].name, LAVENDER);
-      icon(days[i].icon, cx, 256, 0.55f, 0, false, true);
+      icon(days[i].icon, cx, 256, DAY_ICON, 0, false, true);
       const int w = width(kTiny, temps), left = cx - w / 2;
       text(kTiny, left, 292, days[i].high, WHITE);
       text(kTiny, left + w - width(kTiny, days[i].low), 292, days[i].low, GREY);
@@ -2876,9 +2929,85 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     if (!art.color) return;  // not loaded (no card)
     const int N = WEATHER_ART;
     const int frame = art.loopMs ? (int)((animMs % art.loopMs) * art.frames / art.loopMs) : 0;
-    const float f = 1.1f * s;
-    if (iconShadow) pictureShadow(art.alpha + frame * N * N, cx - art.shiftX * f, cy - art.shiftY * f, f);
-    iconPicture(art.color + frame * N * N, art.alpha + frame * N * N, cx - art.shiftX * f, cy - art.shiftY * f, f, dark);  // centred by the picture itself, not its frame
+    const float f = 1.1f * s, px = cx - art.shiftX * f, py = cy - art.shiftY * f;  // centred by the picture itself, not its frame
+    const uint16_t *color = art.color + frame * N * N;
+    const uint8_t *alpha = art.alpha + frame * N * N;
+    if (iconShadow && !(rec && spriteAt(nullptr, alpha, px + SHADE_FALL, py + SHADE_FALL, f))) pictureShadow(alpha, px, py, f);
+    if (dark || !(rec && spriteAt(color, alpha, px, py, f))) iconPicture(color, alpha, px, py, f, dark);
+  }
+
+  // Makes one step of a picture's loop, or of its shadow's, that is not there yet; false if all are.
+  static bool iconAhead(int kind, float cy, float s, bool shadow) {
+    if (kind < 1 || kind > 10) return false;
+    const WeatherArt &art = kWeatherFlat[kind - 1];
+    if (!art.color) return false;
+    const float f = 1.1f * s, px = 180 - art.shiftX * f, py = cy - art.shiftY * f;
+    for (int frame = 0; frame < art.frames; frame++) {
+      const int from = frame * WEATHER_ART * WEATHER_ART;
+      bool made = false;
+      if (!sprite(art.color + from, art.alpha + from, px, py, f, made) || made) return made;
+      if (shadow && (!sprite(nullptr, art.alpha + from, px + SHADE_FALL, py + SHADE_FALL, f, made) || made)) return made;
+    }
+    return false;
+  }
+
+  // The prepared picture (without colours: its shadow) for this place, made now if need be; none if there is no room for it.
+  static const Sprite *sprite(const uint16_t *color, const uint8_t *alpha, float cx, float cy, float f, bool &made) {
+    const int wx = down(cx), wy = down(cy);
+    const float fx = cx - wx, fy = cy - wy;
+    if (const Sprite *s = sprites.find(alpha, !color, f, fx, fy)) return s;
+    if (sprites.full()) return nullptr;
+    if (!sprites.all && !(sprites.all = (Sprite *)farMemory(Sprites::MOST * sizeof(Sprite)))) return nullptr;
+    const float half = color ? WEATHER_ART / 2.0f * f : SHADE * f;
+    const int from = (int)floorf(-half), side = (int)ceilf(half) + 2 - from;
+    static uint16_t *colors = nullptr;  // the whole square, before it is cut to size
+    static uint8_t *covers = nullptr;
+    static int room = 0;
+    if (side > room) {
+      free(colors), free(covers);
+      colors = (uint16_t *)farMemory(side * side * 2), covers = (uint8_t *)farMemory(side * side), room = colors && covers ? side : 0;
+      if (!room) return nullptr;
+    }
+    const uint8_t *shade = color ? nullptr : shadeOf(alpha);
+    int x0 = side, y0 = side, x1 = 0, y1 = 0;
+    for (int y = 0; y < side; y++)
+      for (int x = 0; x < side; x++) {
+        uint16_t &c = colors[y * side + x];
+        const int cover = color ? iconPixel(color, alpha, x + from - fx, y + from - fy, f, c) : shadePixel(shade, x + from - fx, y + from - fy, f);
+        covers[y * side + x] = cover;
+        if (cover) x0 = least(x0, x), x1 = most(x1, x + 1), y0 = least(y0, y), y1 = most(y1, y + 1);
+      }
+    const int w = most(x1 - x0, 0), h = most(y1 - y0, 0);
+    const size_t size = most(w * h * (color ? 3 : 1), 1);
+    uint8_t *kept = (uint8_t *)farMemory(size), *cover = kept + (color ? w * h * 2 : 0);
+    if (!kept) return nullptr;
+    for (int y = 0; y < h; y++) {
+      if (color) memcpy(kept + y * w * 2, colors + (y0 + y) * side + x0, w * 2);
+      memcpy(cover + y * w, covers + (y0 + y) * side + x0, w);
+    }
+    sprites.used += size, made = true;
+    Sprite &s = sprites.all[sprites.count++];
+    s = {alpha, f, fx, fy, (int16_t)(from + x0), (int16_t)(from + y0), (int16_t)w, (int16_t)h, color ? (const uint16_t *)kept : nullptr, cover};
+    return &s;
+  }
+  bool spriteAt(const uint16_t *color, const uint8_t *alpha, float cx, float cy, float f) {
+    bool made = false;
+    const Sprite *s = sprite(color, alpha, cx, cy, f, made);
+    if (s && s->w) spriteDraw(s, down(cx) + s->x, down(cy) + s->y);
+    return s;
+  }
+  void spriteDraw(const Sprite *s, int x0, int y0) {
+    if (rec) return rec->add(x0, y0, x0 + s->w - 1, y0 + s->h - 1, hashOf(24, s->of, !s->color, x0, y0, s->f), [=](Ui &u) { u.spriteDraw(s, x0, y0); });
+    const int from = most(x0, left), to = least(x0 + s->w, right);
+    for (int y = most(y0, top); y < y0 + s->h && y < bottom; y++) {
+      const uint8_t *cover = s->cover + (y - y0) * s->w - x0;
+      const uint16_t *color = s->color ? s->color + (y - y0) * s->w - x0 : nullptr;
+      uint16_t *p = fb + y * SCREEN;
+      for (int x = from; x < to; x++) {
+        const int a = cover[x];
+        if (a) p[x] = a == 255 && color ? color[x] : mix(p[x], color ? color[x] : 0, a);
+      }
+    }
   }
 
   // The coloured picture standing still, what is drawn of it (not its frame) from one row to another and no wider than maxW, with its shadow.
@@ -2906,7 +3035,8 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   // The light comes from the top left, so it falls the same way right and down.
   static constexpr float SHADE_FALL = 6, SHADE_DARK = 0.62f;
   static constexpr int BLUR = 2, SHADE_EDGE = 2 * BLUR + 1, SHADE = WEATHER_ART / 2 + 2 * SHADE_EDGE;
-  void pictureShadow(const uint8_t *alpha, float cx, float cy, float f) {
+  void pictureShadow(const uint8_t *alpha, float cx, float cy, float f) { shadeDraw(shadeOf(alpha), alpha, cx + SHADE_FALL, cy + SHADE_FALL, f); }
+  static const uint8_t *shadeOf(const uint8_t *alpha) {
     static uint8_t shade[SHADE * SHADE];
     static const uint8_t *made = nullptr;
     if (made != alpha) {
@@ -2932,28 +3062,25 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
         }
       }
     }
-    shadeDraw(shade, alpha, cx + SHADE_FALL, cy + SHADE_FALL, f);
+    return shade;
   }
   void shadeDraw(const uint8_t *shade, const uint8_t *of, float cx, float cy, float f) {
     const float half = SHADE * f;
     const int x0 = (int)floorf(cx - half), y0 = (int)floorf(cy - half), x1 = (int)ceilf(cx + half), y1 = (int)ceilf(cy + half);
     if (rec) return rec->add(x0, y0, x1, y1, hashOf(23, of, cx, cy, f), [=](Ui &u) { u.shadeDraw(shade, of, cx, cy, f); });
-    for (int y = most(y0, top); y <= y1 && y < bottom; y++) {
-      const float sy = (y + 0.5f - cy) / (2 * f) + SHADE / 2.0f - 0.5f;
-      const int j = down(sy);
-      if (j < 0 || j + 1 >= SHADE) continue;
-      const float ty = sy - j;
-      for (int x = most(x0, left); x <= x1 && x < right; x++) {
-        const float sx = (x + 0.5f - cx) / (2 * f) + SHADE / 2.0f - 0.5f;
-        const int i = down(sx);
-        if (i < 0 || i + 1 >= SHADE) continue;
-        const uint8_t *a = shade + j * SHADE + i;
-        if (!(a[0] | a[1] | a[SHADE] | a[SHADE + 1])) continue;
-        const float tx = sx - i, there = (a[0] * (1 - tx) + a[1] * tx) * (1 - ty) + (a[SHADE] * (1 - tx) + a[SHADE + 1] * tx) * ty;
-        uint16_t &p = fb[y * SCREEN + x];
-        p = mix(p, 0, (int)(there * SHADE_DARK));
-      }
-    }
+    for (int y = most(y0, top); y <= y1 && y < bottom; y++)
+      for (int x = most(x0, left); x <= x1 && x < right; x++)
+        if (const int a = shadePixel(shade, x - cx, y - cy, f)) fb[y * SCREEN + x] = mix(fb[y * SCREEN + x], 0, a);
+  }
+  // How dark the shadow is on the pixel this far from its middle.
+  static int shadePixel(const uint8_t *shade, float x, float y, float f) {
+    const float sx = (x + 0.5f) / (2 * f) + SHADE / 2.0f - 0.5f, sy = (y + 0.5f) / (2 * f) + SHADE / 2.0f - 0.5f;
+    const int i = down(sx), j = down(sy);
+    if (i < 0 || i + 1 >= SHADE || j < 0 || j + 1 >= SHADE) return 0;
+    const uint8_t *a = shade + j * SHADE + i;
+    if (!(a[0] | a[1] | a[SHADE] | a[SHADE + 1])) return 0;
+    const float tx = sx - i, ty = sy - j;
+    return (int)(((a[0] * (1 - tx) + a[1] * tx) * (1 - ty) + (a[SHADE] * (1 - tx) + a[SHADE + 1] * tx) * ty) * SHADE_DARK);
   }
 
   void iconPicture(const uint16_t *color, const uint8_t *alpha, float cx, float cy, float f, bool dark) {
@@ -2961,36 +3088,43 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     const float half = N / 2.0f * f;
     if (rec) return rec->add((int)floorf(cx - half), (int)floorf(cy - half), (int)ceilf(cx + half), (int)ceilf(cy + half), hashOf(16, color, cx, cy, f, dark), [=](Ui &u) { u.iconPicture(color, alpha, cx, cy, f, dark); });
     const uint16_t silhouette = rgb(18, 16, 26);
-    const bool soft = f < 0.9f;  // a smaller picture takes four samples a pixel
     for (int y = most((int)floorf(cy - half), top); y <= (int)ceilf(cy + half) && y < bottom; y++) {
       for (int x = most((int)floorf(cx - half), left); x <= (int)ceilf(cx + half) && x < right; x++) {
-        float r = 0, g = 0, b = 0, a = 0;
-        const int taps = soft ? 4 : 1;
-        for (int t = 0; t < taps; t++) {
-          const float sx = (x + (soft ? 0.25f + 0.5f * (t & 1) : 0.5f) - cx) / f + N / 2.0f - 0.5f, sy = (y + (soft ? 0.25f + 0.5f * (t >> 1) : 0.5f) - cy) / f + N / 2.0f - 0.5f;
-          const int x0 = down(sx), y0 = down(sy);
-          const float fx = sx - x0, fy = sy - y0;
-          for (int j = 0; j < 2; j++) {
-            for (int i = 0; i < 2; i++) {
-              const int px = x0 + i, py = y0 + j;
-              if (px < 0 || py < 0 || px >= N || py >= N) continue;
-              const int there = alpha[py * N + px];
-              if (!there) continue;
-              const float w = (i ? fx : 1 - fx) * (j ? fy : 1 - fy), pa = there * w;
-              const uint16_t c = color[py * N + px];
-              r += ((c >> 11) << 3) * pa, g += (((c >> 5) & 63) << 2) * pa, b += ((c & 31) << 3) * pa, a += pa;
-            }
-          }
-        }
-        if (a < 1) continue;
-        a /= taps;
-        const float k = 1.0f / (a * taps);
-        uint16_t px = dark ? silhouette : rgb(r * k, g * k, b * k);
-        const int cover = (int)fminf(a, 255.0f);
+        uint16_t px;
+        const int cover = iconPixel(color, alpha, x - cx, y - cy, f, px);
+        if (!cover) continue;
+        if (dark) px = silhouette;
         uint16_t &p = fb[y * SCREEN + x];
         p = cover >= 255 ? px : mix(p, px, cover);
       }
     }
+  }
+  // The picture's colour on the pixel this far from its middle, and how much of the pixel it covers (0-255).
+  static int iconPixel(const uint16_t *color, const uint8_t *alpha, float x, float y, float f, uint16_t &out) {
+    const int N = WEATHER_ART;
+    const bool soft = f < 0.9f;  // a smaller picture takes four samples a pixel
+    const int taps = soft ? 4 : 1;
+    float r = 0, g = 0, b = 0, a = 0;
+    for (int t = 0; t < taps; t++) {
+      const float sx = (x + (soft ? 0.25f + 0.5f * (t & 1) : 0.5f)) / f + N / 2.0f - 0.5f, sy = (y + (soft ? 0.25f + 0.5f * (t >> 1) : 0.5f)) / f + N / 2.0f - 0.5f;
+      const int x0 = down(sx), y0 = down(sy);
+      const float fx = sx - x0, fy = sy - y0;
+      for (int j = 0; j < 2; j++) {
+        for (int i = 0; i < 2; i++) {
+          const int px = x0 + i, py = y0 + j;
+          if (px < 0 || py < 0 || px >= N || py >= N) continue;
+          const int there = alpha[py * N + px];
+          if (!there) continue;
+          const float w = (i ? fx : 1 - fx) * (j ? fy : 1 - fy), pa = there * w;
+          const uint16_t c = color[py * N + px];
+          r += ((c >> 11) << 3) * pa, g += (((c >> 5) & 63) << 2) * pa, b += ((c & 31) << 3) * pa, a += pa;
+        }
+      }
+    }
+    if (a < 1) return 0;
+    const float k = 1.0f / a;
+    out = rgb(r * k, g * k, b * k);
+    return (int)fminf(a / taps, 255.0f);
   }
 
   void centered(const Font &f, int baseline, const char *s, uint16_t color) {

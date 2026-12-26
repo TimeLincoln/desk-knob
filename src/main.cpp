@@ -140,6 +140,14 @@ bool tabReady = false;
 uint32_t tabAt = 0;
 int awaySign = 0;  // the only way it may go: -1 left, 1 right, 0 either
 bool forecastView = false;  // so is the forecast
+struct {  // how quickly the forecast is drawn, for tests: its pages moving, and only its icons
+  struct Times {
+    uint32_t count = 0, us = 0, most = 0, late = 0;  // late: longer than a 60th of a second from one picture to the next
+    void add(uint32_t took, uint32_t whole) { count++, us += took, most = max(most, took), late += whole > 16700; }
+  } pages, icons;
+  float slide = 0;
+  uint32_t at = 0;
+} forecastTimes;
 int settingsSelected = 0;  // the setting the knob has chosen
 enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD, FLOW_WIFI, FLOW_SECURITY, FLOW_NAME, FLOW_BT, FLOW_PAIRCODE, FLOW_BATTERY,
             FLOW_PLACE, FLOW_PLACEFIND, FLOW_PLACEWAIT, FLOW_PLACES, FLOW_COMPUTER, FLOW_LINKS, FLOW_SPEAKER, FLOW_SPEAKERVOL };  // the menus opened from the settings page. PLACE: where the weather is for; typing a city or ZIP code, the search, what it found
@@ -2173,6 +2181,12 @@ void parseLine(char *line) {
   } else if (!strcmp(line, "AWAY")) {  // for testing: Claude over Tailscale although USB is plugged in, until a line about it comes over USB
     awayTest = true;
     claudeGone();
+  } else if (!strcmp(line, "FORECAST ?")) {  // for testing: how long its pictures took since the last time
+    for (auto *t : {&forecastTimes.pages, &forecastTimes.icons}) {
+      Serial.printf("FORECAST %s: %lu pictures, %lu us each, the slowest %lu us, %lu late\n", t == &forecastTimes.pages ? "pages" : "icons", (unsigned long)t->count,
+                    (unsigned long)(t->count ? t->us / t->count : 0), (unsigned long)t->most, (unsigned long)t->late);
+      *t = {};
+    }
   } else if (!strncmp(line, "FORECAST ", 9)) {  // for testing: opens the forecast on one of its pages; with -1 the clock
     page = PAGE_HOME, forecastView = line[9] != '-', forecastPage = line[9] == '1', dirty = true;
     Serial.printf("HOURS %d, feels %s, humidity %s, pictures drawn %lu\n", hours.count, hours.feels, hours.humidity, (unsigned long)pictures);
@@ -4923,6 +4937,12 @@ void loop() {
     const bool fading = fadeAt;
     const uint32_t t0 = micros();
     draw();
+    if (page == PAGE_HOME && forecastView && !panel && !fading) {
+      const uint32_t end = micros();
+      const bool moved = forecastSlide != forecastTimes.slide;
+      (moved ? forecastTimes.pages : forecastTimes.icons).add(end - t0, moved ? end - forecastTimes.at : 0);
+      forecastTimes.slide = forecastSlide, forecastTimes.at = end;
+    }
     if (fading) fadeOther += micros() - t0, fadeDraws++;
     fadeDraw();
     frameMs = millis() - now;
@@ -4935,6 +4955,10 @@ void loop() {
     clockUnderReady = true;
     clockUnderMs = millis();
     strlcpy(clockUnderTime, wall.time, sizeof clockUnderTime);
+  }
+  else if (static uint32_t lookedAt = 0; !sliding && !dirty && !fingerDown && !edgeTouch && page == PAGE_HOME && !timerView && !covered() && millis() - lookedAt > 500) {
+    // Idle: the forecast's icons, one a turn, so it opens and moves smoothly.
+    if (!Ui::forecastAhead(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0)) lookedAt = millis();
   }
   else if (!sliding && !dirty && !fingerDown && !edgeTouch && !panel && page == PAGE_HOME && timerView && !alarmEditing && !showNote && !covered() && (!tabReady || millis() - tabAt > 1000))
     drawTab();
