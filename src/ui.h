@@ -253,15 +253,15 @@ class Ui {
   float press = 0;
   int pressX = -1;
   float pressedAt(int cy, int h) const { return pressY >= cy - h / 2 && pressY <= cy + h / 2 ? press : 0; }
-  // Everything that can be tapped is one of these: under a finger it gives a little and darkens.
+  // Everything that can be tapped is one of these: under a finger it grows a little and darkens.
   void button(int x, int y, int w, int h, float radius, uint16_t color) {
     const float p = pressX >= x && pressX < x + w ? pressedAt(y + h / 2, h) : 0;
-    const int dx = lroundf(p * PRESSED_SMALLER * w / 2), dy = lroundf(p * PRESSED_SMALLER * h / 2);
-    box(x + dx, y + dy, w - 2 * dx, h - 2 * dy, radius - (dx < dy ? dx : dy), mix(color, 0, (int)(PRESSED_DARKER * p)));
+    const int d = lroundf(p * PRESSED_GROWS);
+    box(x - d, y - d, w + 2 * d, h + 2 * d, radius + d, mix(color, 0, (int)(PRESSED_DARKER * p)));
   }
   void roundButton(int cx, int cy, float radius, uint16_t color) {
     const float p = pressY >= 0 && hypotf(pressX - cx, pressY - cy) <= radius + 6 ? press : 0;
-    disc(cx, cy, radius * (1 - p * PRESSED_SMALLER), mix(color, 0, (int)(PRESSED_DARKER * p)));
+    disc(cx, cy, radius + p * PRESSED_GROWS, mix(color, 0, (int)(PRESSED_DARKER * p)));
   }
   void pressSlice(uint16_t *fills, int n) const {
     if (press <= 0 || pressY < 0) return;
@@ -896,7 +896,7 @@ class Ui {
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
   // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
   static constexpr int SETTING_COUNT = 13, SETTING_STEP = 62;
-  static constexpr float PRESSED_SMALLER = 0.04f, PRESSED_DARKER = 48;  // a row under a finger
+  static constexpr float PRESSED_GROWS = 3, PRESSED_DARKER = 35;  // what is under a finger: pixels on each side, of 255. Both as in LVGL's theme
   // A list that opens rises into its place (lift from 1 to 0), and one that is gone back to comes down (from -1); the outer rows from further.
   float lift = 0;
   int rowMiddle(float i, float selected) const { return 180 + lroundf((i - selected) * SETTING_STEP + lift * 44 * (1 + 0.3f * fabsf(i - selected))); }
@@ -930,8 +930,8 @@ class Ui {
         return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1);
       };
       const int cy = rowMiddle(i, selected);
-      const float pressed = pressedAt(cy, between(60, 50, 42)), k = 1 - pressed * PRESSED_SMALLER;
-      const int w = between(296, 256, 180) * k, h = between(60, 50, 42) * k;
+      const float pressed = pressedAt(cy, between(60, 50, 42));
+      const int more = 2 * lroundf(pressed * PRESSED_GROWS), w = between(296, 256, 180) + more, h = between(60, 50, 42) + more;
       const bool middle = away < 0.5f;
       const uint16_t fill = mix(away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f))), 0, (int)(PRESSED_DARKER * pressed));
       box((SCREEN - w) / 2, cy - h / 2, w, h, h / 2, fill);
@@ -1307,8 +1307,8 @@ class Ui {
       if (away > (tabs && at < selected ? 1.4f : 2.4f)) continue;
       auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
       const int cy = rowMiddle(at, selected);
-      const float pressed = rows[i].lifted ? 0 : pressedAt(cy, between(60, 50, 42)), k = 1 + rows[i].grown * 0.1f - pressed * PRESSED_SMALLER;
-      const int full = between(296, 256, 180) * k, h = between(60, 50, 42) * k;
+      const float pressed = rows[i].lifted ? 0 : pressedAt(cy, between(60, 50, 42)), k = 1 + rows[i].grown * 0.1f;
+      const int more = 2 * lroundf(pressed * PRESSED_GROWS), full = between(296, 256, 180) * k + more, h = between(60, 50, 42) * k + more;
       const bool middle = away < 0.5f, forget = rows[i].kind == MK_FORGET || rows[i].slides, dim = rows[i].kind == MK_DIM;
       const float slide = middle && forget ? reveal : 0;
       const int under = (SCREEN - full) / 2, x0 = under - lroundf(slide * MEMO_DELETE_ROOM);

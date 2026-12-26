@@ -16,6 +16,7 @@ inline void springStep(float &x, float &speed, float target, float stiffness, fl
 constexpr float SETTLE = 24;  // what goes to its place: lists, pages, panels, what a finger let go, the volume
 constexpr float CALM = 7;     // what follows a reading: the rings of the PC's page
 constexpr uint32_t FADE_MS = 180;  // one view turning into another, and what comes over a page
+constexpr uint32_t PRESS_STAYS_MS = 70;  // after the finger left, so that a quick tap is seen as well; as in LVGL's theme
 inline float easeOut(float t) {  // what takes a set time: 0 to 1, quick at first
   t = t < 0 ? 1 : t > 1 ? 0 : 1 - t;
   return 1 - t * t * t;

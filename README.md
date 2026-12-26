@@ -173,6 +173,7 @@ The code is under the [MIT licence](LICENSE).
   [fonts/FontAwesome-LICENSE.txt](fonts/FontAwesome-LICENSE.txt).
 - The animated weather pictures are [Meteocons](https://github.com/basmilius/weather-icons) by Bas Milius, under the MIT licence
   ([art/meteocons/LICENSE](art/meteocons/LICENSE)).
+- How buttons respond to a finger follows the default theme of [LVGL](https://github.com/lvgl/lvgl), MIT licence; no code of it is used.
 - The Tailscale connection is [microlink](https://github.com/CamM2325/microlink) by Cameron Malone, MIT licence
   ([lib/microlink/LICENSE](lib/microlink/LICENSE)), with parts of
   [wireguard-lwip](https://github.com/smartalock/wireguard-lwip) by Daniel Hope, BSD 3-Clause.

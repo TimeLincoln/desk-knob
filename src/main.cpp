@@ -2745,6 +2745,7 @@ void fadeBegin() {  // before the new view is drawn
   const bool jump = viewShown != 0;
   viewShown = now;
   switches.clear();
+  pressX = pressY = -1;  // that was on the view before
   if (!jump || !fadeFrame) return;
   if (fadeAt) {  // in the middle of one: from what is seen now
     const uint32_t k = fadeStep();
@@ -4444,7 +4445,11 @@ void loop() {
   }
   dialTick();
   static Settle press;
-  if (press.step(pressNow, pressHeld && !edgeTouch && !(page == PAGE_SCROLL && !pcKeys && !panel), millis(), 0.02f) && !sliding) dirty = true;
+  static uint32_t heldAt = 0;
+  if (pressHeld) heldAt = millis() | 1;
+  else if (fingerDown) heldAt = 0;  // it drags now
+  const bool pressed = pressHeld || (heldAt && (int32_t)(millis() - heldAt) < (int32_t)PRESS_STAYS_MS);
+  if (press.step(pressNow, pressed && !edgeTouch && !(page == PAGE_SCROLL && !pcKeys && !panel), millis(), 0.02f) && !sliding) dirty = true;
   statsGlide();
   lanTick();
   static int signShown = -1;
