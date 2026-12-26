@@ -27,8 +27,8 @@ constexpr int SCREEN = 360;
 
 constexpr int MEMO_DELETE_X = 302, MEMO_DELETE_ROOM = 52;  // the delete layer under a memo: where its trash can is, and how far the memo slides off it
 constexpr int PAD_RADIUS = 162;  // the touchpad; a touch outside it is for the notification and menu swipes
-constexpr int QUICK_BUTTONS = 3;
-constexpr int QUICK_X[QUICK_BUTTONS] = {108, 180, 252}, QUICK_Y = 262;
+constexpr int QUICK_BUTTONS = 4;
+constexpr int QUICK_X[QUICK_BUTTONS] = {81, 147, 213, 279}, QUICK_Y = 258;
 constexpr int OK_X = 110, OK_Y = 196, OK_W = 140, OK_H = 60;  // the button that ends an adjustment
 constexpr int MEDIA_BUTTONS_Y = 218;
 constexpr int DICE = 6;
@@ -2174,7 +2174,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     }
   }
 
-  // Swiped down: the notifications, then buttons for brightness, vibrate and quiet.
+  // Swiped down: the notifications, then buttons for brightness, vibrate, quiet and sleep.
   // scroll: the row at the top. swiped: the one that is moved aside, by reveal (0 to 1).
   static constexpr int NOTE_TOP = 96, NOTE_STEP = 70;  // the middle of the upper card, and down to the next
   static int noteWidth(float row) { return 260 + lroundf(32 * fmaxf(0, fminf(1, row))); }  // as wide as the round screen allows
@@ -2219,7 +2219,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
       snprintf(n, sizeof n, "%d more", more);
       centered(kTiny, 216, n, mix(0, GREY, (int)(255 * still)));
     }
-    const float on[QUICK_BUTTONS] = {0, switches.where(hashOf("vibrate"), vibrate), switches.where(hashOf("quiet"), quiet)};
+    const float on[QUICK_BUTTONS] = {0, switches.where(hashOf("vibrate"), vibrate), switches.where(hashOf("quiet"), quiet), 0};
     for (int i = 0; i < QUICK_BUTTONS; i++) {
       const int cx = QUICK_X[i], cy = QUICK_Y;
       const uint16_t ink = mix(WHITE, INK, (int)(255 * on[i])), full = mix(TRACK, LAVENDER, (int)(255 * on[i]));
@@ -2234,9 +2234,12 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
       } else if (i == 1) {  // a phone shaking
         box(cx - 7, cy - 12, 14, 24, 4, ink);
         for (int side = -1; side <= 1; side += 2) stroke(cx + side * 14, cy - 7, cx + side * 14, cy + 7, 1.5f, ink);
-      } else {  // a moon
+      } else if (i == 2) {  // a moon
         disc(cx - 1, cy, 13, ink);
         disc(cx + 6, cy - 5, 11, back);
+      } else {  // the power sign: sleep
+        arc(cx, cy + 1, 11.5f, 3, 38, 284, ink);
+        stroke(cx, cy - 13, cx, cy - 2, 1.5f, ink);
       }
     }
     batteryRing(battery, external);
@@ -2260,7 +2263,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   // A button of quickPanel, or -1.
   static int quickHit(int x, int y) {
     for (int i = 0; i < QUICK_BUTTONS; i++)
-      if (abs(x - QUICK_X[i]) < 34 && abs(y - QUICK_Y) < 40) return i;
+      if (abs(x - QUICK_X[i]) < 33 && abs(y - QUICK_Y) < 40) return i;
     return -1;
   }
 

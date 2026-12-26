@@ -8,7 +8,7 @@ volume knob, desk display, voice recorder and small media and info display for a
 ## Using it
 
 The ring is the volume. Swipe up for the page menu (Home, PC stats, Scroll, Now playing, Dice, Voice memo, Settings), swipe
-down for notifications, brightness, vibration and quiet mode: turn or drag to go through the notifications, tap one to read it, swipe
+down for notifications, brightness, vibration, quiet mode and sleep (with a cable in, only the screen goes off): turn or drag to go through the notifications, tap one to read it, swipe
 it to the left to delete it. Taps and the ring on each page:
 
 | Page | Ring | Tap |

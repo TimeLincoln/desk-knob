@@ -176,6 +176,9 @@ uint32_t wokeAt = 0;
 // the notifications that the computer kept for it.
 constexpr uint32_t CHECK_EVERY_MS = 15 * 60000, CHECK_MOST_MS = 25000;
 bool checking = false, checkBuzzed = false;
+uint32_t sleepAskedAt = 0;  // the button for it was tapped
+bool dark = false;          // only the screen is off: it was asked to sleep with a cable in, or while it does something
+int backlight = -1;         // as it is now
 uint32_t checkAt = 0, checkOnlineAt = 0, checkLinkAt = 0;
 uint32_t napTestEnd = 0, checkEveryMs = CHECK_EVERY_MS;  // for tests: asleep until then, cable or not
 struct { int times = 0; uint32_t ms = 0, onlineMs = 0; bool weather = false, computer = false; } lastCheck;
@@ -2099,6 +2102,10 @@ void parseLine(char *line) {
       Serial.println("UNREAD closed, still here");
       net.sleep(false);
     }
+  } else if (!strncmp(line, "LAN o", 5)) {  // for testing: the sleep button, "LAN oo" a turn of the ring, and either way what the screen does
+    if (line[5] == 'o') knobSteps = 1;
+    else if (line[5] == 'b') sleepAskedAt = millis() | 1;
+    Serial.printf("DARK %d, light %d, volume %d, panel %d\n", dark, backlight, volume, panel);
   } else if (!strncmp(line, "LAN Z", 5)) {  // for testing: sleeps for that many seconds, cable or not
     const char *every = strchr(line, ' ') ? strchr(strchr(line, ' ') + 1, ' ') : nullptr;  // and a second number: checks for news that often
     napTestEnd = (millis() + atoi(line + 5) * 1000) | 1;
@@ -3049,11 +3056,10 @@ void slideDraw() {
   slideUs = micros() - t0;
 }
 
-int backlight = -1;  // as it is now
 void updateBacklight() {
   int &current = backlight;
   const int bright = max(brightness * 255 / 100, 8);
-  int target = checking ? 0 : millis() - lastActivity < DIM_AFTER_MS ? bright : max(bright / (haveData ? 3 : 12), 4);
+  int target = checking || dark ? 0 : millis() - lastActivity < DIM_AFTER_MS ? bright : max(bright / (haveData ? 3 : 12), 4);
   if (target != current) ledcWrite(PIN_BACKLIGHT, current = target);
 }
 
@@ -3354,6 +3360,7 @@ void panelTap(int x, int y) {
     if (button == 0) adjusting = true;
     if (button == 1) settings.putBool("vibrate", vibrate = !vibrate);
     if (button == 2) settings.putBool("quiet", quiet = !quiet);
+    if (button == 3) sleepAskedAt = millis() | 1;
   }
   haptic(EFFECT_CLICK);
   dirty = true;
@@ -4280,10 +4287,11 @@ void setup() {
 char timeWas[8] = "";  // the time the clock showed last
 
 // The sleep: the screen and the radios go off and the processor stops, its memory kept. Not while it does something, nor with a cable.
-bool sleepDue() {
-  return sleepAfterS && millis() - lastActivity > sleepAfterS * 1000u && !power.external && power.percent >= 0 && !usbUp && !ringing && !askShown && !talking && !memoBusy && !playBusy && !putFile && !speaker.playing() && !speaker.scanning &&
+bool canSleep() {
+  return !power.external && power.percent >= 0 && !usbUp && !ringing && !askShown && !talking && !memoBusy && !playBusy && !putFile && !speaker.playing() && !speaker.scanning &&
          claude->state != Claude::THINKING && claude->state != Claude::WORKING && !ble.pairing() && !net.scanBusy() && !net.easyCode()[0] && !cameraCountEnd && !cameraAsking && !sliding && !fingerDown && flow != FLOW_PAIRCODE;
 }
+bool sleepDue() { return (dark || (sleepAfterS && millis() - lastActivity > sleepAfterS * 1000u)) && canSleep(); }
 
 int readBattery() {
   int sum = 0;
@@ -4317,9 +4325,10 @@ void screenOn() {
 
 // Until something wakes it, or it is time to check for news.
 void sleepNow() {
+  dark = false;
   const uint32_t began = millis();
   const uint32_t alarmAt = alarms.next(epochNow(), net.zoneSeconds());
-  const bool dark = checking;
+  const bool wasOff = checking;
   ledcWrite(PIN_BACKLIGHT, 0);
   backlight = -1;
   speaker.sleep();
@@ -4330,7 +4339,7 @@ void sleepNow() {
   nap.why = "touched or turned";
   if (!net.asleep() && !usedNow()) nap.failed++, nap.why = "the Wi-Fi did not stop";
   if (off && !ble.sleep()) off = false, nap.failed++, nap.why = "the Bluetooth did not stop";
-  if (!dark) screen.command(0x28), screen.command(0x10), screen.wait();
+  if (!wasOff) screen.command(0x28), screen.command(0x10), screen.wait();
   bool look = false;
   if (off) {
     nap.times++, nap.looks = 0;
@@ -4411,6 +4420,16 @@ void checkTick() {
 }
 
 void loop() {
+  if (sleepAskedAt && !touchNow.down && !fingerDown && !sliding && millis() - sleepAskedAt > 250) {  // the finger is off it
+    sleepAskedAt = 0, knobSteps = 0;
+    panel = PANEL_NONE, dirty = dark = true;
+    updateBacklight();
+  } else if (dark && (usedNow() || touchNow.sawDown || ringing)) {
+    dark = false, dirty = true;
+    lastActivity = millis();
+    wokeAt = millis() | 1, wakeTouch = !ringing;  // the touch or turn does nothing else
+    knobSteps = 0;
+  }
   if (checking) checkTick();
   else if (sleepDue()) sleepNow();
   memoPump();
