@@ -33,12 +33,14 @@ static void loadWeatherArt() {
     fclose(f);
   }
 }
-int main(int argc, char **) {
+int main(int argc, char **argv) {
   loadWeatherArt();
   switches.still = true;  // each picture by itself
   std::vector<uint16_t> f(SCREEN * SCREEN);
   // "record": the way the knob draws, each screen over the one before, only what changed
-  const bool record = argc > 1;
+  const bool record = argc > 1 && !strcmp(argv[1], "record");
+  // "docs": milder made-up data, for the picture in the README; without it the widest and longest there is, to see that it fits
+  const bool docs = argc > 1 && !strcmp(argv[1], "docs");
   static Recorder recorder;
   recorder.begin(malloc(Recorder::size()));
   Tiles held;
@@ -57,6 +59,16 @@ int main(int argc, char **) {
   Usage hot = u; hot.fiveHour = 93;
   Note notes[3];
   for (Note &x : notes) { strcpy(x.app, "Discord"); strcpy(x.title, "New message from someone long"); strcpy(x.body, "Are you around later tonight for a couple of games?"); }
+  if (docs) {
+    strcpy(c.time, "6:24"), s.at[0] = s.cpu, s.at[1] = s.ram, s.at[2] = s.gpu;
+    strcpy(c.temp, "64°"), strcpy(c.range, "H 68°  L 53°"), strcpy(c.wind, "9 mph W"), strcpy(h.feels, "63°");
+    const char *day[] = {"Thu", "Fri", "Sat"}, *high[] = {"67°", "61°", "64°"}, *low[] = {"54°", "52°", "50°"}, *chance[] = {"", "80%", "10%"};
+    for (int i = 0; i < 3; i++) strcpy(d[i].name, day[i]), strcpy(d[i].high, high[i]), strcpy(d[i].low, low[i]), strcpy(d[i].chance, chance[i]);
+    for (int i = 0; i < 30; i++) h.temp[i] = 62 - i / 2, h.icon[i] = i % 4 == 3 ? ICON_RAIN : i % 4 == 2 ? ICON_CLOUD : ICON_PARTLY_NIGHT, h.chance[i] = i % 4 == 3 ? 40 : 0;
+    strcpy(notes[0].app, "Mail"), strcpy(notes[0].title, "Dinner on Friday?");
+    strcpy(notes[1].app, "Discord"), strcpy(notes[1].title, "New message");
+    strcpy(notes[2].app, "Mail"), strcpy(notes[2].title, "Build finished");
+  }
   const int v[] = {3, 6, 8, 10, 12, 20}; const float still[] = {1,1,1,1,1,1}, full[] = {1,1,1,1,1,1}, spin[] = {1,1,1,0.45f,1,1}, land[] = {1,1,1,1,1,1};
   const int lit[DICE] = {0, 0, 0, 0, 0, 90}, litSpin[DICE] = {0, 0, 0, 90, 0, 0}, none[DICE] = {}; const int blank[DICE] = {};
   struct Shot { const char *name; int kind; };
@@ -64,7 +76,7 @@ int main(int argc, char **) {
     {"speaker setting", 330}, {"speaker known", 331}, {"speaker found", 332}, {"speaker volume", 333},
     {"Clock", 0}, {"sym1", 200}, {"sym2", 201}, {"sym3", 202}, {"bat1", 203}, {"bat2", 204}, {"bat3", 205}, {"bat4", 206}, {"Memo ready", 90}, {"Clock, no usage", 103}, {"n1", 104}, {"n2", 105}, {"n3", 106}, {"v0", 100}, {"v1", 101}, {"v2", 102}, {"s0", 98}, {"s1", 99}, {"l0", 95}, {"p0", 96}, {"p1", 97}, {"m1", 91}, {"m2", 92}, {"m3", 93}, {"m4", 94}, {"Live", 84}, {"LiveScrub", 85}, {"Long", 82}, {"LongScrub", 83}, {"Cold", 80}, {"Hot", 81}, {"Clock, timer running", 1}, {"Clock, limit nearly used", 2}, {"Menu (swipe up)", 3}, {"Menu, other slice", 4},
     {"Swipe down", 5}, {"Brightness", 6}, {"Forecast", 7}, {"Timer", 8}, {"Now playing", 9}, {"Nothing playing", 10},
-    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}, {"forecast days", 240}, {"forecast between", 241}, {"forecast night", 242}, {"Computer", 243}, {"Computers", 244}, {"Computer swiped", 245}, {"Computer moved", 246}, {"Dial dragged", 247}, {"Claude busy", 248}, {"Claude, sessions there", 250}, {"Sessions", 251}, {"Session", 252}, {"Limits", 253}, {"Session stop", 254}, {"Clock, sessions waiting", 260}, {"Clock, and notifications", 261}, {"Clock, PC over Wi-Fi", 262}, {"Clock, Wi-Fi and Bluetooth", 263}, {"Clock, Wi-Fi, notification", 264}, {"Preferred link", 265}, {"Preferred link, dragged", 266}, {"Settings, volume control", 267}, {"Ticker, standing", 268}, {"Ticker, running", 269}, {"Ticker, menu", 270}, {"Ticker, notifications", 271}, {"Ticker, song", 272}, {"Ticker, scrub", 273}, {"Ticker, scrub without cover", 274}, {"Ticker, session", 275}, {"Panel, 85%", 276}, {"Panel, 45%", 277}, {"Panel, 18%", 278}, {"Panel, 6%", 279}, {"Panel, plugged in", 280}, {"Notifications", 281}, {"Notifications, moving", 282}, {"Notifications, further", 283}, {"Notifications, end", 284}, {"Notification, swiped", 285}, {"Notification, open", 286}, {"Boot", 290}, {"Boot 2", 291}, {"Boot 3", 292}, {"Boot 4", 293}, {"Boot, done", 294}, {"Timer", 300}, {"Alarms", 301}, {"Alarms, further", 302}, {"No alarms", 303}, {"Alarm, new", 304}, {"Alarm, set", 305}, {"Alarm swiped", 306}, {"Alarm, every day", 307}, {"Alarm, widest", 308}, {"Screen timeout", 310}, {"Alarm, widest 24", 309}, {"Session history", 320}, {"Sessions, no back", 321}, {"Forecast sun", 920}, {"Forecast night", 921}, {"Forecast rain, unread", 922}, {"Forecast long name", 923}};
+    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}, {"forecast days", 240}, {"forecast between", 241}, {"forecast night", 242}, {"Computer", 243}, {"Computers", 244}, {"Computer swiped", 245}, {"Computer moved", 246}, {"Dial dragged", 247}, {"Claude busy", 248}, {"Claude, sessions there", 250}, {"Sessions", 251}, {"Session", 252}, {"Limits", 253}, {"Session stop", 254}, {"Clock, sessions waiting", 260}, {"Clock, and notifications", 261}, {"Clock, PC over Wi-Fi", 262}, {"Clock, Wi-Fi and Bluetooth", 263}, {"Clock, Wi-Fi, notification", 264}, {"Preferred link", 265}, {"Preferred link, dragged", 266}, {"Settings, volume control", 267}, {"Ticker, standing", 268}, {"Ticker, running", 269}, {"Ticker, menu", 270}, {"Ticker, notifications", 271}, {"Ticker, song", 272}, {"Ticker, scrub", 273}, {"Ticker, scrub without cover", 274}, {"Ticker, session", 275}, {"Panel, 85%", 276}, {"Panel, 45%", 277}, {"Panel, 18%", 278}, {"Panel, 6%", 279}, {"Panel, plugged in", 280}, {"Notifications", 281}, {"Notifications, moving", 282}, {"Notifications, further", 283}, {"Notifications, end", 284}, {"Notification, swiped", 285}, {"Notification, open", 286}, {"Boot", 290}, {"Boot 2", 291}, {"Boot 3", 292}, {"Boot 4", 293}, {"Boot, done", 294}, {"Timer", 300}, {"Alarms", 301}, {"Alarms, further", 302}, {"No alarms", 303}, {"Alarm, new", 304}, {"Alarm, set", 305}, {"Alarm swiped", 306}, {"Alarm, every day", 307}, {"Alarm, widest", 308}, {"Screen timeout", 310}, {"Alarm, widest 24", 309}, {"Session history", 320}, {"Sessions, no back", 321}, {"Forecast sun", 920}, {"Forecast night", 921}, {"Forecast rain, unread", 922}, {"Forecast long name", 923}, {"Camera", 940}};
   // (200 up: the clock's link symbols and the battery setting)
   const int N = sizeof shots / sizeof *shots;
   std::vector<uint8_t> out((size_t)SCREEN * N * SCREEN * 3);
@@ -83,8 +95,8 @@ int main(int argc, char **) {
       case 231: ui.claudeTalk(true, 4, 0.42f, ""); break;
       case 232: case 233: {
         static Claude k;
-        char u[] = "KU What is the Street Fighter session doing?", t0[] = "KT 0\tIt is adding Akuma to the EX3 port and is busy right now. It rebuilt the model twice and is comparing the arms with the original.",
-             t1[] = "KT 1\t\x1e\x1eThe Bangai-O session waits for permission to run a build.", e[] = "KE 2";
+        char u[] = "KU How is the weather app coming along?", t0[] = "KT 0\tIt is adding the week ahead and is busy right now. It fixed the two failing tests and is comparing the icons with the drawings.",
+             t1[] = "KT 1\t\x1e\x1eThe notes session waits for permission to run a build.", e[] = "KE 2";
         k.line(u);
         if (shots[n].kind == 233) k.line(t0), k.line(t1), k.line(e);
         ui.claudeText(k.lines, k.lineCount, shots[n].kind == 233 ? 1.4f : 0, shots[n].kind == 232, "Reading a session", 300);
@@ -93,7 +105,7 @@ int main(int argc, char **) {
       case 234: case 235: {
         static Claude k;
         const bool big = shots[n].kind == 235;
-        char p[] = "KP 0123abcd\tBangaio charge and blast\tBash\t1\t1", w[] = "KW 0123abcd\tRemove the old build folder and compile everything again",
+        char p[] = "KP 0123abcd\tweather-app\tBash\t1\t1", w[] = "KW 0123abcd\tRemove the old build folder and compile everything again",
              w2[] = "KW 0123abcd\tRun the tests", q[] = "KQ 0123abcd\t0\trm -rf build && cmake -B build -G Ninja\x1e" "cmake --build build -j 12 2>&1 | tail -20\x1e./build/tests/run --all --verbose --output=/home/user/Projects/some/long/path/without/any/spaces/results.json\x1e" "echo finished && ls -la build/tests",
              q2[] = "KQ 0123abcd\t0\tmake test";
         k.line(p), k.line(big ? w : w2), k.line(big ? q : q2);
@@ -214,9 +226,9 @@ int main(int argc, char **) {
       case 273: ui.tickMs = 4000; ui.scrub("A Very Long Song Title That Keeps Going On And On Forever", "Some Artist", 40, 300, true, &square); break;
       case 274: ui.tickMs = 4000; ui.scrub("A Very Long Song Title That Keeps Going On And On Forever", "Some Artist With A Long Name", 40, 300, true, nullptr); break;
       case 320: { static Claude k; k.history.open("0123abcd"); char l[] = "KH 0123abcd\t0\tuCan you check why the nightly tests fail?\x1d""aThe importer test fails since Tuesday: it expects a file that the clean-up now removes.\x1e\x1eI can keep that file, or make it in the test itself.\x1duMake it in the test", v[] = "KV 0123abcd\t1"; k.line(l), k.line(v); ui.history("nightly tests of the importer", 1, "", true, k.history.lines, k.history.lineCount, Ui::scrollRange(k.history.lineCount, Ui::READ_LINES)); break; }
-      case 330: ui.settings(10, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false, "desktop", true, "5 minutes", "JBL GO 2"); break;
-      case 331: { MenuRow r[4] = {{"Speaker", "On", MI_MUSIC, MK_SWITCH_ON}, {"JBL GO 2", "Connected", MI_MUSIC, MK_FORGET}, {"Volume", "40%", MI_NONE, MK_PLAIN}, {"Find another", "", MI_PLUS, MK_PLAIN}}; r[1].nameFirst = true; ui.menu(1, "Speaker", r, 4); break; }
-      case 332: { MenuRow r[3] = {{"Speaker", "On", MI_MUSIC, MK_SWITCH_ON}, {"Searching", "", MI_PLUS, MK_DIM}, {"JBL GO 2", "Tap to connect", MI_MUSIC, MK_PLAIN}}; r[2].nameFirst = true; ui.menu(1, "Speaker", r, 3); break; }
+      case 330: ui.settings(10, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false, "desktop", true, "5 minutes", "Living room"); break;
+      case 331: { MenuRow r[4] = {{"Speaker", "On", MI_MUSIC, MK_SWITCH_ON}, {"Living room", "Connected", MI_MUSIC, MK_FORGET}, {"Volume", "40%", MI_NONE, MK_PLAIN}, {"Find another", "", MI_PLUS, MK_PLAIN}}; r[1].nameFirst = true; ui.menu(1, "Speaker", r, 4); break; }
+      case 332: { MenuRow r[3] = {{"Speaker", "On", MI_MUSIC, MK_SWITCH_ON}, {"Searching", "", MI_PLUS, MK_DIM}, {"Living room", "Tap to connect", MI_MUSIC, MK_PLAIN}}; r[2].nameFirst = true; ui.menu(1, "Speaker", r, 3); break; }
       case 333: ui.onSpeaker = true; ui.volume(40, false, "", "", true); ui.backButton("Speaker"); break;
       case 321: { MenuRow r[3] = {{"Usage", "34% · 78%", MI_NONE, MK_PLAIN}, {"weather-app", "Working · 38%", MI_NONE, MK_PLAIN}, {"desk-knob", "Idle · 61%", MI_NONE, MK_PLAIN}}; ui.menu(0, "Sessions", r, 3, 0, false, false); break; }
       case 275: ui.tickMs = 4000; ui.session("nightly tests of the importer and more", 1, 38, 412, "Opus 5.6", 1); break;
@@ -261,13 +273,14 @@ int main(int argc, char **) {
         if (kind == 2) ui.topLine(3, "", false, 0, true);
         break;
       }
+      case 940: { Ui::CameraView view; ui.camera(view); break; }
       case 240: ui.forecast(c, d, h, 1766600640, false, 1); break;
       case 241: ui.forecast(c, d, h, 1766600640, true, 0.4f); break;
       case 242: ui.forecast(c, d, h, 1766600640 + 5 * 3600, false, 0); break;
       case 8: ui.timer(25 * 60, 40 * 60, true, true); break;
       case 9: ui.media("Déjà Vu (Extended Club Mix) 2026", "Some Artist", true, 83, 245, true); break;
       case 10: ui.media("", "", false, -1, 0, false); break;
-      case 11: { ui.stats(s); ui.topLine(0, "10:48", true); } break;
+      case 11: { ui.stats(s); ui.topLine(0, c.time, true); } break;
       case 12: ui.scroll(); break;
       case 13: ui.dice(v, still, full, lit, 5); break;
       case 14: ui.dice(v, spin, land, litSpin, 3); break;

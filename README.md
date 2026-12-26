@@ -1,25 +1,28 @@
 # Desk Knob
 
 Turns a [Waveshare ESP32-S3-Knob-Touch-LCD-1.8](https://www.waveshare.com/esp32-s3-knob-touch-lcd-1.8.htm) into a USB
-volume knob, desk display, voice recorder and small media and info display for a PC.
+volume knob, desk display, voice recorder and small media and info display for a PC. It also works without the cable, over Wi-Fi or
+Bluetooth, plays on a Bluetooth speaker, and lets you talk to Claude.
 
-![The clock, forecast, timer, now playing, PC stats, page menu, Settings, keyboard and voice memo screens](docs/pages.png)
+![Desk Knob: the clock, forecast, PC stats, music, touchpad, keyboard, timer, alarms, notifications, Claude, voice memo, camera, dice, page menu, Bluetooth speaker and settings screens](docs/pages.png)
 
 ## Using it
 
-The ring is the volume. Swipe up for the page menu (Home, PC stats, Scroll, Now playing, Dice, Voice memo, Settings), swipe
-down for notifications, brightness, vibration, quiet mode and sleep (with a cable in, only the screen goes off): turn or drag to go through the notifications, tap one to read it, swipe
-it to the left to delete it. Taps and the ring on each page:
+The ring is the volume. Swipe up for the page menu, and down for your notifications: turn or drag to go through them, tap one to read it,
+swipe it to the left to delete it. The buttons under them are brightness, vibration, quiet mode and sleep. Sleep turns the knob off until you
+touch or turn it, or an alarm or the timer rings; with a cable in, only the screen goes off. Taps and the ring on each page:
 
 | Page | Ring | Tap |
 | --- | --- | --- |
-| **Home**: clock, weather, and your Claude usage as bars round the edge | volume (minutes in the timer) | the time opens the timer (swipe left there for the alarms, which the knob rings by itself), the weather the 3 day forecast; swipe sideways to go back |
+| **Home**: clock, weather, and your Claude usage as bars round the edge | volume (minutes in the timer) | the time opens the timer (swipe left there for the alarms, which the knob rings by itself), the weather the forecast: now, and under it the hours ahead or, one swipe further, the next 3 days; swipe the upper half sideways to go back |
 | **PC stats**: processor, memory, graphics, network | volume | |
 | **Now playing**: title, artist, cover, position | scrub (in the scrub view) | previous, play/pause, next; the title opens the scrub view |
 | **Scroll**: a touchpad and scroll wheel | scroll | tap to click; tap the keyboard button to type on the PC with the knob's wedge keyboard (swipe sideways to leave) |
 | **Dice**: d4, d6, d8, d10, d12, d20 | volume | roll that one; the middle rolls it again |
 | **Voice memo**: hold the button to record, let go to save | volume | the "memos" text at the bottom opens the list; tap a memo to play it, drag it left to show a red delete button and tap that to delete it |
-| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage, volume control, links, battery, screen timeout | scroll the list (or drag it) | change the one in the middle |
+| **Camera**, while a phone is connected over Bluetooth: its shutter, with a timer | volume | the big button takes the photo; with the Android app the picture then shows on the knob |
+| **Claude**, once it is set up: hold the button and ask | scroll the answer | the bottom of the page opens your sessions and usage limits |
+| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage, volume control, links, computers, Bluetooth, speaker, battery, screen timeout | scroll the list (or drag it) | change the one in the middle |
 
 Turning the ring brings up a volume screen with a PC icon; tap it to mute. While a memo plays (or in the memo list) the ring is
 the headphone volume instead, with a headphones icon. Brightness, vibration and the rest are in the swipe-down screen.
@@ -74,12 +77,22 @@ replaces the factory's (that one makes the knob a Bluetooth speaker for a phone)
 tools/flash_speaker.sh usb
 ```
 
-After that `tools/flash_speaker.sh`, with the plug the usual way and a card in the knob, updates it through the main chip.
+(Without the source: `write-flash 0x0 second-chip-speaker-<version>.bin` with the file from the releases page, instead of the second line.)
+
+From then on the main chip flashes the second one, so the plug stays the usual way round: with an SD card in the knob, run
+
+```sh
+tools/flash_speaker.sh
+```
+
+It builds the firmware, puts it on the card over USB, and the main chip writes it to the other one over the serial line between them, checks it
+and restarts it. If an update goes wrong, the first way always works.
 
 ### Claude
 
 Hold the button on the Claude page and ask something: a Claude on your PC answers, and looks after your other Claude Code sessions. Requests
-for permission from any session come up over whatever the knob shows. It works over USB, and over Tailscale when the knob is on Wi-Fi
+for permission from any session come up over whatever the knob shows. With a Bluetooth speaker its answers are read aloud too, by a voice
+that runs on your PC. It works over USB, and over Tailscale when the knob is on Wi-Fi
 somewhere else. It needs some setting up: see [docs/claude.md](docs/claude.md).
 
 Tap the bottom of the page for your sessions, the ones that wait for you first. Tap one to read what was said in it; hold the button there to
@@ -154,7 +167,7 @@ If the knob isn't found, turn the USB-C plug over. The board has two chips and t
 - `windows/`: the Windows version of the PC program.
 - `art/`: the apps' icon (`desk-knob-45-right-30-leanback.svg`), the Meteocons weather art (`meteocons/`) and the pictures made from it for the SD card (`sd/`).
 - `tools/`: flashing, copying files to the card, making the fonts and weather pictures, tests, and `preview.cpp`, which draws every
-  screen on the PC (`python3 tools/make_docs.py` makes the picture above from it). Stop the PC program before using the
+  screen on the PC (`python3 tools/make_docs.py` makes the poster above from it). Stop the PC program before using the
   tests that talk to the knob: `systemctl --user stop knob-stats`.
 
 ## Credits and licences
