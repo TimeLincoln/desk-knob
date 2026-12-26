@@ -1503,15 +1503,14 @@ void rowTake(int row, int y) {
 }
 // While one is held it follows the finger and changes places with those it passes; let go, it settles.
 void rowDrag() {
-  static uint32_t scrolledAt = 0, steppedAt = 0;
-  const float settle = powf(0.5f, min(millis() - steppedAt, (uint32_t)100) / 35.0f);
-  steppedAt = millis();
+  static uint32_t scrolledAt = 0;
+  static Settle grown, offset, pushed;
   if (!rowMoving[0]) return;
   const int first = rowFirst(), last = rowLast();
   int row = rowOf(rowMoving);
   if (row < first) return rowPutDown();
   const float goal = rowHeld ? 1 : 0;
-  if (rowGrown != goal) rowGrown = fabsf(goal - rowGrown) < 0.02f ? goal : goal + (rowGrown - goal) * settle, dirty = true;
+  if (grown.step(rowGrown, goal, millis())) dirty = true;
   if (rowHeld) {
     const int way = rowFingerY < 95 ? -1 : rowFingerY > 265 ? 1 : 0;  // near the top or bottom the list moves on
     if (way && millis() - scrolledAt > 350 && listSelected + way >= first && listSelected + way <= last) listSelected += way, scrolledAt = millis();
@@ -1521,20 +1520,21 @@ void rowDrag() {
       if (row + by < first || row + by > last) break;
       strlcpy(rowPushed, rowId(row + by), sizeof rowPushed);
       if (!rowShift(rowMoving, by)) break;
-      rowPushedBy = by;
+      rowPushedBy = by, pushed = Settle();
       haptic(EFFECT_TICK);
       row += by;
     }
     if (rowOffset != at - row) rowOffset = at - row, dirty = true;
+    offset = Settle();
     lastActivity = millis();
   } else {
-    rowOffset *= settle;
+    offset.step(rowOffset, 0, millis());
     dirty = true;
-    if (fabsf(rowOffset) < 0.02f && !rowGrown) return rowPutDown();
+    if (!rowOffset && !rowGrown) return rowPutDown();
   }
   if (rowPushed[0]) {
-    rowPushedBy *= settle;
-    if (fabsf(rowPushedBy) < 0.02f) rowPushed[0] = 0;
+    pushed.step(rowPushedBy, 0, millis());
+    if (!rowPushedBy) rowPushed[0] = 0;
     dirty = true;
   }
 }
@@ -2391,7 +2391,7 @@ float vuNeedle(bool on) {
 
 // The rings of the PC's page glide from one reading to the next, about as long as the time between two.
 void statsGlide() {
-  static float speed[3];
+  static Settle rings[3];
   static uint32_t ms = 0;
   const bool seen = page == PAGE_STATS && !panel && !covered();
   const uint32_t passed = millis() - ms;
@@ -2399,12 +2399,8 @@ void statsGlide() {
   ms = millis();
   const int to[3] = {stats.cpu, stats.ram, stats.gpu};
   for (int i = 0; i < 3; i++) {
-    float &at = stats.at[i];
-    if (at == to[i]) continue;
-    if (!seen || passed > 300 || (fabsf(to[i] - at) < 0.15f && fabsf(speed[i]) < 1)) at = to[i], speed[i] = 0;
-    else
-      for (uint32_t k = 0; k < passed; k++) speed[i] += (49 * (to[i] - at) - 14 * speed[i]) * 0.001f, at += speed[i] * 0.001f;
-    if (seen) dirty = true;
+    if (!seen || passed > 300) stats.at[i] = to[i], rings[i] = Settle();
+    else if (rings[i].step(stats.at[i], to[i], millis(), 0.15f, CALM)) dirty = true;
   }
 }
 
@@ -3106,9 +3102,7 @@ void dialDrop() {
   }
 }
 void dialTick() {
-  static uint32_t at = 0;
-  const uint32_t passed = min(millis() - at, (uint32_t)100);
-  at = millis();
+  static Settle grown, moves[PAGE_COUNT][2];
   if (dial.page < 0) return;
   if (panel != PANEL_LAUNCHER) {
     dial.page = -1, dialHeld = false;
@@ -3127,8 +3121,8 @@ void dialTick() {
     const int other = list[over];
     list[over] = dial.page, list[from] = other;
   }
-  const float left = powf(0.5f, passed / 40.0f), goal = dialHeld ? 1 : 0;
-  if (dial.grown != goal) dial.grown = fabsf(goal - dial.grown) < 0.02f ? goal : goal + (dial.grown - goal) * left, dirty = true;
+  const float goal = dialHeld ? 1 : 0;
+  if (grown.step(dial.grown, goal, millis())) dirty = true;
   bool still = dial.grown == goal;
   for (int i = 0; i < n; i++) {
     float x, y;
@@ -3136,14 +3130,14 @@ void dialTick() {
     float &nowX = dial.x[list[i]], &nowY = dial.y[list[i]];
     const bool held = dialHeld && list[i] == dial.page;
     if (held) x = dialX, y = dialY;
-    const float rest = held ? 0 : left;
-    if (fabsf(x - nowX) < 1 && fabsf(y - nowY) < 1) {
+    Settle *move = moves[list[i]];
+    if (held) {
       if (x != nowX || y != nowY) dirty = true;
-      nowX = x, nowY = y;
+      nowX = x, nowY = y, move[0] = move[1] = Settle();
       continue;
     }
-    nowX = x + (nowX - x) * rest, nowY = y + (nowY - y) * rest;
-    still = false, dirty = true;
+    const bool across = move[0].step(nowX, x, millis(), 1), down = move[1].step(nowY, y, millis(), 1);  // to the pixel
+    if (across || down) still = false, dirty = true;
   }
   if (!dialHeld && still) dial.page = -1, dirty = true;
 }
@@ -4499,7 +4493,7 @@ void loop() {
   if (!sliding) {  // what the next swipe most likely shows
     setAway(timerView && alarmEditing ? AWAY_LIST : AWAY_CLOCK);
   }
-  if (alarmGlide.step(alarmScroll, alarmSelected, 24, millis()) && alarmListShown() && !panel) dirty = true;
+  if (alarmGlide.step(alarmScroll, alarmSelected, millis()) && alarmListShown() && !panel) dirty = true;
   {
     bool changed = false;
     const Alarm *due = alarms.due(epochNow(), net.zoneSeconds(), changed);
@@ -4550,11 +4544,11 @@ void loop() {
   }
   if ((panel == PANEL_QUICK || alarmListShown() || (page == PAGE_MEMO && memoView == MV_LIST) || (page == PAGE_SETTINGS && (flow == FLOW_WIFI || flow == FLOW_BT || flow == FLOW_COMPUTER || flow == FLOW_SPEAKER))) && !revealDragging && memoRevealNow != (memoRevealed ? 1.0f : 0.0f)) {
     const float goal = memoRevealed ? 1.0f : 0.0f;
-    memoRevealNow += (goal - memoRevealNow) * 0.4f;
-    if (fabsf(goal - memoRevealNow) < 0.02f) memoRevealNow = goal;
+    static Settle reveal;
+    reveal.step(memoRevealNow, goal, millis());
     dirty = true;
   }
-  if (page == PAGE_MEMO && memoView == MV_LIST && memoGlide.step(memoScroll, memoSelected, 24, millis()) && !panel) dirty = true;
+  if (page == PAGE_MEMO && memoView == MV_LIST && memoGlide.step(memoScroll, memoSelected, millis()) && !panel) dirty = true;
   if (page != PAGE_SCROLL && pcKeys) pcKeys = false, typed[0] = 0;  // leaving the touchpad closes its keyboard
   lastPage = page;
   if (flow == FLOW_PLACEWAIT && (net.placesDone() || millis() - placeAskedAt > 25000)) {
@@ -4574,8 +4568,8 @@ void loop() {
     noteOpen = false, noteTop = 0, noteScroll = 0, noteGlide = Glide(), noteSwiped = -1;
     memoRevealed = revealDragging = false, memoRevealNow = 0;
   }
-  if (noteGlide.step(noteScroll, noteTop, 24, millis()) && panel == PANEL_QUICK) dirty = true;
-  if (noteLineGlide.step(noteLineScroll, noteLineTop, 24, millis()) && noteOpen) dirty = true;
+  if (noteGlide.step(noteScroll, noteTop, millis()) && panel == PANEL_QUICK) dirty = true;
+  if (noteLineGlide.step(noteLineScroll, noteLineTop, millis()) && noteOpen) dirty = true;
   if (panel && !sliding && !covered() && millis() - lastActivity > (noteOpen ? DIM_AFTER_MS : PANEL_CLOSE_MS)) slideTo(panel == PANEL_QUICK ? 1 : -1);
 
   static uint32_t lastTouch = 0;
@@ -4657,15 +4651,15 @@ void loop() {
     shownAt = mediaSeconds();
   }
   diceStep();
-  if (listGlide.step(listScroll, listSelected, 24, millis()) && page == PAGE_SETTINGS && listFlow() && !panel) dirty = true;
-  if (settingsGlide.step(settingsScroll, settingsSelected, 24, millis()) && page == PAGE_SETTINGS && !panel) dirty = true;
+  if (listGlide.step(listScroll, listSelected, millis()) && page == PAGE_SETTINGS && listFlow() && !panel) dirty = true;
+  if (settingsGlide.step(settingsScroll, settingsSelected, millis()) && page == PAGE_SETTINGS && !panel) dirty = true;
   if (page == PAGE_HOME && forecastView && !timerView && !panel && !showVolume && !showNote && !covered()) {  // the forecast's icons play their loops; the clock's stands still
     static uint32_t movedAt = 0;
     if (millis() - movedAt >= 80) movedAt = millis(), dirty = true;
   }
-  if (forecastGlide.step(forecastSlide, forecastPage, 16, millis()) && page == PAGE_HOME && forecastView && !panel) dirty = true;
-  if (readGlide.step(readScroll, readTop, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
-  if (askGlide.step(askScroll, askTop, 24, millis()) && askShown) dirty = true;
+  if (forecastGlide.step(forecastSlide, forecastPage, millis()) && page == PAGE_HOME && forecastView && !panel) dirty = true;
+  if (readGlide.step(readScroll, readTop, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
+  if (askGlide.step(askScroll, askTop, millis()) && askShown) dirty = true;
   {  // names too long for their button run while the list stands still
     static uint32_t movedAt = 0, drawnAt = 0;
     static uint32_t where = 0;
@@ -4675,8 +4669,8 @@ void loop() {
     Ui::tickMs = millis() - movedAt;
     if (Ui::ticking && millis() - drawnAt >= 33 && (!panel || panel == PANEL_QUICK) && !sliding && !covered() && !showVolume && !showNote && millis() - lastActivity < DIM_AFTER_MS) drawnAt = millis(), Ui::ticking = false, dirty = true;
   }
-  if (histGlide.step(histScroll, histTop, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
-  if (sessGlide.step(sessScroll, sessSelected, 24, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
+  if (histGlide.step(histScroll, histTop, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
+  if (sessGlide.step(sessScroll, sessSelected, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
   if (page != PAGE_CLAUDE) claudeView = CV_TALK;
   if (sessionView() && !claude->session(sessionOpen) && !talking) claudeView = CV_LIST, dirty = true;  // it ended
   if (stopAskedAt && millis() - stopAskedAt > 4000) stopAskedAt = 0, dirty = true;
@@ -4705,9 +4699,9 @@ void loop() {
   if (flow != flowWas && onSettings && page == PAGE_SETTINGS && (flow == FLOW_NONE || listFlow())) listLift = flow == FLOW_NONE ? -1 : 1, liftGlide = Glide();
   flowWas = flow, onSettings = page == PAGE_SETTINGS;
   if (page != PAGE_SETTINGS || sliding) listLift = 0;
-  if (listLift != 0 && liftGlide.step(listLift, 0, 20, millis())) dirty = true;
+  if (listLift != 0 && liftGlide.step(listLift, 0, millis())) dirty = true;
   if (!showVolume || volumeRing < 0 || volume < 0) volumeRing = volume, volumeGlide = Glide();
-  else if (volumeGlide.step(volumeRing, volume, 30, millis())) dirty = true;
+  else if (volumeGlide.step(volumeRing, volume, millis())) dirty = true;
   const bool clockShown = page == PAGE_HOME && !forecastView && !timerView && !panel && !sliding && !showVolume && !showNote && !covered();
   if (strcmp(timeWas, wall.time)) {
     if (clockShown && timeWas[0] && wall.time[0]) strlcpy(rollFrom, timeWas, sizeof rollFrom), rollAt = millis() | 1;
@@ -4762,7 +4756,7 @@ void loop() {
     static float drawnAt = 0;
     static uint32_t slideShownUs = 0;
     const float before = slideX;
-    if (!slideHeld) springStep(slideX, slideSpeed, slideTarget, 28, dt);
+    if (!slideHeld) springStep(slideX, slideSpeed, slideTarget, SETTLE, dt);
     const bool past = slideTarget ? fabsf(slideX) >= SCREEN : before * slideX < 0;  // a hard flick gets there at speed
     if (!slideHeld && (past || (fabsf(slideTarget - slideX) < 1 && fabsf(slideSpeed) < 60))) {
       slideFinish();

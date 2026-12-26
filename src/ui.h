@@ -9,6 +9,7 @@
 #include "font.h"
 #include "font_narrow.h"
 #include "canvas.h"
+#include "motion.h"
 #include "alarms.h"
 
 // The weather pictures: small animated bitmaps, loaded from the SD card into memory when the knob starts (src/main.cpp, loadWeather).
@@ -237,7 +238,7 @@ class Ui {
       if (to[0] == from[0]) {
         textScaled(f, lroundf(x), base, to, WHITE, k);
       } else {
-        const float t = fminf(1, fmaxf(0, (rollMs - late * ROLL_NEXT) / (float)ROLL_ONE)), away = (1 - t) * (1 - t) * (1 - t), rise = 0.32f * 72 * k;
+        const float away = 1 - easeOut((rollMs - late * ROLL_NEXT) / (float)ROLL_ONE), rise = 0.32f * 72 * k;
         const int old = 255 * fmaxf(0, 1 - 2 * (1 - away)), fresh = 255 * fmaxf(0, 1 - 1.6f * away);
         if (old > 4 && from[0] != ' ') textScaled(f, lroundf(x + (w - width(f, from) * k) / 2), base - lroundf(rise * (1 - away)), from, mix(0, WHITE, old), k);
         if (fresh > 4) textScaled(f, lroundf(x), base + lroundf(rise * away), to, mix(0, WHITE, fresh), k);

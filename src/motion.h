@@ -11,6 +11,30 @@ inline void springStep(float &x, float &speed, float target, float stiffness, fl
   speed = (speed - stiffness * c * dt) * e;
 }
 
+// The knob's movements. Everything that moves takes its speed from here, so that it all feels like one thing; nothing has one of its own but
+// what plays by itself: the dice, the needles, the weather and the start-up.
+constexpr float SETTLE = 24;  // what goes to its place: lists, pages, panels, what a finger let go, the volume
+constexpr float CALM = 7;     // what follows a reading: the rings of the PC's page
+inline float easeOut(float t) {  // what takes a set time: 0 to 1, quick at first
+  t = t < 0 ? 1 : t > 1 ? 0 : 1 - t;
+  return 1 - t * t * t;
+}
+
+// One value on its way to its place. near: the distance that can't be seen; it is there then.
+struct Settle {
+  float speed = 0;
+  uint32_t ms = 0;
+  bool step(float &at, float target, uint32_t now, float near = 0.01f, float stiffness = SETTLE) {  // true while it moves
+    if (at == target) return speed = 0, ms = 0, false;
+    uint32_t passed = now - ms;
+    if (!ms || passed > 100) speed = 0, passed = 16;  // it stood still, or a finger had it: from rest
+    springStep(at, speed, target, stiffness, passed / 1000.0f);
+    ms = now;
+    if (fabsf(target - at) < near && fabsf(speed) < near * 30) at = target, speed = 0, ms = 0;
+    return true;
+  }
+};
+
 struct FingerSample { uint32_t us; float x, y; };
 
 // The last readings of the touch chip. It reports about every 10 ms, out of step with the pictures; asking where the finger was a fixed
@@ -66,9 +90,9 @@ struct Glide {
   float speed = 0;
   uint32_t ms = 0;
   // True while it moves.
-  bool step(float &at, float target, float stiffness, uint32_t now) {
+  bool step(float &at, float target, uint32_t now) {
     if (held || (at == target && speed == 0)) return false;
-    if (flying) stiffness = slowing;
+    const float stiffness = flying ? slowing : SETTLE;
     const uint32_t passed = now - ms;
     springStep(at, speed, target, stiffness, ms && passed < 50 ? passed / 1000.0f : ms ? 0.05f : 0.016f);
     ms = now;
@@ -93,7 +117,7 @@ struct Glide {
   // Let go at a speed in rows a second: returns the row it will stop on. It keeps the finger's speed and loses it evenly, the spring being
   // made just as stiff as stops it there without swinging past.
   int release(float at, float rowsPerSecond, int first, int last, uint32_t now) {
-    constexpr float FLICK = 3, SLOWING = 6, FASTEST = 40, STIFFEST = 24;
+    constexpr float FLICK = 3, SLOWING = 6, FASTEST = 40, STIFFEST = SETTLE;
     const bool flick = fabsf(rowsPerSecond) >= FLICK;
     const float v = flick ? fmaxf(-FASTEST, fminf(FASTEST, rowsPerSecond)) : 0;
     const long reach = lroundf(at + v / SLOWING);

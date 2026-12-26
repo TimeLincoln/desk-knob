@@ -16,15 +16,15 @@ int main() {
       uint32_t now = 1000;
       for (int ms = 0; ms < 4000; ms++, now++) {
         if (ms % every == 0) selected = glide.turn(selected, side, count);
-        if (ms % 10 == 0) glide.step(at, selected, 24, now);
+        if (ms % 10 == 0) glide.step(at, selected, now);
         furthest = fmaxf(furthest, (at - last) * side);
       }
       assert(selected == last);
       assert(furthest > 0.1f && furthest <= Glide::BOUNCE + 0.001f);  // it bounces, and never further
-      for (int i = 0; i < 200; i++, now += 10) glide.step(at, selected, 24, now);
+      for (int i = 0; i < 200; i++, now += 10) glide.step(at, selected, now);
       assert(at == last && glide.speed == 0);  // and comes to rest
       selected = glide.turn(selected, -side, count);
-      for (int i = 0; i < 200; i++, now += 10) glide.step(at, selected, 24, now);
+      for (int i = 0; i < 200; i++, now += 10) glide.step(at, selected, now);
       assert(at == last - side);  // and turns back
     }
   float longest = 0;
@@ -39,7 +39,7 @@ int main() {
           assert(to >= first && to <= last);
           if (fabsf(v) < 3) assert(abs(to - (int)lroundf(from)) <= 1);
           const int way = v > 0 ? 1 : -1;
-          while (glide.step(at, to, 24, now += 10)) {
+          while (glide.step(at, to, now += 10)) {
             assert(at >= first - Glide::BOUNCE - 0.001f && at <= last + Glide::BOUNCE + 0.001f);
             if (fabsf(v) >= 3 && !glide.end) assert((at - to) * way < 0.13f);  // stops there, without swinging past
             assert((seconds += 0.01f) < 1.5f);
@@ -57,5 +57,18 @@ int main() {
     assert(before >= 5);
     printf("a hard flick: %d rows, the longest %.1f s\n", before, longest);
   }
+  for (int every = 5; every <= 45; every += 5) {  // as quick however often it is drawn, straight there, and it comes to rest
+    Settle settle;
+    float at = 0, before = 0, quarter = 0;
+    uint32_t now = 1000, ms = 0;
+    settle.step(at, 1, now);
+    while (settle.step(at, 1, now += every)) {
+      assert(at >= before && at <= 1.0001f && (ms += every) < 700);
+      if (ms <= 180) quarter = at;
+      before = at;
+    }
+    assert(at == 1 && quarter > 0.85f);
+  }
+  assert(easeOut(0) == 0 && easeOut(1) == 1 && easeOut(-1) == 0 && easeOut(2) == 1 && easeOut(0.5f) > 0.8f);
   puts("motion ok");
 }
