@@ -1057,7 +1057,9 @@ class Ui {
     return (x - 31) / 76 > 3 ? -1 : (x - 31) / 76;
   }
   // The box with what has been typed: a tap on it shows or hides the text.
-  static bool keyFieldHit(int x, int y) { return x > 60 && x < 300 && y > 50 && y < 100; }
+  static bool keyFieldHit(int x, int y) { return x > 102 && x < 308 && y > 50 && y < 100; }
+  // The round button beside it, which closes the keyboard.
+  static bool keyBackHit(int x, int y) { return hypotf(x - 74, y - 75) < 28; }
 
   // One character, centred on a point by its own shape (a dash or a quote does not sit where it would in a line of text).
   void glyphCentred(const Font &f, int cx, int cy, char c, uint16_t color) {
@@ -1088,20 +1090,24 @@ class Ui {
   void keyboard(const char *title, const char *typed, bool hidden, int group, int mode, int hot = -1, const char *okLabel = "OK") {
     clear();
     topTitle(title);
-    box(60, 52, 240, 46, 23, CARD);
+    roundButton(74, 75, 21, CARD);  // back
+    stroke(78, 67, 70, 75, 1.9f, WHITE);
+    stroke(70, 75, 78, 83, 1.9f, WHITE);
+    box(104, 52, 200, 46, 23, CARD);
+    const int middle = noEye ? 204 : 188, room = noEye ? 164 : 132;  // of the text: the eye takes some at the right
     const int len = strlen(typed);
     if (hidden) {
-      const int shown = len < 10 ? len : 10, x0 = 168 - shown * 8;
+      const int shown = len < 8 ? len : 8, x0 = middle - shown * 8;
       for (int i = 0; i < shown; i++) disc(x0 + i * 16 + 8, 75, 4.8f, WHITE);
       box(x0 + shown * 16 + 4, 64, 2, 22, 1, LAVENDER);
     } else {
       const char *tail = typed;  // only the end if it is too long to fit
-      while (*tail && width(kSmall, tail) > 168) tail++;
+      while (*tail && width(kSmall, tail) > room) tail++;
       const int w = width(kSmall, tail);
-      text(kSmall, 168 - w / 2 - 2, 83, tail, WHITE);
-      box(168 + w / 2 + 2, 64, 2, 22, 1, LAVENDER);
+      text(kSmall, middle - w / 2 - 2, 83, tail, WHITE);
+      box(middle + w / 2 + 2, 64, 2, 22, 1, LAVENDER);
     }
-    if (!noEye) iconCentred(hidden ? 0xf070 : 0xf06e, 270, 75, hidden ? GREY : LAVENDER, 0.62f);  // tap the field to show or hide what has been typed
+    if (!noEye) iconCentred(hidden ? 0xf070 : 0xf06e, 276, 75, hidden ? GREY : LAVENDER, 0.62f);  // tap the field to show or hide what has been typed
     const uint16_t soft = mix(CARD, WHITE, 40);
     button(31, 116, 70, 46, 16, soft);  // delete
     stroke(53, 139, 79, 139, 2, WHITE);
@@ -1290,6 +1296,25 @@ class Ui {
     cut(line, kTiny, title, 1.48f * radius);
     arcTextTop(kTiny, radius, 0, line, ink);
   }
+
+  // A device wants to pair: the code that must be the same on both. Cancel refuses; a tap anywhere else accepts.
+  void pairCode(const char *who, const char *code) {
+    clear();
+    topTitle("Bluetooth");
+    char title[48];
+    snprintf(title, sizeof title, "Pair with %s?", who);
+    fitted(kTiny, 86, title, 290, GREY);
+    constexpr float K = 0.88f;  // the two halves apart: these digits have no space of their own
+    char half[8];
+    snprintf(half, sizeof half, "%.3s", code);
+    textScaled(kNumber, 180 - 11 - lroundf(width(kNumber, half) * K), 172, half, WHITE, K);
+    textScaled(kNumber, 180 + 11, 172, code + strlen(code) - 3, WHITE, K);
+    centered(kTiny, 216, "Same code on the other device?", GREY);
+    centered(kTiny, 240, "Tap to pair", WHITE);
+    button(116, 262, 128, 46, 23, CARD);
+    centered(kSmall, 293, "Cancel", WHITE);
+  }
+  static bool pairCancelHit(int x, int y) { return y >= 252 && abs(x - 180) < 90; }
 
   void menu(float selected, const char *title, const MenuRow *rows, int count, float reveal = 0, bool tabs = false, bool back = true) {  // back: it starts with the entry that goes back; tabs: at the top are the names of the timer's pages, and there is no Back
     clear();

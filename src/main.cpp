@@ -2652,15 +2652,9 @@ void drawPage(uint16_t *into, int p) {
   } else if (p == PAGE_SETTINGS && flow == FLOW_PAIRCODE) {
     uint32_t pin = 0;
     ble.confirmWanted(pin);
-    char code[12], title[40];
+    char code[12];
     snprintf(code, sizeof code, "%03u %03u", (unsigned)(pin / 1000 % 1000), (unsigned)(pin % 1000));
-    snprintf(title, sizeof title, "Pair with %s?", ble.peer());
-    ui.clear();
-    ui.centered(kTiny, 100, title, GREY);
-    ui.centered(kNumber, 200, code, WHITE);
-    ui.centered(kTiny, 250, "Same code on the other device?", GREY);
-    ui.centered(kTiny, 274, "Tap to pair, swipe to cancel", GREY);
-    ui.topTitle("Bluetooth");
+    ui.pairCode(ble.peer(), code);
   } else if (p == PAGE_SETTINGS && flow == FLOW_PLACE) {
     const bool online = net.state() == NET_ONLINE, own = net.chosenPlace()[0];
     const MenuRow rows[2] = {{"Automatic", !online ? "Needs Wi-Fi" : own ? "From your Wi-Fi" : net.place()[0] ? net.place() : "Looking", MI_NONE, online ? MK_PLAIN : MK_DIM},
@@ -3750,6 +3744,12 @@ void pollTouch() {
         } else {
           lastActivity = millis();  // a tap elsewhere on the clock does nothing
         }
+      } else if (((page == PAGE_SETTINGS && typingFlow()) || (page == PAGE_SCROLL && pcKeys)) && Ui::keyBackHit(startX, startY)) {
+        if (page == PAGE_SCROLL) pcKeys = false, typed[0] = 0;
+        else settingsBack();
+        keyGroup = -1;
+        lastActivity = millis();
+        dirty = true;
       } else if (page == PAGE_SETTINGS && flow != FLOW_NONE && listFlow() && flowCount() && Ui::backRowHit(startY, listSelected, flowCount())) {
         settingsBack();
         lastActivity = millis();
@@ -3821,8 +3821,8 @@ void pollTouch() {
         lastActivity = millis();
         dirty = true;
       } else if (page == PAGE_SETTINGS && flow == FLOW_PAIRCODE) {
-        ble.confirm(true);  // the same six digits on both: pair
-        flow = FLOW_BT;
+        if (Ui::pairCancelHit(startX, startY)) settingsBack();  // refused
+        else ble.confirm(true), flow = FLOW_BT;  // the same six digits on both: pair
         lastActivity = millis();
         dirty = true;
       } else if (page == PAGE_SETTINGS && flow == FLOW_BT) {
