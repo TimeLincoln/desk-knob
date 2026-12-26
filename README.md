@@ -26,7 +26,7 @@ touch or turn it, or an alarm or the timer rings; with a cable in, only the scre
 
 Turning the ring brings up a volume screen with a PC icon; tap it to mute. While a memo plays (or in the memo list) the ring is
 the headphone volume instead, with a headphones icon. Brightness, vibration and the rest are in the swipe-down screen.
-A flick sends a list gliding on; a touch stops it. Every list under Settings starts with Back, and the pages without a list have it at their top; a swipe sideways does the same.
+A flick sends a list gliding on; a touch stops it. A swipe sideways goes back a step everywhere; the lists under Settings also start with Back.
 
 Tiny symbols above the clock's date show a cable (bolt), a USB link and a Bluetooth link, or a
 crossed out Wi-Fi sign when there is neither of those nor Wi-Fi. The battery's level can only be read with the cable

@@ -114,8 +114,8 @@ int main(int argc, char **argv) {
         break;
       }
       case 220: { MenuRow rows[2] = {{"Automatic", "From your Wi-Fi", MI_NONE, MK_PLAIN}, {"City or ZIP code", "Search", MI_NONE, MK_PLAIN}}; ui.menu(0, "Location", rows, 2); break; }
-      case 221: ui.back = ui.noEye = true; ui.keyboard("City or ZIP", "San Fr", false, -1, 0, -1, "Find"); break;
-      case 222: ui.message("Searching"); ui.backButton("Places"); break;
+      case 221: ui.noEye = true; ui.keyboard("City or ZIP", "San Fr", false, -1, 0, -1, "Find"); break;
+      case 222: ui.message("Searching"); ui.topTitle("Location"); break;
       case 215: ui.clock(Clock(), -1, 0, false, nullptr); ui.linkSymbols(false, false, false, false, false, false); break;
       case 212: case 213: case 214: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(shots[n].kind != 212, false, false, shots[n].kind == 214, true, false); if (shots[n].kind == 214) ui.topLine(3, ""); break;
       case 210: case 211: { Usage v = u; v.live = shots[n].kind == 210 ? 0 : 0.5f; ui.clock(c, -1, 0, false, &v); break; }
@@ -162,9 +162,9 @@ int main(int argc, char **argv) {
       case 62: ui.radial(5); break;
       case 63: ui.settings(1.0f, "Home network", "San Francisco", true, false, true, true); break;
       case 64: ui.settings(4.0f, "Home network", "San Francisco", true, false, false, true); break;
-      case 71: ui.back = true; ui.keyboard("Password", "hunter2", true, -1, 0); break;
-      case 72: ui.back = true; ui.keyboard("Password", "hunter2", false, 5, 0, 5); break;
-      case 73: ui.back = true; ui.keyboard("Password", "hunter2", true, 3, 1, -1); break;
+      case 71: ui.keyboard("Password", "hunter2", true, -1, 0); break;
+      case 72: ui.keyboard("Password", "hunter2", false, 5, 0, 5); break;
+      case 73: ui.keyboard("Password", "hunter2", true, 3, 1, -1); break;
       case 80: { Clock k = c; strcpy(k.temp, "-100°"); strcpy(k.range, "H 12°  L -100°"); k.icon = ICON_SNOW; strcpy(k.sky, "Snow"); strcpy(k.wind, "7 mph N"); ui.clock(k, -1, 0, false, &u); break; }
       case 81: { Clock k = c; strcpy(k.temp, "118°"); strcpy(k.range, "H 118°  L 96°"); k.icon = ICON_SUN; strcpy(k.sky, "Sunny"); strcpy(k.wind, "25 mph NW"); ui.clock(k, -1, 0, false, &u); break; }
       case 82: ui.media("Long Ambient Mix", "Some Artist", true, 3723, 7800, true); break;
@@ -229,7 +229,7 @@ int main(int argc, char **argv) {
       case 330: ui.settings(10, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false, "desktop", true, "5 minutes", "Living room"); break;
       case 331: { MenuRow r[4] = {{"Speaker", "On", MI_MUSIC, MK_SWITCH_ON}, {"Living room", "Connected", MI_MUSIC, MK_FORGET}, {"Volume", "40%", MI_NONE, MK_PLAIN}, {"Find another", "", MI_PLUS, MK_PLAIN}}; r[1].nameFirst = true; ui.menu(1, "Speaker", r, 4); break; }
       case 332: { MenuRow r[3] = {{"Speaker", "On", MI_MUSIC, MK_SWITCH_ON}, {"Searching", "", MI_PLUS, MK_DIM}, {"Living room", "Tap to connect", MI_MUSIC, MK_PLAIN}}; r[2].nameFirst = true; ui.menu(1, "Speaker", r, 3); break; }
-      case 333: ui.onSpeaker = true; ui.volume(40, false, "", "", true); ui.backButton("Speaker"); break;
+      case 333: ui.onSpeaker = true; ui.volume(40, false, "", "", true); break;
       case 321: { MenuRow r[3] = {{"Usage", "34% · 78%", MI_NONE, MK_PLAIN}, {"weather-app", "Working · 38%", MI_NONE, MK_PLAIN}, {"desk-knob", "Idle · 61%", MI_NONE, MK_PLAIN}}; ui.menu(0, "Sessions", r, 3, 0, false, false); break; }
       case 275: ui.tickMs = 4000; ui.session("nightly tests of the importer and more", 1, 38, 412, "Opus 5.6", 1); break;
       case 270: { ui.tickMs = 4000; const MenuRow rows[3] = {{"nightly tests of the importer", "Waiting for you", MI_NONE, MK_PLAIN}, {"another session with a very long name", "Working", MI_PC, MK_PLAIN}, {"notes", "Idle", MI_NONE, MK_PLAIN}}; ui.menu(0, "Sessions", rows, 3); break; }

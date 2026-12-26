@@ -607,9 +607,7 @@ class Ui {
     const bool dark = weatherDarkText(c.icon);
     const uint16_t fill = weatherFill(c.icon), ink = dark ? rgb(18, 16, 26) : WHITE, dim = mix(fill, ink, dark ? 215 : 205);
     complication(FORECAST_TOP, 174, 24, fill, true);
-    char city[sizeof c.city + 4];
-    cut(city, kTiny, c.city, 230);
-    arcTextTop(kTiny, 155, 0, city, ink);
+    topTitle(c.city, ink);
     char high[20] = "", low[20] = "";
     if (const char *l = strstr(c.range, " L")) snprintf(high, sizeof high, "%.*s", (int)(l - c.range), c.range), snprintf(low, sizeof low, "%s", l + 1);
     const int iconWidth = c.icon ? 66 : 0, side = high[0] ? 14 + most(width(kTiny, high), width(kTiny, low)) : 0;
@@ -1086,12 +1084,10 @@ class Ui {
   }
 
   // group: -1 for the nine groups, otherwise the open group's keys. hot: the wedge under the finger. hidden: dots for the text.
-  bool back = false;   // the title is the way back
   bool noEye = false;  // typing to the PC: the text is not a secret, so no eye
   void keyboard(const char *title, const char *typed, bool hidden, int group, int mode, int hot = -1, const char *okLabel = "OK") {
     clear();
-    if (back) backButton(title, 31);
-    else fitted(kTiny, 40, title, 190, GREY);
+    topTitle(title);
     box(60, 52, 240, 46, 23, CARD);
     const int len = strlen(typed);
     if (hidden) {
@@ -1288,20 +1284,12 @@ class Ui {
   // Whether a touch is on that entry.
   static bool backRowHit(int y, int selected, int count) { return listHit(y, selected + 1, count + 1) == 0; }
 
-  // The way back from a page under Settings that is not a list, at its top: an arrow and the page's name.
-  void backButton(const char *title, int cy = 22) {
-    constexpr int H = 26, ARROW = 14;
-    const float corner = 180 - cy;  // as wide as the round screen lets it be at that height
-    const int most = 2 * (H / 2 + (int)sqrtf(165.0f * 165 - corner * corner));
+  // The name of a page, along its top edge, or inside its rings. A swipe sideways is the way back, so there is no button for it.
+  void topTitle(const char *title, uint16_t ink = WHITE, float radius = 155) {
     char line[136];
-    cut(line, kTiny, title, most - ARROW - 22);
-    const int w = width(kTiny, line) + ARROW + 22, x = (SCREEN - w) / 2, ax = x + 12;
-    button(x, cy - H / 2, w, H, H / 2, CARD);
-    stroke(ax + 5, cy - 5, ax, cy, 1.3f, LAVENDER);
-    stroke(ax, cy, ax + 5, cy + 5, 1.3f, LAVENDER);
-    text(kTiny, x + 11 + ARROW, cy + 6, line, WHITE);
+    cut(line, kTiny, title, 1.48f * radius);
+    arcTextTop(kTiny, radius, 0, line, ink);
   }
-  static bool backHit(int x, int y) { return y <= 47 && abs(x - 180) <= 100; }  // larger than it looks: it is near the edge
 
   void menu(float selected, const char *title, const MenuRow *rows, int count, float reveal = 0, bool tabs = false, bool back = true) {  // back: it starts with the entry that goes back; tabs: at the top are the names of the timer's pages, and there is no Back
     clear();
@@ -1615,9 +1603,8 @@ class Ui {
       centered(kTiny, y + 24, l.percent < 0 ? "Not known" : l.reset, GREY);
       centered(kTiny, y + 46, l.pace, l.over ? rgb(255, 130, 120) : WHITE);
     }
-    backButton("Sessions", 50);
+    topTitle("Usage limits", GREY, 134);
   }
-  static bool limitsBackHit(int x, int y) { return y <= 74 && abs(x - 180) <= 100; }
 
   // A session asks permission: who, for what in its own words, and exactly what it would do. end: all of it has been on the screen.
   static int askHit(int x, int y) { return y < 246 || y > 306 || x < 40 || x > 320 ? -1 : x < 180 ? 0 : 1; }  // 0 deny, 1 allow

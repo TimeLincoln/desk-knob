@@ -2573,7 +2573,7 @@ void drawPage(uint16_t *into, int p) {
   } else if (p == PAGE_MEMO && memoView == MV_PLAY) {
     ui.memoPlayer(playWaits ? "Connecting to speaker" : memoTitles[playingIndex], playSamples / MEMO_RATE, playTotal / MEMO_RATE, !playPaused, millis() - hpShownAt < 1500 ? soundVolume() : 0);
   } else if (p == PAGE_MEMO) ui.memo(memoState, memoSamples / MEMO_RATE, vuNeedle(memoState == MEMO_RECORDING), memoCount, memoFreeMinutes, memoNote, millis() - hpShownAt < 1500 ? soundVolume() : 0);
-  else if (p == PAGE_SETTINGS && flow == FLOW_SCAN) ui.message("Looking for networks"), ui.backButton("Join");
+  else if (p == PAGE_SETTINGS && flow == FLOW_SCAN) ui.message("Looking for networks"), ui.topTitle("Join a network");
   else if (p == PAGE_SETTINGS && flow == FLOW_WIFI) {
     const bool on = net.isEnabled();
     const NetState st = net.state();
@@ -2620,7 +2620,6 @@ void drawPage(uint16_t *into, int p) {
   } else if (p == PAGE_SETTINGS && flow == FLOW_SPEAKERVOL) {
     ui.onSpeaker = true;
     ui.volume(speaker.volume, false, "", "", true);
-    ui.backButton("Speaker");
   } else if (p == PAGE_SETTINGS && flow == FLOW_COMPUTER) {
     MenuRow rows[1 + Lan::ROWS];
     const bool ranked = !lan.chosen()[0] && pcPaired() > 1;
@@ -2660,8 +2659,8 @@ void drawPage(uint16_t *into, int p) {
     ui.centered(kTiny, 100, title, GREY);
     ui.centered(kNumber, 200, code, WHITE);
     ui.centered(kTiny, 250, "Same code on the other device?", GREY);
-    ui.centered(kTiny, 274, "Tap to pair", GREY);
-    ui.backButton("Cancel");
+    ui.centered(kTiny, 274, "Tap to pair, swipe to cancel", GREY);
+    ui.topTitle("Bluetooth");
   } else if (p == PAGE_SETTINGS && flow == FLOW_PLACE) {
     const bool online = net.state() == NET_ONLINE, own = net.chosenPlace()[0];
     const MenuRow rows[2] = {{"Automatic", !online ? "Needs Wi-Fi" : own ? "From your Wi-Fi" : net.place()[0] ? net.place() : "Looking", MI_NONE, online ? MK_PLAIN : MK_DIM},
@@ -2669,15 +2668,14 @@ void drawPage(uint16_t *into, int p) {
     ui.menu(listScroll, "Location", rows, 2);
   } else if (p == PAGE_SETTINGS && flow == FLOW_PLACEFIND) {
     ui.noEye = true;
-    ui.back = true;
     ui.keyboard("City or ZIP", typed, false, keyGroup, keyMode, keyHot, "Find");
-  } else if (p == PAGE_SETTINGS && flow == FLOW_PLACEWAIT) ui.message("Searching"), ui.backButton("Places");
+  } else if (p == PAGE_SETTINGS && flow == FLOW_PLACEWAIT) ui.message("Searching"), ui.topTitle("Location");
   else if (p == PAGE_SETTINGS && flow == FLOW_PLACES) {
     MenuRow rows[PLACES_MAX];
     const int n = net.placeCount();
     for (int i = 0; i < n; i++) rows[i] = {net.placeAt(i).name, net.placeAt(i).region, MI_NONE, MK_PLAIN};
     if (n) ui.menu(listScroll, "Choose a place", rows, n);
-    else ui.message(net.placesFailed() ? "No answer" : "Nothing found"), ui.backButton("Places");
+    else ui.message(net.placesFailed() ? "No answer" : "Nothing found"), ui.topTitle("Location");
   } else if (p == PAGE_SETTINGS && flow == FLOW_SECURITY) {
     const MenuRow rows[2] = {{"Password", "", MI_NONE, MK_PLAIN}, {"Open", "no password", MI_NONE, MK_PLAIN}};
     ui.menu(listScroll, "Security of the network", rows, 2);
@@ -2691,10 +2689,8 @@ void drawPage(uint16_t *into, int p) {
     ui.wifiList(listScroll, names, bars, locked, found + 1);
   } else if (p == PAGE_SETTINGS && flow == FLOW_NAME) {
     ui.noEye = true;  // a network's name is not a secret
-    ui.back = true;
     ui.keyboard("Network name", typed, false, keyGroup, keyMode, keyHot, "Next");
   } else if (p == PAGE_SETTINGS && flow == FLOW_PASSWORD) {
-    ui.back = true;
     ui.keyboard("Password", typed, !keyShow, keyGroup, keyMode, keyHot);
   } else if (p == PAGE_SETTINGS) {
     const NetState s = net.state();
@@ -3200,7 +3196,7 @@ void turnPage(int direction) {
   slideRelease(direction);
 }
 
-// One step back in the pages under Settings: the first entry of a list, the button at the top of the others, or a swipe sideways.
+// One step back in the pages under Settings: a swipe sideways, or the first entry of a list.
 void settingsBack() {
   memoRevealed = false;
   switch (flow) {
@@ -3754,7 +3750,7 @@ void pollTouch() {
         } else {
           lastActivity = millis();  // a tap elsewhere on the clock does nothing
         }
-      } else if (page == PAGE_SETTINGS && flow != FLOW_NONE && (listFlow() && flowCount() ? Ui::backRowHit(startY, listSelected, flowCount()) : Ui::backHit(startX, startY))) {
+      } else if (page == PAGE_SETTINGS && flow != FLOW_NONE && listFlow() && flowCount() && Ui::backRowHit(startY, listSelected, flowCount())) {
         settingsBack();
         lastActivity = millis();
         dirty = true;
@@ -4043,8 +4039,7 @@ void pollTouch() {
         dirty = true;
       } else if (page == PAGE_CLAUDE && claudeView != CV_TALK) {
         const Session *one = claude->session(sessionOpen);
-        if (claudeView == CV_USAGE && Ui::limitsBackHit(startX, startY)) claudeBack();
-        else if (claudeView == CV_SESSION && Ui::historyNameHit(startX, startY)) claudeView = CV_ABOUT, stopAskedAt = 0;
+        if (claudeView == CV_SESSION && Ui::historyNameHit(startX, startY)) claudeView = CV_ABOUT, stopAskedAt = 0;
         else if (claudeView == CV_ABOUT && one && one->canStop && Ui::sessionStopHit(startX, startY)) {
           haptic(EFFECT_CLICK);
           if (stopAskedAt) {
