@@ -337,20 +337,64 @@ void drawAreas(bool sends) {
   }
 }
 
+// A picture of a fade: each core makes every other strip of it.
+struct Blending {
+  static constexpr int AHEAD = 2;
+  uint16_t *strips[AHEAD] = {};  // the other core's, until they are sent
+  const uint16_t *from = nullptr, *to = nullptr;
+  uint32_t k = 0;
+  bool on = false;
+  std::atomic<int> made{0}, sent{0};
+} blending;
+constexpr int STRIP = SCREEN * Display::ROWS, STRIPS = SCREEN / Display::ROWS;
+void blendHelp() {
+  for (int i = 0; i < STRIPS / 2; i++) {
+    while (i - blending.sent.load() >= blending.AHEAD) delayMicroseconds(5);
+    const int at = (2 * i + 1) * STRIP;
+    Display::blend(blending.strips[i % blending.AHEAD], blending.from + at, blending.to + at, STRIP, blending.k);
+    blending.made = i + 1;
+  }
+}
+void blendShow(const uint16_t *from, const uint16_t *to, uint32_t k) {
+  const bool both = work.helper && blending.strips[0] && blending.strips[1];
+  blending.from = from, blending.to = to, blending.k = k, blending.made = 0, blending.sent = 0;
+  if (both) blending.on = true, xTaskNotifyGive(work.helper);
+  screen.area(0, 0, SCREEN, SCREEN);
+  for (int i = 0; i < STRIPS; i++) {
+    uint16_t *out = screen.buffer();
+    if (both && i & 1) {
+      while (blending.made.load() <= i / 2) delayMicroseconds(5);
+      memcpy(out, blending.strips[i / 2 % blending.AHEAD], STRIP * 2);
+      blending.sent = i / 2 + 1;
+    } else Display::blend(out, from + i * STRIP, to + i * STRIP, STRIP, k);
+    screen.send(STRIP);
+  }
+  if (both) xSemaphoreTake(work.done, portMAX_DELAY);
+  screen.wait();
+}
+
 void drawHelper(void *) {  // the other core's share
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    drawAreas(false);
+    if (blending.on) blending.on = false, blendHelp();
+    else drawAreas(false);
     xSemaphoreGive(work.done);
   }
 }
 
 // Draw into ui; the picture is in the buffer once this goes out of scope.
+int pressX = -1, pressY = -1;  // where a finger is, before it drags anything
+bool pressHeld = false;
+float pressNow = 0;  // 0 to 1
 struct Drawing {
   uint16_t *into;
   uint32_t startUs = micros();
   Ui ui{recorder};
-  explicit Drawing(uint16_t *buffer) : into(buffer) {}
+  explicit Drawing(uint16_t *buffer) : into(buffer) {
+    const bool shown = into == frame;  // the others are drawn ahead: as they are when all is still
+    if (shown) ui.pressX = pressX, ui.pressY = pressY, ui.press = pressNow;
+    switches.now = millis(), switches.still = !shown;
+  }
   ~Drawing() {
     const uint32_t t0 = micros();
     Tiles &held = tilesOf(into);
@@ -393,6 +437,8 @@ void present() {
 }
 
 bool claudeThere();
+int viewShown = 0;      // see viewNow()
+uint32_t fadeUs = 0, fadePictures = 0;  // of the last fade: the slowest picture, and how many
 bool pageShown(int p) { return p == PAGE_CAMERA ? phoneUp : p == PAGE_MEDIA ? linkUp || appUp : p == PAGE_STATS ? linkUp : p == PAGE_SCROLL ? useBle() || (usbUp && (!useLan() || !strcmp(usbHost, lan.peer()))) : p == PAGE_CLAUDE ? claudeThere() : true; }
 uint8_t pageOrder[PAGE_COUNT];  // the menu's order, which holding and dragging changes; kept
 void loadPageOrder() {
@@ -1987,6 +2033,7 @@ void parseLine(char *line) {
     tilesOf(frame).forget(), state->onScreen.forget();
     dirty = true;
   } else if (line[0] == '?') {
+    Serial.printf("DRAW fade: the slowest picture of the last one %lu us, %lu pictures, view %d\n", (unsigned long)fadeUs, (unsigned long)fadePictures, viewShown);
     Serial.printf("DRAW record %lu us, draw %lu us, send %lu us, %lu%% changed, %d shapes, touch signals %lu, free %u (least %u) + %u, helper stack %u, network %d, bluetooth %s, slowest record %lu us at %lu ms\n", (unsigned long)recordUs, (unsigned long)drawUs, (unsigned long)sendUs,
                   (unsigned long)(changedPixels * 100 / (SCREEN * SCREEN)), recorder.count, (unsigned long)touchSignals, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(), work.helper ? (unsigned)uxTaskGetStackHighWaterMark(work.helper) : 0, (int)net.state(), ble.enabled() ? "on" : "off", (unsigned long)slowUs, (unsigned long)slowAt);
     Serial.printf("FRAME %lu ms, usb %s, sliding %lu us, page %d panel %d\n", (unsigned long)frameMs, usbOnTop ? "top" : "bottom",
@@ -2660,8 +2707,59 @@ void drawPanel(uint16_t *into, Panel which) {
   }
 }
 
+// What the screen is about: when that changes in one go, the old view fades into the new one. What slides or glides in counts as the same.
+int viewNow() {
+  if (ringing) return 1;
+  if (askShown) return 2;
+  if (showNote) return 3;
+  if (panel) return 10 + panel + (panel == PANEL_QUICK ? adjusting ? 10 : noteOpen ? 20 : 0 : 0);
+  if (showVolume) return 4;
+  int part = 0;
+  if (page == PAGE_HOME) part = timerView ? alarmEditing ? 3 : alarmTab ? 2 : 1 : forecastView ? 4 : 0;
+  else if (page == PAGE_CLAUDE) part = talking ? 9 : claudeView != CV_TALK ? claudeView : claude->hasText() && claude->state != Claude::PROBLEM ? 8 : 0;
+  else if (page == PAGE_SETTINGS) part = flow == FLOW_NONE || listFlow() ? 0 : 1 + flow;
+  else if (page == PAGE_MEMO) part = memoView;
+  else if (page == PAGE_MEDIA) part = haveData ? 1 + scrubView : 0;
+  else if (page == PAGE_SCROLL) part = pcKeys;
+  else if (page == PAGE_CAMERA) part = cameraReview;
+  else if (page == PAGE_STATS) part = haveData;
+  return 1000 * (page + 1) + part;
+}
+uint16_t *fadeFrame = nullptr;  // the view that is left
+uint32_t fadeAt = 0;            // when it began, 0 = no fade
+uint32_t fadeStep() { return min((uint32_t)(32 * easeOut((millis() - fadeAt) / (float)FADE_MS)), (uint32_t)32); }
+void present();
+void fadeBegin() {  // before the new view is drawn
+  const int now = viewNow();
+  if (now == viewShown) return;
+  const bool jump = viewShown != 0;
+  viewShown = now;
+  switches.clear();
+  if (!jump || !fadeFrame) return;
+  if (fadeAt) {  // in the middle of one: from what is seen now
+    const uint32_t k = fadeStep();
+    for (int i = 0; i < SCREEN * SCREEN; i++) fadeFrame[i] = Display::mixed(fadeFrame[i], frame[i], k);
+  } else memcpy(fadeFrame, frame, SCREEN * SCREEN * 2);
+  fadeAt = millis() | 1, fadeUs = fadePictures = 0;
+  state->onScreen.forget();  // so nothing goes out as it is drawn
+}
+void fadeDraw() {
+  if (!fadeAt) return;
+  const uint32_t t0 = micros(), k = fadeStep();
+  if (k >= 32) {
+    fadeAt = 0;
+    state->onScreen.forget();
+    return present();
+  }
+  blendShow(fadeFrame, frame, k);
+  fadeUs = max(fadeUs, (uint32_t)(micros() - t0)), fadePictures++;
+}
+
 void draw() {
   if (!frame) return;
+  const uint32_t fadeWas = fadeAt;
+  fadeBegin();
+  switches.moving = false;
   if (ringing || showNote || askShown) {
     Drawing drawing(frame);
     if (ringing) drawing.ui.ringing(ringLabel);
@@ -2681,7 +2779,9 @@ void draw() {
   } else {
     drawPage(frame, page);
   }
-  present();
+  if (switches.moving) dirty = true;
+  if (fadeAt != fadeWas) fadeAt = millis() | 1;  // it starts now that the new view is there
+  if (!fadeAt) present();
 }
 
 // Which way (-1 = down, 1 = up) the screen may be dragged: open a panel, or put it back.
@@ -2817,6 +2917,7 @@ void slideFinish() {
     if (slideToPage) page = slidePage, slideToPage = false, clockUnderReady = false;
     slideSideways = false;
     sliding = false;
+    viewShown = viewNow();
     dirty = true;
     return;
   }
@@ -2831,6 +2932,7 @@ void slideFinish() {
     }
   }
   sliding = false;
+  viewShown = viewNow();  // it came in by itself
   dirty = true;  // with what changed meanwhile
 }
 
@@ -3281,6 +3383,8 @@ void pollTouch() {
   }
   if (!readTouch(down, x, y, vx, vy)) return;
   fingerDown = down;
+  pressHeld = down && (!wasDown || (drag == NO_DRAG && !moved && hypotf(x - startX, y - startY) < DRAG_START_MOVE));
+  if (down && !wasDown) pressX = x, pressY = y;
   if (!down) edgeTouch = false;
   else if (!wasDown) {  // a band is switched off while its own panel is showing: the notifications have their own content at the top, the menu at the bottom
     edgeTouch = (y <= EDGE_TOP && panel != PANEL_QUICK) || (y >= EDGE_BOTTOM && panel != PANEL_LAUNCHER);
@@ -4101,6 +4205,8 @@ void setup() {
   screen.turn(usbOnTop);
   ledcAttach(PIN_BACKLIGHT, 20000, 8);
   for (uint16_t **f : {&frame, &sideFrame[0], &sideFrame[1], &clockFrame, &tabFrame}) *f = (uint16_t *)ps_malloc(SCREEN * SCREEN * sizeof(uint16_t));
+  fadeFrame = (uint16_t *)ps_malloc(SCREEN * SCREEN * 2);
+  for (uint16_t *&b : blending.strips) b = (uint16_t *)heap_caps_malloc(STRIP * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   tabStrip = (uint16_t *)ps_malloc(SCREEN * Ui::TABS_ROWS * sizeof(uint16_t));
   state = new (ps_malloc(sizeof(DrawState))) DrawState;
   int listed = 0;
@@ -4327,6 +4433,8 @@ void loop() {
     if ((timerRunning && timerSeconds() <= 12) || (next && next - epochNow() <= 12)) speaker.prepare();
   }
   dialTick();
+  static Settle press;
+  if (press.step(pressNow, pressHeld && !edgeTouch && !(page == PAGE_SCROLL && !pcKeys && !panel), millis(), 0.02f) && !sliding) dirty = true;
   statsGlide();
   lanTick();
   static int signShown = -1;
@@ -4749,6 +4857,7 @@ void loop() {
   static uint32_t lastStep = 0;
   uint32_t now = millis();
   const float dt = min(now - lastStep, (uint32_t)50) / 1000.0f;
+  if (sliding) fadeAt = 0;
   if (sliding && covered()) {
     sliding = false;
     dirty = true;
@@ -4777,7 +4886,10 @@ void loop() {
   } else if (dirty && !sliding && !edgeTouch) {
     dirty = false;
     draw();
+    fadeDraw();
     frameMs = millis() - now;
+  } else if (fadeAt && !sliding) {
+    fadeDraw();
   } else if (!sliding && !dirty && !edgeTouch && (panel ? noteOpen : (page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview) || claudeOver) && !showVolume && !ringing &&
              (!clockUnderReady || strcmp(clockUnderTime, wall.time) || ((timerView || claudeOver) && millis() - clockUnderMs > 5000))) {
     // Idle: draw the clock that is revealed when this is swiped away, so the swipe can follow the finger straight away.

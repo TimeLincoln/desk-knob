@@ -35,6 +35,7 @@ static void loadWeatherArt() {
 }
 int main(int argc, char **) {
   loadWeatherArt();
+  switches.still = true;  // each picture by itself
   std::vector<uint16_t> f(SCREEN * SCREEN);
   // "record": the way the knob draws, each screen over the one before, only what changed
   const bool record = argc > 1;

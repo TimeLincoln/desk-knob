@@ -40,6 +40,27 @@ constexpr int SWIPE_BACK_MOVE = 48;  // pixels sideways, on the forecast, to go 
 
 // One row of a settings submenu (Wi-Fi, Bluetooth). kind: a plain row, a switch (off, on), a remembered thing that a swipe can forget, or a row that does nothing now.
 enum MenuIcon { MI_NONE, MI_WIFI, MI_BLUETOOTH, MI_PLUS, MI_PC, MI_PHONE, MI_USB, MI_MUSIC };
+// What is on or off, or chosen or not, on its way from the one to the other: switches, toggles, highlights. The program sets now, and draws again while moving is true.
+struct Switches {
+  struct One { uint32_t key = 0, seen = 0; float at = 0; Settle move; } one[24];
+  uint32_t now = 0;
+  bool moving = false;
+  bool still = false;  // a picture for later: as it will be once all has settled
+  void clear() { for (One &o : one) o = One(); }  // another list
+  float where(uint32_t key, bool on) {
+    One *o = one;
+    for (One &x : one) {
+      if (x.key == key) { o = &x; break; }
+      if (x.seen < o->seen) o = &x;
+    }
+    if (o->key != key || still) *o = One(), o->key = key, o->at = on;
+    o->seen = now;
+    if (o->move.step(o->at, on, now, 0.02f)) moving = true;
+    return o->at;
+  }
+};
+inline Switches switches;
+
 enum LinkKind { LINK_NONE, LINK_USB, LINK_WIFI, LINK_BLUETOOTH };
 enum MenuKind { MK_PLAIN, MK_SWITCH_OFF, MK_SWITCH_ON, MK_FORGET, MK_DIM };
 struct MenuRow {
@@ -228,6 +249,25 @@ class Ui {
   // The time while it changes: each new digit comes up from below as the old one rises away, the last digit first.
   const char *rollFrom = "";
   int rollMs = -1;  // since the change
+  int pressY = -1;  // where a finger is on a row, and how far that is pressed: 0 to 1
+  float press = 0;
+  int pressX = -1;
+  float pressedAt(int cy, int h) const { return pressY >= cy - h / 2 && pressY <= cy + h / 2 ? press : 0; }
+  // Everything that can be tapped is one of these: under a finger it gives a little and darkens.
+  void button(int x, int y, int w, int h, float radius, uint16_t color) {
+    const float p = pressX >= x && pressX < x + w ? pressedAt(y + h / 2, h) : 0;
+    const int dx = lroundf(p * PRESSED_SMALLER * w / 2), dy = lroundf(p * PRESSED_SMALLER * h / 2);
+    box(x + dx, y + dy, w - 2 * dx, h - 2 * dy, radius - (dx < dy ? dx : dy), mix(color, 0, (int)(PRESSED_DARKER * p)));
+  }
+  void roundButton(int cx, int cy, float radius, uint16_t color) {
+    const float p = pressY >= 0 && hypotf(pressX - cx, pressY - cy) <= radius + 6 ? press : 0;
+    disc(cx, cy, radius * (1 - p * PRESSED_SMALLER), mix(color, 0, (int)(PRESSED_DARKER * p)));
+  }
+  void pressSlice(uint16_t *fills, int n) const {
+    if (press <= 0 || pressY < 0) return;
+    const int i = sliceHit(pressX, pressY, n);
+    if (i >= 0 && i < n) fills[i] = mix(fills[i], 0, (int)(PRESSED_DARKER * 1.5f * press));
+  }
   static constexpr int ROLL_ONE = 380, ROLL_NEXT = 60, ROLL_MS = ROLL_ONE + 4 * ROLL_NEXT;
   void rolling(const Font &f, float x, int base, const char *now, float k) {
     const int n = strlen(now), before = strlen(rollFrom);
@@ -669,12 +709,14 @@ class Ui {
     const int cy = ALARM_TIME_Y + (clock24 ? 13 : 0);  // without the line for noon the time takes its room
     const int base = cy - lroundf((zero.top + zero.bottom) * ALARM_K / 2);
     const int boxW = lroundf((width(kClock, "0") + zero.right - zero.left) * ALARM_K) + 2 * PAD_X, boxH = lroundf((zero.bottom - zero.top) * ALARM_K) + 2 * PAD_Y;
+    const float chosen = switches.where(hashOf("alarm field"), field == 1);
     for (int i = 0; i < 2; i++) {
       const int cx = 180 + (i ? 1 : -1) * (GAP + boxW) / 2;
       const char last[2] = {n[i][strlen(n[i]) - 1], 0};
       const float from = ink(kClock, n[i][0]).left, to = width(kClock, n[i]) - width(kClock, last) + ink(kClock, last[0]).right;  // what is drawn of it
-      if (i == field) box(cx - boxW / 2, cy - boxH / 2, boxW, boxH, 26, CHIP);
-      textScaled(kClock, cx - lroundf((from + to) * ALARM_K / 2), base, n[i], i == field ? WHITE : GREY, ALARM_K);
+      const float there = i ? chosen : 1 - chosen;
+      if (!i) box(lroundf(180 + (2 * chosen - 1) * ((GAP + boxW) / 2)) - boxW / 2, cy - boxH / 2, boxW, boxH, 26, CHIP);  // the one highlight, which goes from one to the other
+      textScaled(kClock, cx - lroundf((from + to) * ALARM_K / 2), base, n[i], mix(GREY, WHITE, (int)(255 * there)), ALARM_K);
     }
     textScaled(kClock, 180 - lroundf(width(kClock, ":") * ALARM_K / 2), base, ":", GREY, ALARM_K);
     if (!clock24) {
@@ -683,14 +725,14 @@ class Ui {
       centeredAt(kTiny, 180 + 20, ALARM_HALF_Y + 6, "PM", a.hour < 12 ? dark : CREAM);
     }
     for (int i = 0; i < 7; i++) {
-      const bool on = a.days >> i & 1;
+      const float on = switches.where(hashOf("alarm day", i), a.days >> i & 1);
       const char letter[2] = {"MTWTFSS"[i], 0};
-      disc(180 + (i - 3) * DAY_STEP, DAY_Y, 17, on ? LAVENDER : CARD);
-      centeredAt(kTiny, 180 + (i - 3) * DAY_STEP, DAY_Y + 6, letter, on ? INK : WHITE);
+      roundButton(180 + (i - 3) * DAY_STEP, DAY_Y, 17, mix(CARD, LAVENDER, (int)(255 * on)));
+      centeredAt(kTiny, 180 + (i - 3) * DAY_STEP, DAY_Y + 6, letter, mix(WHITE, INK, (int)(255 * on)));
     }
     char days[40];
     fitted(kTiny, 248, Alarms::daysText(a.days, days, sizeof days), 270, GREY);
-    box(180 - 60, ALARM_SAVE_Y - 22, 120, 44, 22, CREAM);
+    button(180 - 60, ALARM_SAVE_Y - 22, 120, 44, 22, CREAM);
     centered(kSmall, ALARM_SAVE_Y + 8, "Save", INK);
   }
   // 0 the hour, 1 the minutes, 2 to 8 the days, 9 Save, 10 the other side of noon, or -1.
@@ -713,11 +755,11 @@ class Ui {
     int cx = 180;
     if (started) {  // cancel, left of pause
       cx = TIMER_CANCEL_MAX_X + 54;
-      disc(TIMER_CANCEL_MAX_X - 30, 252, 31, rgb(48, 46, 54));
+      roundButton(TIMER_CANCEL_MAX_X - 30, 252, 31, rgb(48, 46, 54));
       stroke(TIMER_CANCEL_MAX_X - 38, 244, TIMER_CANCEL_MAX_X - 22, 260, 1.6f, WHITE);
       stroke(TIMER_CANCEL_MAX_X - 38, 260, TIMER_CANCEL_MAX_X - 22, 244, 1.6f, WHITE);
     }
-    disc(cx, 252, 38, CREAM);
+    roundButton(cx, 252, 38, CREAM);
     if (running) {
       stroke(cx - 8, 242, cx - 8, 262, 3.5f, INK);
       stroke(cx + 8, 242, cx + 8, 262, 3.5f, INK);
@@ -730,7 +772,7 @@ class Ui {
     clear();
     arc(180, 180, 171, 7, 0, 360, RED);
     paragraph(kMedium, 146, 34, label, 280, WHITE);
-    box(80, 216, 200, 64, 32, RED);
+    button(80, 216, 200, 64, 32, RED);
     centered(kSmall, 255, "Tap to stop", INK);
   }
 
@@ -854,6 +896,7 @@ class Ui {
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
   // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
   static constexpr int SETTING_COUNT = 13, SETTING_STEP = 62;
+  static constexpr float PRESSED_SMALLER = 0.04f, PRESSED_DARKER = 48;  // a row under a finger
   // A list that opens rises into its place (lift from 1 to 0), and one that is gone back to comes down (from -1); the outer rows from further.
   float lift = 0;
   int rowMiddle(float i, float selected) const { return 180 + lroundf((i - selected) * SETTING_STEP + lift * 44 * (1 + 0.3f * fabsf(i - selected))); }
@@ -886,9 +929,11 @@ class Ui {
       auto between = [&](float at0, float at1, float at2) {
         return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1);
       };
-      const int w = between(296, 256, 180), h = between(60, 50, 42), cy = rowMiddle(i, selected);
+      const int cy = rowMiddle(i, selected);
+      const float pressed = pressedAt(cy, between(60, 50, 42)), k = 1 - pressed * PRESSED_SMALLER;
+      const int w = between(296, 256, 180) * k, h = between(60, 50, 42) * k;
       const bool middle = away < 0.5f;
-      const uint16_t fill = away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
+      const uint16_t fill = mix(away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f))), 0, (int)(PRESSED_DARKER * pressed));
       box((SCREEN - w) / 2, cy - h / 2, w, h, h / 2, fill);
       const uint16_t ink = away < 0.3f ? INK : away < 1.5f ? WHITE : GREY;
       if (i == SETTING_BATTERY) batteryIcon((SCREEN - w) / 2 + h / 2 + 6, cy, h / 50.0f, percent, external, ink, fill);
@@ -1056,17 +1101,17 @@ class Ui {
     }
     if (!noEye) iconCentred(hidden ? 0xf070 : 0xf06e, 270, 75, hidden ? GREY : LAVENDER, 0.62f);  // tap the field to show or hide what has been typed
     const uint16_t soft = mix(CARD, WHITE, 40);
-    box(31, 116, 70, 46, 16, soft);  // delete
+    button(31, 116, 70, 46, 16, soft);  // delete
     stroke(53, 139, 79, 139, 2, WHITE);
     stroke(53, 139, 61, 131, 2, WHITE);
     stroke(53, 139, 61, 147, 2, WHITE);
-    box(107, 116, 70, 46, 16, soft);  // space
+    button(107, 116, 70, 46, 16, soft);  // space
     stroke(129, 140, 129, 146, 2, WHITE);
     stroke(129, 146, 155, 146, 2, WHITE);
     stroke(155, 146, 155, 140, 2, WHITE);
-    box(183, 116, 70, 46, 16, mode ? LAVENDER : soft);  // shift: an arrow, filled when on, with a bar under it when locked
+    button(183, 116, 70, 46, 16, mode ? LAVENDER : soft);  // shift: an arrow, filled when on, with a bar under it when locked
     shiftArrow(218, 139, mode ? INK : WHITE, mode > 0, mode == 2);
-    box(259, 116, 70, 46, 16, LAVENDER);  // OK
+    button(259, 116, 70, 46, 16, LAVENDER);  // OK
     centeredAt(kSmall, 294, 147, okLabel, INK);
 
     // the wedges, in one pass over the lower half; the same nine in both layers
@@ -1240,7 +1285,7 @@ class Ui {
     char line[136];
     cut(line, kTiny, title, most - ARROW - 22);
     const int w = width(kTiny, line) + ARROW + 22, x = (SCREEN - w) / 2, ax = x + 12;
-    box(x, cy - H / 2, w, H, H / 2, CARD);
+    button(x, cy - H / 2, w, H, H / 2, CARD);
     stroke(ax + 5, cy - 5, ax, cy, 1.3f, LAVENDER);
     stroke(ax, cy, ax + 5, cy + 5, 1.3f, LAVENDER);
     text(kTiny, x + 11 + ARROW, cy + 6, line, WHITE);
@@ -1261,12 +1306,14 @@ class Ui {
       const float away = rowAway(at, selected, count, tabs || !back ? 0 : LIST_BACK);
       if (away > (tabs && at < selected ? 1.4f : 2.4f)) continue;
       auto between = [&](float at0, float at1, float at2) { return away < 1 ? at0 + (at1 - at0) * away : at1 + (at2 - at1) * (away - 1); };
-      const float k = 1 + rows[i].grown * 0.1f;
-      const int full = between(296, 256, 180) * k, h = between(60, 50, 42) * k, cy = rowMiddle(at, selected);
+      const int cy = rowMiddle(at, selected);
+      const float pressed = rows[i].lifted ? 0 : pressedAt(cy, between(60, 50, 42)), k = 1 + rows[i].grown * 0.1f - pressed * PRESSED_SMALLER;
+      const int full = between(296, 256, 180) * k, h = between(60, 50, 42) * k;
       const bool middle = away < 0.5f, forget = rows[i].kind == MK_FORGET || rows[i].slides, dim = rows[i].kind == MK_DIM;
       const float slide = middle && forget ? reveal : 0;
       const int under = (SCREEN - full) / 2, x0 = under - lroundf(slide * MEMO_DELETE_ROOM);
-      const uint16_t fill = rows[i].lifted ? LAVENDER : away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
+      const uint16_t rest = rows[i].lifted ? LAVENDER : away < 1 ? mix(CARD, SOFT_GREY, (int)(255 * fmaxf(0, 1 - away * 1.6f))) : mix(CARD, 0, (int)(255 * fminf(1, (away - 1) / 1.4f)));
+      const uint16_t fill = mix(rest, 0, (int)(PRESSED_DARKER * pressed));
       uint16_t ink = away < 0.3f || rows[i].lifted ? INK : away < 1.5f ? WHITE : GREY;
       if (rows[i].lifted) box(x0 - 4, cy - h / 2 - 4, full + 8, h + 8, h / 2 + 4, 0);  // stands off from the ones it passes
       if (dim) ink = mix(fill, ink, 90);
@@ -1279,11 +1326,11 @@ class Ui {
       const int left = x0 + h / 2 + 6, right = x0 + full - h / 2 - 4, room = full - (rows[i].icon ? 2 * h : h) - (sw ? 44 : 0) - 6;
       if (rows[i].icon) menuIcon(rows[i].icon, left, cy, h / 50.0f, ink);
       if (sw) {  // a switch: a track with a knob at one end
-        const bool on = rows[i].kind == MK_SWITCH_ON;
+        const float on = switches.where(hashOf(rows[i].name, title, i), rows[i].kind == MK_SWITCH_ON);
         const float k = h / 50.0f;
         const int tw = lroundf(38 * k), th = lroundf(22 * k), tx = right - tw + 4;
-        box(tx, cy - th / 2, tw, th, th / 2, on ? (middle ? INK : LAVENDER) : mix(fill, ink, 60));
-        disc(on ? tx + tw - th / 2 : tx + th / 2, cy, th / 2 - 3, on ? (middle ? SOFT_GREY : INK) : mix(fill, ink, 150));
+        box(tx, cy - th / 2, tw, th, th / 2, mix(mix(fill, ink, 60), middle ? INK : LAVENDER, (int)(255 * on)));
+        disc(tx + th / 2 + (tw - th / 2 * 2) * on, cy, th / 2 - 3, mix(mix(fill, ink, 150), middle ? SOFT_GREY : INK, (int)(255 * on)));
       }
       const int textX = rows[i].icon ? x0 + full / 2 + (sw ? -10 : 0) : x0 + full / 2 + (sw ? -18 : 0);
       (void)textX;
@@ -1450,7 +1497,7 @@ class Ui {
     const uint16_t red = rgb(255, 107, 107);
     arc(180, cy, radius + 7, 3, 0, 360, TRACK);
     arc(180, cy, radius + 7, 3, (at % 1200) * 0.3f, 80, agentColor);
-    disc(180, cy, radius, red);
+    roundButton(180, cy, radius, red);
     const int side = radius * 7 / 10;
     box(180 - side / 2, cy - side / 2, side, side, side / 5, INK);
   }
@@ -1478,7 +1525,7 @@ class Ui {
     if (busy) {
       stopButton(TALK_Y, TALK_R - 4, at);
     } else {
-      disc(180, TALK_Y, TALK_R, agentColor);
+      roundButton(180, TALK_Y, TALK_R, agentColor);
       iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
     }
   }
@@ -1493,7 +1540,7 @@ class Ui {
     fitted(kTiny, 62, note[0] ? note : state == 2 ? "Waiting for you" : state == 1 ? "Working" : "Idle", 230, note[0] ? WHITE : hue);
     if (count) readText(kSmall, lines, count, scroll, HISTORY_TOP, READ_STEP, READ_LINES, (SCREEN - READ_WIDTH) / 2);
     else centered(kSmall, 176, here ? "Nothing said yet" : "One moment", GREY);
-    disc(180, TALK_Y, TALK_R, agentColor);
+    roundButton(180, TALK_Y, TALK_R, agentColor);
     iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
   }
 
@@ -1519,10 +1566,10 @@ class Ui {
       centeredAt(kTiny, 84 + i * 96, 182, line, WHITE);
     }
     if (stop) {
-      box(180 - 88, 214, 176, 44, 22, stop == 2 ? rgb(255, 107, 107) : CARD);
+      button(180 - 88, 214, 176, 44, 22, stop == 2 ? rgb(255, 107, 107) : CARD);
       centered(kSmall, 243, stop == 2 ? "Tap to stop" : "Stop session", stop == 2 ? INK : WHITE);
     }
-    disc(180, TALK_Y, TALK_R, agentColor);
+    roundButton(180, TALK_Y, TALK_R, agentColor);
     iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
   }
 
@@ -1571,10 +1618,11 @@ class Ui {
     box(26, 98, 308, 142, 16, CARD);
     readText(kTiny, lines, count, scroll, ASK_TOP, ASK_STEP, ASK_LINES, 46, true);  // a dot where a new line of it starts, unlike one that only goes on
     const bool can = whole && end;
-    box(48, 252, 126, 48, 24, rgb(255, 107, 107));
-    box(186, 252, 126, 48, 24, can ? MINT : CARD);
+    const float may = switches.where(hashOf("allow"), can);
+    button(48, 252, 126, 48, 24, rgb(255, 107, 107));
+    button(186, 252, 126, 48, 24, mix(CARD, MINT, (int)(255 * may)));
     centeredAt(kSmall, 111, 283, "Deny", INK);
-    centeredAt(kSmall, 249, 283, "Allow", can ? INK : rgb(110, 110, 120));
+    centeredAt(kSmall, 249, 283, "Allow", mix(rgb(110, 110, 120), INK, (int)(255 * may)));
     if (!whole) snprintf(t, sizeof t, "Too long: allow at the PC");
     else if (!end) snprintf(t, sizeof t, "Turn to read it all");
     else if (waiting > 1) snprintf(t, sizeof t, "%d more", waiting - 1);
@@ -1631,7 +1679,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     } else {
       arc(180, 180, MIC_RADIUS + 10, 1, 0, 360, rgb(62, 63, 72));
     }
-    disc(180, 180, MIC_RADIUS, color);
+    roundButton(180, 180, MIC_RADIUS, color);
     iconCentred(state == 2 ? 0xf00c : state == 3 ? 0xf071 : 0xf130, 180, 180, state == 3 ? red : INK, 1.05f);
   }
   void memo(int state, int seconds, float needle, int count, int freeMinutes, const char *note, int headphones = 0) {
@@ -1700,7 +1748,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     centered(kTiny, 54, title, GREY);
     arc(180, MEMO_CY, MEMO_RADIUS + 14, 4, 0, 360, TRACK);
     if (length > 0) arc(180, MEMO_CY, MEMO_RADIUS + 14, 4, 0, 360.0f * fminf(1.0f, (float)position / length), color);
-    disc(180, MEMO_CY, MEMO_RADIUS, color);
+    roundButton(180, MEMO_CY, MEMO_RADIUS, color);
     iconCentred(playing ? 0xf04c : 0xf04b, 180 + (playing ? 0 : 5), MEMO_CY, INK, 1.7f);
     char t[24];
     snprintf(t, sizeof t, "%d:%02d / %d:%02d", position / 60, position % 60, length / 60, length % 60);
@@ -1744,6 +1792,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     static const int numberAt[DICE] = {13, 13, 5, 4, 7, 6};  // baseline, on the front face
     uint16_t fills[DICE];
     for (int i = 0; i < DICE; i++) fills[i] = mix(CARD, colors[i], lit[i]);
+    pressSlice(fills, DICE);
     slices(fills);
     char text[8];
     for (int i = 0; i < DICE; i++) {
@@ -1983,11 +2032,11 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     }
     for (int side = -1; side <= 1; side += 2) {
       const int x = 180 + side * 84;
-      disc(x, MEDIA_BUTTONS_Y, 27, TRACK);
+      roundButton(x, MEDIA_BUTTONS_Y, 27, TRACK);
       triangle(x - side * 2, MEDIA_BUTTONS_Y, 8, side, WHITE);
       stroke(x + side * 9, MEDIA_BUTTONS_Y - 7, x + side * 9, MEDIA_BUTTONS_Y + 7, 1.5f, WHITE);
     }
-    disc(180, MEDIA_BUTTONS_Y, 38, pink);
+    roundButton(180, MEDIA_BUTTONS_Y, 38, pink);
     if (playing) {
       stroke(172, MEDIA_BUTTONS_Y - 10, 172, MEDIA_BUTTONS_Y + 10, 3.5f, INK);
       stroke(188, MEDIA_BUTTONS_Y - 10, 188, MEDIA_BUTTONS_Y + 10, 3.5f, INK);
@@ -2152,11 +2201,12 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
       snprintf(n, sizeof n, "%d more", more);
       centered(kTiny, 216, n, mix(0, GREY, (int)(255 * still)));
     }
-    const bool on[QUICK_BUTTONS] = {false, vibrate, quiet};
+    const float on[QUICK_BUTTONS] = {0, switches.where(hashOf("vibrate"), vibrate), switches.where(hashOf("quiet"), quiet)};
     for (int i = 0; i < QUICK_BUTTONS; i++) {
       const int cx = QUICK_X[i], cy = QUICK_Y;
-      const uint16_t ink = on[i] ? INK : WHITE, back = on[i] ? LAVENDER : TRACK;
-      disc(cx, cy, 29, back);
+      const uint16_t ink = mix(WHITE, INK, (int)(255 * on[i])), full = mix(TRACK, LAVENDER, (int)(255 * on[i]));
+      const uint16_t back = mix(full, 0, (int)(PRESSED_DARKER * (pressY >= 0 && hypotf(pressX - cx, pressY - cy) <= 35 ? press : 0)));  // the moon is cut out with it
+      roundButton(cx, cy, 29, full);
       if (i == 0) {  // a sun
         disc(cx, cy, 7, ink);
         for (int k = 0; k < 8; k++) {
@@ -2183,7 +2233,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     else snprintf(n, sizeof n, "--");
     centered(kSmall, 98, label, GREY);
     centered(kNumber, 164, n, WHITE);
-    box(OK_X, OK_Y, OK_W, OK_H, OK_H / 2, color);
+    button(OK_X, OK_Y, OK_W, OK_H, OK_H / 2, color);
     centered(kSmall, OK_Y + 40, "OK", INK);
   }
 
@@ -2213,9 +2263,10 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     if (!pages) pages = all;
     clear();
     uint16_t fills[PAGE_COUNT];
-    for (int i = 0; i < n; i++) fills[i] = mix(CARD, pageColor(pages[i]), pages[i] == selected ? 70 : 0);
+    for (int i = 0; i < n; i++) fills[i] = mix(CARD, pageColor(pages[i]), (int)(70 * switches.where(hashOf("menu", pages[i]), pages[i] == selected)));
     if (drag)  // while one is held only the place it would go to is lit
       for (int i = 0; i < n; i++) fills[i] = i == drag->over ? mix(CARD, LAVENDER, 110) : mix(0, CARD, 130);
+    if (!drag) pressSlice(fills, n);
     slices(fills, n);
     for (int i = 0; i < n; i++) {
       float x, y;

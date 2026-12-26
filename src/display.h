@@ -83,6 +83,23 @@ class Display {
     if (n) *(uint16_t *)t = __builtin_bswap16(*(const uint16_t *)f);
   }
 
+  // Rows between two pictures, as the screen wants them: k from 0, the first, to 32, the second. n is even.
+  static void blend(uint16_t *to, const uint16_t *a, const uint16_t *b, int n, uint32_t k) {
+    uint32_t *t = (uint32_t *)to;
+    const uint32_t *pa = (const uint32_t *)a, *pb = (const uint32_t *)b;
+    for (; n > 0; n -= 2, t++) {
+      const uint32_t x = *pa++, y = *pb++;
+      const uint32_t v = x == y ? x : (uint32_t)mixed(x & 0xFFFF, y & 0xFFFF, k) | (uint32_t)mixed(x >> 16, y >> 16, k) << 16;  // most of it is the same in both
+      *t = (v & 0x00FF00FF) << 8 | (v >> 8 & 0x00FF00FF);
+    }
+  }
+  static inline uint16_t mixed(uint32_t a, uint32_t b, uint32_t k) {
+    if (a == b) return a;
+    a = (a | a << 16) & 0x07E0F81F, b = (b | b << 16) & 0x07E0F81F;  // green apart from red and blue, with room to multiply
+    const uint32_t c = (a + ((b - a) * k >> 5)) & 0x07E0F81F;
+    return c | c >> 16;
+  }
+
   // Part of a picture as wide as the screen.
   void picture(const uint16_t *pixels, int x, int y, int w, int h) {
     area(x, y, w, h);
