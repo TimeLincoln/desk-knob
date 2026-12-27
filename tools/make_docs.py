@@ -12,7 +12,7 @@ CHIPS = ["USB", "Wi-Fi", "Bluetooth", "Battery", "Bluetooth speaker", "Open sour
 HERO = [(9, 300), (0, 440), (7, 300)]  # which screens, and how wide
 ROWS = [  # a heading and its colour, then the number of the screen in preview.cpp, its name and a few words
     ("At a glance", (122, 200, 255), [
-        (0, "Clock", "Weather and Claude usage"), (1, "Timer running", "Drains round the time"), (7, "Forecast", "The hours ahead"),
+        (950, "Calendar", "Tap the date, turn for months"), (1, "Timer running", "Drains round the time"), (7, "Forecast", "The hours ahead"),
         (240, "Next days", "One swipe further"), (11, "PC stats", "Processor, memory, network")]),
     ("Music and control", (247, 168, 204), [
         (9, "Now playing", "Previous, pause, next"), (40, "Scrub", "Turn to move in the song"), (17, "Volume", "Turn the ring, tap to mute"),

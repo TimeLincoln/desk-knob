@@ -277,10 +277,10 @@ int main(int argc, char **argv) {
       case 942: ui.keyboard("Typing on the PC", nullptr, false, -1, 0, -1, "Enter"); break;
       case 941: ui.pairCode("Pixel 9", "482 915"); break;
       case 940: { Ui::CameraView view; ui.camera(view); break; }
-      case 950: ui.calendar(1766534400, 0); break;
-      case 951: ui.calendar(1766534400, -4); break;
-      case 952: ui.calendar(1766534400, 0.3f); break;
-      case 953: ui.calendar(1766534400, 2); break;
+      case 950: ui.calendar(1797984000, 0); break;
+      case 951: ui.calendar(1797984000, -4); break;
+      case 952: ui.calendar(1797984000, 0.3f); break;
+      case 953: ui.calendar(1797984000, -10); break;
       case 240: ui.forecast(c, d, h, 1766600640, false, 1); break;
       case 241: ui.forecast(c, d, h, 1766600640, true, 0.4f); break;
       case 242: ui.forecast(c, d, h, 1766600640 + 5 * 3600, false, 0); break;

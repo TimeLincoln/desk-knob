@@ -4,7 +4,7 @@ Turns a [Waveshare ESP32-S3-Knob-Touch-LCD-1.8](https://www.waveshare.com/esp32-
 volume knob, desk display, voice recorder and small media and info display for a PC. It also works without the cable, over Wi-Fi or
 Bluetooth, plays on a Bluetooth speaker, and lets you talk to Claude.
 
-![Desk Knob: the clock, forecast, PC stats, music, touchpad, keyboard, timer, alarms, notifications, Claude, voice memo, camera, dice, page menu, Bluetooth speaker and settings screens](docs/pages.png)
+![Desk Knob: the clock, calendar, forecast, PC stats, music, touchpad, keyboard, timer, alarms, notifications, Claude, voice memo, camera, dice, page menu, Bluetooth speaker and settings screens](docs/pages.png)
 
 ## Using it
 
