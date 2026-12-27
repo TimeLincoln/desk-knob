@@ -60,6 +60,8 @@ constexpr uint32_t VOLUME_SHOW_MS = 2500;
 constexpr uint32_t NOTE_SHOW_MS = 6000;
 constexpr uint32_t DATA_STALE_MS = 5000;
 constexpr uint32_t DIM_AFTER_MS = 60000;
+constexpr int LIGHT_BITS = 11, LIGHT_MOST = (1 << LIGHT_BITS) - 1, LIGHT_HZ = 19500;  // the backlight, in fine steps for the darkest: LIGHT_HZ << LIGHT_BITS has to stay under its clock's 40 MHz, or there is no light at all
+static_assert((LIGHT_HZ << LIGHT_BITS) < 40000000, "the backlight would stay off");
 constexpr uint32_t PANEL_CLOSE_MS = 20000;
 constexpr uint8_t EFFECT_CLICK = 1, EFFECT_TICK = 24, EFFECT_NOTE = 10, EFFECT_ALARM = 15;    // DRV2605 library effects
 
@@ -492,6 +494,7 @@ void dialSwap(uint8_t *order, int a, int b) {
   if (pa && pb) *pa = b, *pb = a;
 }
 int brightness = 80;       // percent
+int fullLight() { return max(brightness * LIGHT_MOST / 100, 64); }  // as bright as it is set
 bool vibrate = true, quiet = false;  // quiet = count notifications without showing them
 
 int diceShown[DICE] = {};       // the number on each, 0 = not rolled yet
@@ -3070,10 +3073,10 @@ void slideDraw() {
 
 void updateBacklight() {
   int &current = backlight;
-  const int bright = max(brightness * 255 / 100, 8);
+  const int bright = fullLight();
   const bool asks = ringing || askShown || showNote || talking;  // it wants to be seen, for as long as it shows
   const bool lit = asks || !dimAfterS || millis() - usedAt < dimAfterS * 1000u;
-  int target = checking || dark ? 0 : lit ? bright : max(bright / 12, 2);
+  int target = checking || dark ? 0 : lit ? bright : max(bright / 12, 8);  // less can hardly be read
   if (target != current) ledcWrite(PIN_BACKLIGHT, current = target);
 }
 
@@ -4179,7 +4182,7 @@ void bootTask(void *) {
       drawing.ui.boot(t);
     }
     present();
-    if (!boot.pictures++) ledcWrite(PIN_BACKLIGHT, max(brightness * 255 / 100, 8));
+    if (!boot.pictures++) ledcWrite(PIN_BACKLIGHT, fullLight());
     if (t >= 1) {
       if (vibrate) haptic(EFFECT_ALARM);  // the needle has settled; as strong as a timer, but not with vibration off
       break;
@@ -4243,7 +4246,7 @@ void setup() {
   lcd->fillScreen(0);
   if (!screen.begin(SPI2_HOST, PIN_LCD_CS, 80000000)) Serial.println("DRAW: no memory for the screen");
   screen.turn(usbOnTop);
-  ledcAttach(PIN_BACKLIGHT, 20000, 8);
+  ledcAttach(PIN_BACKLIGHT, LIGHT_HZ, LIGHT_BITS);
   for (uint16_t **f : {&frame, &sideFrame[0], &sideFrame[1], &clockFrame, &tabFrame}) *f = (uint16_t *)ps_malloc(SCREEN * SCREEN * sizeof(uint16_t));
   fadeFrame = (uint16_t *)ps_malloc(SCREEN * SCREEN * 2);
   for (uint16_t *&b : blending.strips) b = (uint16_t *)heap_caps_malloc(STRIP * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
