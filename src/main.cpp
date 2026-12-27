@@ -3076,7 +3076,7 @@ void updateBacklight() {
   const int bright = fullLight();
   const bool asks = ringing || askShown || showNote || talking;  // it wants to be seen, for as long as it shows
   const bool lit = asks || !dimAfterS || millis() - usedAt < dimAfterS * 1000u;
-  int target = checking || dark ? 0 : lit ? bright : max(bright / 12, 8);  // less can hardly be read
+  int target = checking || dark ? 0 : lit ? bright : max(bright / 25, 4);  // less cannot be read
   if (target != current) ledcWrite(PIN_BACKLIGHT, current = target);
 }
 
