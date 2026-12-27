@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "calendar.h"
 #include "font.h"
 #include "font_narrow.h"
 #include "canvas.h"
@@ -633,6 +634,43 @@ class Ui {
       stroke(cx + ux * L, cy + uy * L, cx + ux * (L - 5) + uy * 3.5f, cy + uy * (L - 5) - ux * 3.5f, 1.1f, dim);
     }
   }
+  // A tap on the date opens the calendar.
+  static bool dateHit(int x, int y) { return y > 36 && y <= 98 && abs(x - SCREEN / 2) < 120; }
+
+  // The months one under the other, moved by a finger or the ring; what leaves the middle fades. scroll: months from the one of today, 0.
+  // now: the local time.
+  static constexpr int MONTH_STEP = 240, MONTHS_EACH_WAY = 1200;
+  void calendar(uint32_t now, float scroll) {
+    static const char *const names[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+    constexpr int TOP = 108, BOTTOM = 288, COLUMN = 38;  // the middles of the first and the last row, and from one day to the next
+    clear();
+    int today;
+    const int current = Month::indexOf(now, today), nearest = lroundf(scroll);
+    const Month shown = Month::at(current + nearest);
+    char title[24];
+    snprintf(title, sizeof title, "%s %d", names[shown.month - 1], shown.year);
+    topTitle(title, mix(0, WHITE, lroundf(255 * (1 - fminf(1, 2 * fabsf(scroll - nearest))))));
+    for (int i = 0; i < 7; i++) {
+      const char day[2] = {"SMTWTFS"[i], 0};
+      centeredAt(kTiny, SCREEN / 2 + (i - 3) * COLUMN, 82, day, LAVENDER);
+    }
+    for (int m = nearest - 1; m <= nearest + 1; m++) {
+      const Month month = Month::at(current + m);
+      const float top = TOP + (m - scroll) * MONTH_STEP, row = month.rows() > 5 ? 36 : 43;  // most need five rows, which then have more room
+      for (int d = 1; d <= month.days; d++) {
+        const int at = month.first + d - 1, x = SCREEN / 2 + (at % 7 - 3) * COLUMN;
+        const float y = top + at / 7 * row, out = fmaxf(TOP - y, y - BOTTOM) / 26;  // how far it has left
+        if (out >= 1) continue;
+        const int seen = lroundf(255 * (1 - fmaxf(0, out)));
+        const bool isToday = !m && d == today;
+        if (isToday) disc(x, y, 17, mix(0, CORAL, seen));
+        char number[4];
+        snprintf(number, sizeof number, "%d", d);
+        centeredAt(kSmall, x, lroundf(y + 7.5f), number, isToday ? mix(0, INK, seen) : mix(0, WHITE, seen));
+      }
+    }
+  }
+
   // Now in the top half; under it two pages side by side, moved by a finger: the rest of today, and the next days.
   // slide: 0 today, 1 the days, or between them. now: see Hours.
   static constexpr int FORECAST_TOP = 214;  // the pages are below this

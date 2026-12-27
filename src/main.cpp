@@ -142,6 +142,11 @@ bool tabReady = false;
 uint32_t tabAt = 0;
 int awaySign = 0;  // the only way it may go: -1 left, 1 right, 0 either
 bool forecastView = false;  // so is the forecast
+bool calendarView = false;  // and the calendar
+int calendarMonth = 0;      // months from the one of today
+float calendarScroll = 0;
+Glide calendarGlide;
+bool overClock() { return timerView || forecastView || calendarView; }  // one of them is
 struct {  // how quickly the forecast is drawn, for tests: its pages moving, and only its icons
   struct Times {
     uint32_t count = 0, us = 0, most = 0, late = 0;  // late: longer than a 60th of a second from one picture to the next
@@ -2031,7 +2036,7 @@ void parseLine(char *line) {
     timerRun(timerTotalS = min(seconds, TIMER_MAX_S));
     sliding = false;
     panel = PANEL_NONE;
-    page = PAGE_HOME, timerView = true, forecastView = false;
+    page = PAGE_HOME, timerView = true, forecastView = calendarView = false;
     showVolume = showNote = false;
     lastActivity = millis();
     dirty = true;
@@ -2202,6 +2207,8 @@ void parseLine(char *line) {
   } else if (!strncmp(line, "FORECAST ", 9)) {  // for testing: opens the forecast on one of its pages; with -1 the clock
     page = PAGE_HOME, forecastView = line[9] != '-', forecastPage = line[9] == '1', dirty = true;
     Serial.printf("HOURS %d, feels %s, humidity %s, pictures drawn %lu\n", hours.count, hours.feels, hours.humidity, (unsigned long)pictures);
+  } else if (!strncmp(line, "CALENDAR ", 9)) {  // for testing: opens it, that many months from now; with x the clock
+    page = PAGE_HOME, calendarView = line[9] != 'x', forecastView = timerView = false, calendarMonth = atoi(line + 9), dirty = true;
   } else if (!strcmp(line, "RESTART")) {  // for testing
     ESP.restart();
   } else if (!strncmp(line, "FIND ", 5)) {  // for testing: search for a place as the Location menu does
@@ -2531,6 +2538,7 @@ void drawPage(uint16_t *into, int p) {
     ui.menu(alarmScroll, "", rows, alarms.count + 1, memoRevealNow, true);
   } else if (p == PAGE_HOME && timerView)
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
+  else if (p == PAGE_HOME && calendarView) ui.calendar(epochNow() + net.zoneSeconds(), calendarScroll);
   else if (p == PAGE_HOME && forecastView) ui.animMs = millis(), wall.windDeg = windDegrees(wall.wind), ui.forecast(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, net.is24Hour(), forecastSlide);
   else if (p == PAGE_CLAUDE) {
     const Claude &c = *claude;
@@ -2727,7 +2735,7 @@ void drawPage(uint16_t *into, int p) {
   else if (p == PAGE_HOME) wall.windDeg = windDegrees(wall.wind), ui.clock(wall, timerTotalS ? timerSeconds() : -1, timerTotalS, timerRunning, showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0) ? &usage : nullptr),
       ui.linkSymbols(power.external, usbUp && !useLan(), ble.connected(), (unread > 0) + (claude->count(2) > 0), showUsage && (usage.fiveHour >= 0 || usage.sevenDay >= 0), wifiSign());
   else ui.stats(stats);
-  if ((p != PAGE_SETTINGS || flow == FLOW_NONE) && !(p == PAGE_HOME && timerView)) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS, p == PAGE_HOME && !forecastView && !timerView ? claude->count(2) : 0, p == PAGE_HOME && forecastView);
+  if ((p != PAGE_SETTINGS || flow == FLOW_NONE) && !(p == PAGE_HOME && (timerView || calendarView))) ui.topLine(unread, haveData && p == PAGE_STATS ? wall.time : "", p == PAGE_STATS, p == PAGE_HOME && !overClock() ? claude->count(2) : 0, p == PAGE_HOME && forecastView);
 }
 
 void drawPanel(uint16_t *into, Panel which) {
@@ -2751,7 +2759,7 @@ int viewNow(bool over = true) {  // over: with what comes over a page
   if (panel) return 10 + panel + (panel == PANEL_QUICK ? adjusting ? 10 : noteOpen ? 20 : 0 : 0);
   if (over && showVolume) return 4;
   int part = 0;
-  if (page == PAGE_HOME) part = timerView ? alarmEditing ? 3 : alarmTab ? 2 : 1 : forecastView ? 4 : 0;
+  if (page == PAGE_HOME) part = timerView ? alarmEditing ? 3 : alarmTab ? 2 : 1 : forecastView ? 4 : calendarView ? 5 : 0;
   else if (page == PAGE_CLAUDE) part = talking ? 9 : claudeView != CV_TALK ? claudeView : claude->hasText() && claude->state != Claude::PROBLEM ? 8 : 0;
   else if (page == PAGE_SETTINGS) part = flow == FLOW_NONE || listFlow() ? 0 : 1 + flow;
   else if (page == PAGE_MEMO) part = memoView;
@@ -2917,10 +2925,10 @@ void drawClockUnder(uint16_t *into) {
     alarmEditing = true;
     return;
   }
-  const bool forecast = forecastView, timer = timerView;
-  forecastView = timerView = false;
+  const bool forecast = forecastView, timer = timerView, calendar = calendarView;
+  forecastView = timerView = calendarView = false;
   drawPage(into, PAGE_HOME);
-  forecastView = forecast, timerView = timer;
+  forecastView = forecast, timerView = timer, calendarView = calendar;
 }
 
 void drawTab() {  // the alarms while the timer is shown, or the timer
@@ -2957,7 +2965,7 @@ void slideFinish() {
     else if (slideTarget != 0 && timerView && awayTo == AWAY_TAB) alarmTab = !alarmTab, std::swap(frame, tabFrame);  // that one now holds what was left
     else if (slideTarget != 0 && timerView && awayTo == AWAY_LIST) alarmEditing = false, clockUnderReady = false;
     else if (slideTarget != 0 && page == PAGE_CLAUDE) claudeBack();
-    else if (slideTarget != 0) forecastView = timerView = cameraReview = false;  // away: the clock (or the camera) is what is left
+    else if (slideTarget != 0) forecastView = timerView = calendarView = cameraReview = false;  // away: the clock (or the camera) is what is left
     if (slideToPage) page = slidePage, slideToPage = false, clockUnderReady = false;
     slideSideways = false;
     sliding = false;
@@ -3192,7 +3200,7 @@ bool readTouch(bool &down, int &x, int &y, float &vx, float &vy) {  // vx, vy: p
 // The ring on a top level screen with no computer connected turns the pages: the next one (or the one before) slides in from the side.
 bool ringTurnsPages() {
   if (linkUp || panel || sliding || covered()) return false;
-  if (page == PAGE_HOME) return !timerView && !forecastView;
+  if (page == PAGE_HOME) return !overClock();
   if (page == PAGE_DICE) return true;
   if (page == PAGE_MEMO) return memoView == MV_RECORD && !memoBusy;
   return false;
@@ -3395,6 +3403,7 @@ ShownList shownList() {
     if (noteOpen) l = {&noteLineTop, &noteLineScroll, &noteLineGlide, 0, range, Ui::READ_STEP, false};
     else l = {&noteTop, &noteScroll, &noteGlide, 0, range, Ui::NOTE_STEP};
   } else if (alarmListShown()) l = {&alarmSelected, &alarmScroll, &alarmGlide, 0, alarms.count};
+  else if (page == PAGE_HOME && calendarView) l = {&calendarMonth, &calendarScroll, &calendarGlide, -Ui::MONTHS_EACH_WAY, Ui::MONTHS_EACH_WAY, Ui::MONTH_STEP};
   else if (page == PAGE_CLAUDE && claudeView == CV_LIST) l = {&sessSelected, &sessScroll, &sessGlide, 0, sessRows() - 1};
   else if (page == PAGE_CLAUDE && claudeView == CV_SESSION) l = {&histTop, &histScroll, &histGlide, 0, Ui::scrollRange(claude->history.lineCount, Ui::READ_LINES), Ui::READ_STEP, false};
   else if (page == PAGE_CLAUDE && claudeView != CV_TALK) return l;
@@ -3595,7 +3604,7 @@ void pollTouch() {
           forecastBase = forecastSlide;
           forecastGlide = Glide();
           forecastGlide.held = true;
-        } else if (panel ? panel == PANEL_QUICK && noteOpen : (page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview) || (page == PAGE_CLAUDE && claudeView != CV_TALK)) {
+        } else if (panel ? panel == PANEL_QUICK && noteOpen : (page == PAGE_HOME && overClock()) || (page == PAGE_CAMERA && cameraReview) || (page == PAGE_CLAUDE && claudeView != CV_TALK)) {
           drag = DRAG_AWAY;  // swipe it off, either way, to the clock (or the notifications)
           dragX = x;
           const bool right = x > startX;
@@ -3671,9 +3680,13 @@ void pollTouch() {
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_LIST) {  // let go: it flies on if that was a flick, and stops on an entry
-      if (const ShownList l = shownList(); l.glide && l.glide->held)
-        *l.selected = l.glide->release(*l.scroll, millis() - listMovedAt > 80 ? 0 : -vy / l.step, l.first, l.last, millis());
-      listGlide.held = settingsGlide.held = memoGlide.held = readGlide.held = histGlide.held = askGlide.held = noteGlide.held = noteLineGlide.held = alarmGlide.held = false;
+      if (const ShownList l = shownList(); l.glide && l.glide->held) {
+        const float v = millis() - listMovedAt > 80 ? 0 : -vy / l.step;
+        *l.selected = l.glide->release(*l.scroll, v, l.first, l.last, millis());
+        const int from = lroundf(listBase);
+        if (l.glide == &calendarGlide && *l.selected == from && fabsf(v) > 1 && (*l.scroll - from) * v > 0) *l.selected = constrain(from + (v > 0 ? 1 : -1), l.first, l.last);  // a short swipe is a month as well
+      }
+      listGlide.held = settingsGlide.held = memoGlide.held = readGlide.held = histGlide.held = calendarGlide.held = askGlide.held = noteGlide.held = noteLineGlide.held = alarmGlide.held = false;
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_MEMO) {
@@ -3746,7 +3759,7 @@ void pollTouch() {
         }
         lastActivity = millis();
         dirty = true;
-      } else if (page == PAGE_HOME && !forecastView && !timerView && claude->count(2) && startY < 52 && abs(startX - 180) < 60) {
+      } else if (page == PAGE_HOME && !overClock() && claude->count(2) && startY < 52 && abs(startX - 180) < 60) {
         page = PAGE_CLAUDE;  // the count of the sessions that wait: to the list
         claudeView = CV_LIST;
         sessSelected = usageRow(), sessScroll = sessSelected, sessGlide = Glide();
@@ -3754,10 +3767,16 @@ void pollTouch() {
         haptic(EFFECT_TICK);
         lastActivity = millis();
         dirty = true;
-      } else if (page == PAGE_HOME && !forecastView) {
+      } else if (page == PAGE_HOME && !forecastView && !calendarView) {
         if ((haveData || net.timeReady()) && Ui::timeHit(startX, startY)) {
           showVolume = false;
           timerView = true, alarmTab = alarmEditing = false;
+          lastActivity = millis();
+          dirty = true;
+        } else if (epochNow() && Ui::dateHit(startX, startY)) {
+          showVolume = false;
+          calendarView = true;
+          calendarMonth = 0, calendarScroll = 0, calendarGlide = Glide();
           lastActivity = millis();
           dirty = true;
         } else if ((haveData || net.timeReady()) && Ui::weatherHit(wall, startX, startY)) {
@@ -4519,7 +4538,7 @@ void loop() {
   if (computer != linkUp || phone != phoneUp || ble.takeChange()) dirty = true;
   linkUp = computer;
   phoneUp = phone;
-  if (!pageShown(page) && !sliding && !panel) page = PAGE_HOME, forecastView = timerView = scrubView = false, dirty = true;  // its page went with the connection
+  if (!pageShown(page) && !sliding && !panel) page = PAGE_HOME, forecastView = timerView = calendarView = scrubView = false, dirty = true;  // its page went with the connection
   if (showVolume && !linkUp && !(page == PAGE_MEMO)) showVolume = false, dirty = true;
   if (!pageShown(page) && !sliding) {  // the computer went away: its pages go with it
     page = PAGE_HOME;
@@ -4574,6 +4593,12 @@ void loop() {
       steps = 0;
       showNote = false;
       lastActivity = millis();
+    } else if (page == PAGE_HOME && calendarView) {
+      calendarMonth = calendarGlide.turn(calendarMonth + Ui::MONTHS_EACH_WAY, steps, 2 * Ui::MONTHS_EACH_WAY + 1) - Ui::MONTHS_EACH_WAY;
+      steps = 0;
+      showNote = false;
+      lastActivity = millis();
+      dirty = true;
     } else if (page == PAGE_HOME && timerView && alarmTab) {
       if (alarmEditing) alarmTurn(steps);
       else alarmSelected = alarmGlide.turn(alarmSelected, steps, alarms.count + 1), memoRevealed = false;
@@ -4658,7 +4683,7 @@ void loop() {
     brightnessChangedAt = 0;
   }
   if (panel != PANEL_QUICK) adjusting = false;
-  if (page != PAGE_HOME) timerView = forecastView = false;
+  if (page != PAGE_HOME) timerView = forecastView = calendarView = false;
   if (!timerView) alarmTab = alarmEditing = tabReady = false;
   if (!sliding) {  // what the next swipe most likely shows
     setAway(timerView && alarmEditing ? AWAY_LIST : AWAY_CLOCK);
@@ -4755,7 +4780,7 @@ void loop() {
     netCheckedAt = millis();
     if (usageKnown.show(epochNow(), usage)) {
       clockUnderReady = false;
-      if (page == PAGE_HOME && !forecastView && !timerView && !showVolume) dirty = true;
+      if (page == PAGE_HOME && !overClock() && !showVolume) dirty = true;
     }
     if (!usageSaved && (!usageSavedAt || !haveData || millis() - usageSavedAt > 10 * 60000)) {  // seldom: the memory wears
       settings.putBytes("usageLast", &usageKnown, sizeof usageKnown);
@@ -4828,6 +4853,7 @@ void loop() {
     const uint32_t steps = Ui::forecastSteps(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, forecastSlide, millis());
     if (steps != shown) shown = steps, dirty = true;
   }
+  if (calendarGlide.step(calendarScroll, calendarMonth, millis()) && page == PAGE_HOME && calendarView && !panel) dirty = true;
   if (forecastGlide.step(forecastSlide, forecastPage, millis()) && page == PAGE_HOME && forecastView && !panel) dirty = true;
   if (readGlide.step(readScroll, readTop, millis()) && page == PAGE_CLAUDE && !panel) dirty = true;
   if (askGlide.step(askScroll, askTop, millis()) && askShown) dirty = true;
@@ -4873,7 +4899,7 @@ void loop() {
   if (listLift != 0 && liftGlide.step(listLift, 0, millis())) dirty = true;
   if (!showVolume || volumeRing < 0 || volume < 0) volumeRing = volume, volumeGlide = Glide();
   else if (volumeGlide.step(volumeRing, volume, millis())) dirty = true;
-  const bool clockShown = page == PAGE_HOME && !forecastView && !timerView && !panel && !sliding && !showVolume && !showNote && !covered();
+  const bool clockShown = page == PAGE_HOME && !overClock() && !panel && !sliding && !showVolume && !showNote && !covered();
   if (strcmp(timeWas, wall.time)) {
     if (clockShown && timeWas[0] && wall.time[0]) strlcpy(rollFrom, timeWas, sizeof rollFrom), rollAt = millis() | 1;
     strlcpy(timeWas, wall.time, sizeof timeWas);
@@ -4945,7 +4971,7 @@ void loop() {
   static ClaudeView viewWas = CV_TALK;
   if (claudeView != viewWas) viewWas = claudeView, clockUnderReady = false;
   const bool claudeOver = page == PAGE_CLAUDE && claudeView != CV_TALK && !talking;
-  if (!noteOpen && !forecastView && !timerView && !cameraReview && !slideToPage && !claudeOver) clockUnderReady = false;  // drawn afresh each time one of them opens
+  if (!noteOpen && !overClock() && !cameraReview && !slideToPage && !claudeOver) clockUnderReady = false;  // drawn afresh each time one of them opens
   if (checking) {  // nothing is drawn: the screen is off
   } else if (dirty && !sliding && !edgeTouch) {
     dirty = false;
@@ -4963,7 +4989,7 @@ void loop() {
     frameMs = millis() - now;
   } else if (fadeAt && !sliding) {
     fadeDraw();
-  } else if (!sliding && !dirty && !edgeTouch && (panel ? noteOpen : (page == PAGE_HOME && (forecastView || timerView)) || (page == PAGE_CAMERA && cameraReview) || claudeOver) && !showVolume && !ringing &&
+  } else if (!sliding && !dirty && !edgeTouch && (panel ? noteOpen : (page == PAGE_HOME && overClock()) || (page == PAGE_CAMERA && cameraReview) || claudeOver) && !showVolume && !ringing &&
              (!clockUnderReady || strcmp(clockUnderTime, wall.time) || ((timerView || claudeOver) && millis() - clockUnderMs > 5000))) {
     // Idle: draw the clock that is revealed when this is swiped away, so the swipe can follow the finger straight away.
     drawClockUnder(clockFrame);

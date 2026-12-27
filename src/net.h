@@ -16,6 +16,7 @@
 #include <mbedtls/platform.h>
 #include <sys/time.h>
 #include <time.h>
+#include "calendar.h"
 #include "ui.h"
 
 enum NetState { NET_OFF, NET_NO_NETWORK, NET_CONNECTING, NET_ONLINE, NET_FAILED };
@@ -493,12 +494,6 @@ class Net {
   }
 
   // Days from 1970 to a date.
-  static uint32_t daysTo(int y, int m, int d) {
-    y -= m <= 2;
-    const int era = y / 400, year = y - era * 400, day = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-    return era * 146097 + year * 365 + year / 4 - year / 100 + day - 719468;
-  }
-
   struct BigMemory : ArduinoJson::Allocator {  // the slower kind, there is plenty of it
     void *allocate(size_t n) override { return ps_malloc(n); }
     void deallocate(void *p) override { free(p); }
