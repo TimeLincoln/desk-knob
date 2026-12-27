@@ -22,7 +22,7 @@ touch or turn it, or an alarm or the timer rings; with a cable in, only the scre
 | **Voice memo**: hold the button to record, let go to save | volume | the "memos" text at the bottom opens the list; tap a memo to play it, drag it left to show a red delete button and tap that to delete it |
 | **Camera**, while a phone is connected over Bluetooth: its shutter, with a timer | volume | the big button takes the photo; with the Android app the picture then shows on the knob |
 | **Claude**, once it is set up: hold the button and ask | scroll the answer | the bottom of the page opens your sessions and usage limits |
-| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage, volume control, links, computers, Bluetooth, speaker, battery, screen timeout | scroll the list (or drag it) | change the one in the middle |
+| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage, volume control, links, computers, Bluetooth, speaker, battery, auto-dim, screen timeout | scroll the list (or drag it) | change the one in the middle |
 
 Turning the ring brings up a volume screen with a PC icon; tap it to mute. While a memo plays (or in the memo list) the ring is
 the headphone volume instead, with a headphones icon. Brightness, vibration and the rest are in the swipe-down screen.
@@ -32,7 +32,10 @@ Tiny symbols above the clock's date show a cable (bolt), a USB link and a Blueto
 crossed out Wi-Fi sign when there is neither of those nor Wi-Fi. The battery's level can only be read with the cable
 out: while plugged in, Settings shows the last level seen, and the board does not say when charging is done.
 
-On battery the knob goes to sleep after the screen timeout in Settings (5 minutes unless you change it): the screen and all its links are off,
+The screen dims once the knob has not been touched or turned for a minute, or as long as Auto-dim in Settings says, whatever the PC sends in
+the meantime. A notification, a question from Claude or an alarm lights it while it shows.
+
+On battery the knob goes to sleep after the screen timeout in Settings (5 minutes unless you change it) without a touch or a turn: the screen and all its links are off,
 except that every 15 minutes it turns its radios on for some seconds, with the screen off, to set its clock and fetch the weather, the Claude
 usage and the new notifications that still show on a Linux PC on the same network (it vibrates once if there are any). A touch or a turn of the ring wakes it, and so do an alarm, the timer and plugging it in.
 

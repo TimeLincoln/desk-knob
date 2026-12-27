@@ -699,7 +699,7 @@ class Claude:
 class Device:
     """The knob's own settings, Wi-Fi and Bluetooth, as it reports them. The settings app asks ("device", "set NAME<tab>VALUE") and reads
     the answer from knob_config.DEVICE."""
-    NAMES = "time24|fahrenheit|usbtop|usage|volume|notify|btfirst|links|place|wifi|scan|bt|pairing|btphone|unbond|sleep|alarmdel|alarm"
+    NAMES = "time24|fahrenheit|usbtop|usage|volume|notify|btfirst|links|place|wifi|scan|bt|pairing|btphone|unbond|sleep|dim|alarmdel|alarm"
 
     def __init__(self, send):
         self.send = send

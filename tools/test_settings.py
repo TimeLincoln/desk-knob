@@ -57,10 +57,12 @@ feed(report(0, 1, "", ["CFG alarm\t1 07:30 1 31\tGet up", "CFG alarm\t2 21:00 0 
 assert not sent and knob_config.load()["alarms"] == []
 assert knob_config.alarms(knob_config.load(), knob_config.device()) == [{"id": 1, **mine[0]}, {"id": 2, **mine[1]}]
 assert d.command("set alarm\t2 21:15 1 64 Bins") and d.command("set alarmdel\t1") and sent == ["SET alarm\t2 21:15 1 64 Bins\n", "SET alarmdel\t1\n"], sent
-feed(report(0, 1, "", ["CFG sleep\t600\t1"]))
-assert knob_config.SLEEP[knob_config.sleep_choice(knob_config.device()["settings"])] == (600, "10 minutes") and knob_config.sleep_choice({}) == 3
+feed(report(0, 1, "", ["CFG sleep\t600\t1", "CFG dim\t30\t1"]))
+got = knob_config.device()["settings"]
+assert [knob_config.WAITS[knob_config.wait_choice(got, name)][0] for name in ("sleep", "dim")] == [600, 30]
+assert [knob_config.WAITS[knob_config.wait_choice({}, name)][0] for name in ("sleep", "dim")] == [300, 60]
 sent.clear()
-assert d.command("set sleep\t0") and sent == ["SET sleep\t0\n"], sent
+assert d.command("set sleep\t0") and d.command("set dim\t120") and sent == ["SET sleep\t0\n", "SET dim\t120\n"], sent
 # Notifications: which are new, and which were closed on the computer
 import json  # noqa: E402
 n = knob_stats.Notifications.__new__(knob_stats.Notifications)
