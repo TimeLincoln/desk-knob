@@ -52,7 +52,7 @@ constexpr int PIN_SCL = 12;
 constexpr int PIN_LCD_CS = 14, PIN_LCD_SCK = 13, PIN_LCD_RST = 21, PIN_BACKLIGHT = 47;
 constexpr int PIN_LCD_D0 = 15, PIN_LCD_D1 = 16, PIN_LCD_D2 = 17, PIN_LCD_D3 = 18;
 constexpr int PIN_BATTERY = 1;  // half the battery's voltage
-constexpr uint8_t WAKERS[] = {PIN_TOUCH_INT, PIN_KNOB_CW, PIN_KNOB_CCW};  // what wakes it from its sleep
+constexpr uint8_t WAKERS[] = {PIN_TOUCH_INT, PIN_KNOB_CW, PIN_KNOB_CCW};  // what sleep may have set up; only a touch wakes it now, the ring did before
 constexpr uint8_t TOUCH_ADDR = 0x15;   // CST816
 constexpr uint8_t HAPTIC_ADDR = 0x5A;  // DRV2605
 
@@ -4332,7 +4332,7 @@ int readBattery() {
   return sum / 16;
 }
 
-bool usedNow() { return touchNow.down || knobSteps.load() != 0; }
+bool touched() { return touchNow.down || touchNow.sawDown; }  // what wakes it: the ring is too easily bumped
 
 void screenOn() {
   usedAt = millis();
@@ -4368,10 +4368,10 @@ void sleepNow() {
   speaker.sleep();
   if (lan.linked()) lan.send("SLEEP"), delay(150);  // the computer keeps the notifications from here on
   net.sleep(true);
-  while (!net.asleep() && !usedNow() && millis() - began < 15000) delay(10);  // a page being fetched is let finish
-  bool off = net.asleep() && !usedNow();
-  nap.why = "touched or turned";
-  if (!net.asleep() && !usedNow()) nap.failed++, nap.why = "the Wi-Fi did not stop";
+  while (!net.asleep() && !touched() && millis() - began < 15000) delay(10);  // a page being fetched is let finish
+  bool off = net.asleep() && !touched();
+  nap.why = "touched";
+  if (!net.asleep() && !touched()) nap.failed++, nap.why = "the Wi-Fi did not stop";
   if (off && !ble.sleep()) off = false, nap.failed++, nap.why = "the Bluetooth did not stop";
   if (!wasOff) screen.command(0x28), screen.command(0x10), screen.wait();
   bool look = false;
@@ -4382,7 +4382,7 @@ void sleepNow() {
     xSemaphoreTake(i2cLock, portMAX_DELAY);  // the touch task waits
     for (const int pin : {PIN_TOUCH_INT, PIN_TOUCH_RST, PIN_KNOB_CW, PIN_KNOB_CCW, PIN_SDA, PIN_SCL, PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_RST, PIN_BACKLIGHT, Speaker::PIN_TX}) gpio_sleep_sel_dis((gpio_num_t)pin);  // they stay as they are
     gpio_intr_disable((gpio_num_t)PIN_TOUCH_INT);
-    for (const uint8_t pin : WAKERS) gpio_wakeup_enable((gpio_num_t)pin, GPIO_INTR_LOW_LEVEL);
+    gpio_wakeup_enable((gpio_num_t)PIN_TOUCH_INT, GPIO_INTR_LOW_LEVEL);
     esp_sleep_enable_gpio_wakeup();
     const uint32_t start = millis();
     nap.stopMs = start - began;
@@ -4396,8 +4396,7 @@ void sleepNow() {
       esp_sleep_enable_timer_wakeup(most * 1000ull);
       const esp_err_t failed = esp_light_sleep_start();
       nap.looks++;
-      const bool touched = std::any_of(std::begin(WAKERS), std::end(WAKERS), [](uint8_t pin) { return digitalRead(pin) == LOW; });
-      if (failed ? touched : esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) nap.why = "touched or turned";
+      if (failed ? digitalRead(PIN_TOUCH_INT) == LOW : esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO) nap.why = "touched";
       else if (timerRunning && !timerSeconds()) nap.why = "the timer";
       else if (alarmAt && epochNow() >= alarmAt) nap.why = "an alarm";
       else if (napTestEnd && (int32_t)(millis() - napTestEnd) >= 0) nap.why = "the test is over";
@@ -4437,8 +4436,8 @@ void sleepNow() {
 
 // While it checks for news: whether it is used, or has it all.
 void checkTick() {
-  if (usedNow() || ringing || (!napTestEnd && (power.external || usbUp))) {
-    nap.why = ringing ? "an alarm" : usedNow() ? "touched or turned, at a check" : "a cable";
+  if (touched() || ringing || (!napTestEnd && (power.external || usbUp))) {
+    nap.why = ringing ? "an alarm" : touched() ? "touched, at a check" : "a cable";
     return screenOn();
   }
   const uint32_t now = millis(), taken = now - checkAt;
@@ -4454,15 +4453,16 @@ void checkTick() {
 }
 
 void loop() {
-  if (usedNow() || touchNow.sawDown || fingerDown) usedAt = millis();
+  if (dark || checking) knobSteps = 0;  // the ring does nothing while the screen is off
+  if (touched() || fingerDown || knobSteps) usedAt = millis();
   if (sleepAskedAt && !touchNow.down && !fingerDown && !sliding && millis() - sleepAskedAt > 250) {  // the finger is off it
     sleepAskedAt = 0, knobSteps = 0;
     panel = PANEL_NONE, dirty = dark = true;
     updateBacklight();
-  } else if (dark && (usedNow() || touchNow.sawDown || ringing)) {
+  } else if (dark && (touched() || ringing)) {
     dark = false, dirty = true;
     lastActivity = millis();
-    wokeAt = millis() | 1, wakeTouch = !ringing;  // the touch or turn does nothing else
+    wokeAt = millis() | 1, wakeTouch = !ringing;  // the touch does nothing else
     knobSteps = 0;
   }
   if (checking) checkTick();

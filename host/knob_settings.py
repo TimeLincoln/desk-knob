@@ -314,7 +314,7 @@ class Window(Adw.PreferencesWindow):
         group.add(volume)
         self.wait_rows = {}
         for name, title, subtitle in (("dim", "Auto-dim", "The screen dims when the knob has not been touched or turned for this long, whatever the computer sends it"),
-                                      ("sleep", "Screen timeout", "On battery the knob then sleeps, off every link, until it is touched or turned or an alarm rings")):
+                                      ("sleep", "Screen timeout", "On battery the knob then sleeps, off every link, until the screen is touched or an alarm rings")):
             row = self.wait_rows[name] = Adw.ComboRow(title=title, subtitle=subtitle, model=Gtk.StringList.new([text for _, text in knob_config.WAITS]))
             row.connect("notify::selected", lambda r, _, name=name: self.showing or self.set_device(name, knob_config.WAITS[r.get_selected()][0]))
             group.add(row)

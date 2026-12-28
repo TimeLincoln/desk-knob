@@ -10,7 +10,7 @@ Bluetooth, plays on a Bluetooth speaker, and lets you talk to Claude.
 
 The ring is the volume. Swipe up for the page menu, and down for your notifications: turn or drag to go through them, tap one to read it,
 swipe it to the left to delete it. The buttons under them are brightness, vibration, quiet mode and sleep. Sleep turns the knob off until you
-touch or turn it, or an alarm or the timer rings; with a cable in, only the screen goes off. Taps and the ring on each page:
+touch the screen, or an alarm or the timer rings; with a cable in, only the screen goes off. Taps and the ring on each page:
 
 | Page | Ring | Tap |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ the meantime. A notification, a question from Claude or an alarm lights it while
 
 On battery the knob goes to sleep after the screen timeout in Settings (5 minutes unless you change it) without a touch or a turn: the screen and all its links are off,
 except that every 15 minutes it turns its radios on for some seconds, with the screen off, to set its clock and fetch the weather, the Claude
-usage and the new notifications that still show on a Linux PC on the same network (it vibrates once if there are any). A touch or a turn of the ring wakes it, and so do an alarm, the timer and plugging it in.
+usage and the new notifications that still show on a Linux PC on the same network (it vibrates once if there are any). A touch on the screen wakes it, the ring does not; so do an alarm, the timer and plugging it in.
 
 Battery in Settings opens its status, charge level, voltage, time on battery, use an hour and time left (the last two after ten minutes on
 battery).
