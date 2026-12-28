@@ -110,6 +110,9 @@ struct Claude {
   }
   void clearText() { heard[0] = answer[0] = note[0] = 0, lineCount = 0, state = IDLE; }
 
+  // KP and KW are used twice: for an answer read aloud, and for what a session asks permission for. Only the latter has tabs.
+  static bool isSound(const char *line) { return (line[1] == 'P' || line[1] == 'W') && !strchr(line, '\t'); }
+
   // Takes a line that starts with K; the return says what is new.
   enum News { NOTHING, STATE, TEXT_NEW, TEXT_MORE, ASKS, LIST, AGENT, HISTORY, NOTE };
   News line(char *line) {

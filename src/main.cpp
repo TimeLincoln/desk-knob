@@ -1248,7 +1248,7 @@ void readLine(const char *line) {  // KP <rate>, KP end <blocks>, KP 0 (it can't
 }
 
 void claudeLine(char *line) {
-  if (line[1] == 'P' || line[1] == 'W') return readLine(line);
+  if (Claude::isSound(line)) return readLine(line);
   const bool busy = claude->state == Claude::THINKING || claude->state == Claude::WORKING;
   if (line[1] == 'Z' && agentChosen) settings.putBool("agent", agentChosen = false);
   const Claude::News news = claude->line(line);

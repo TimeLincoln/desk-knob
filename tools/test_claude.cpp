@@ -9,6 +9,7 @@ using namespace std;
 static Claude k;
 static Claude::News say(string s) { return k.line(&s[0]); }
 static void ask(string id, string text, int whole = 1) {
+  assert(!Claude::isSound(("KP " + id + "\tsession").c_str()) && !Claude::isSound(("KW " + id + "\twhy").c_str()));
   say("KP " + id + "\tsession\tBash\t" + to_string(whole) + "\t1"), say("KW " + id + "\twhy"), say("KQ " + id + "\t0\t" + text);
 }
 int main() {
@@ -73,5 +74,6 @@ int main() {
   k.offline();
   ask("20000002", "short", 0);
   assert(!k.first()->whole);
+  for (const char *sound : {"KP 22050", "KP end 4", "KP 0", "KP go", "KW 0 *AAAA", "KW 12 AAAA"}) assert(Claude::isSound(sound));
   puts("claude ok");
 }
