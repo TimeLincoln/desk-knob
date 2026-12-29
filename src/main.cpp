@@ -14,6 +14,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <SD_MMC.h>
+#include "storage.h"
 #include <Wire.h>
 #include <Arduino_GFX_Library.h>
 #include <ESP_I2S.h>
@@ -797,6 +798,7 @@ void mountSd() {
   SD_MMC.setPins(4, 3, 5, 6, 42, 2);
   sdReady = SD_MMC.begin("/sdcard", false, false, 20000);
 }
+Storage storage;  // while the computer has the card, sdReady is false
 
 // The weather pictures, from /weather/<line|fill>-<name>.wxi into PSRAM (tools/make_weather.py makes them, tools/sd_put.py copies them).
 void loadWeather() {
@@ -809,6 +811,7 @@ void loadWeather() {
   weatherWhy = "ok";
   for (int style = 1; style < 2; style++) {  // 0 is the outlines, which no page uses now
     for (int i = 0; i < 10; i++) {
+      if ((style ? kWeatherFlat : kWeatherLine)[i].color) continue;  // it is here already
       char path[64];
       snprintf(path, sizeof path, "/weather/%s-%s.wxi", style ? "fill" : "line", names[i]);
       File f = SD_MMC.open(path);
@@ -1380,7 +1383,7 @@ void askAnswer(bool allow) {
 
 void memoStart() {
   if (!sdReady) {
-    memoFail("No card in the slot");
+    memoFail(storage.lent() ? "The PC has the card" : "No card in the slot");
     return;
   }
   if (memoBusy) return;
@@ -1730,7 +1733,7 @@ void playMemo(int index) {
 // "SD" or "SD /folder" from the PC: say what is on the card.
 void sdReport(const char *path) {
   if (!sdReady) {
-    Serial.println("SD: no card, or it could not be mounted (is it FAT32?)");
+    Serial.println(storage.lent() ? "SD: lent to the computer" : "SD: no card, or it could not be mounted (is it FAT32?)");
     return;
   }
   const char *type[] = {"none", "MMC", "SD", "SDHC", "unknown"};
@@ -1769,6 +1772,41 @@ void startPut(const char *args) {
   putLeft = size;
   putSinceAck = 0;
   Serial.println("PUT: go");
+}
+
+// USB storage, in Settings: the card lent to the computer. What stands in the way is told in the row for a few seconds.
+const char *storageNote = "";
+uint32_t storageNoteAt = 0;
+void storageBack() {
+  storage.takeBack();
+  SD_MMC.end();  // what it knew of the card is old
+  mountSd();
+  loadWeather();
+  memoCountFiles();
+  dirty = true;
+}
+const char *storageProblem() {
+  if (storage.lent()) return storage.inUse() ? "Eject on the PC first" : nullptr;
+  if (!usbUp) return "Plug into a PC first";
+  if (memoBusy || playBusy || putFile || memoSending) return "Card is busy";
+  if (!sdReady) SD_MMC.end(), mountSd();  // one that was put in since
+  return sdReady ? nullptr : "No card";
+}
+void storageSwitch() {
+  const char *problem = storageProblem();
+  if (problem) storageNote = problem, storageNoteAt = millis();
+  else if (storage.lent()) storageNote = "", storageBack();
+  else if (storage.lend()) storageNote = "", sdReady = false;
+  else storageNote = "Can't share this card", storageNoteAt = millis();
+  dirty = true;
+}
+const char *storageText() { return storageNote[0] ? storageNote : !storage.lent() ? "Off" : storage.inUse() ? "On, in use" : "On"; }
+void storageTick() {
+  if (storageNote[0] && millis() - storageNoteAt > 3000) storageNote = "", dirty = true;
+  static bool used = false;
+  if (used != storage.inUse()) used = !used, dirty = true;
+  // ejected there, or unplugged. A computer that sleeps leaves the power on, and keeps the card
+  if (storage.lent() && (storage.wasEjected() || (!usbUp && !power.external))) storageBack();
 }
 
 uint8_t pendingIcon[NOTE_ICON * NOTE_ICON];  // an icon that came ahead of its notification
@@ -1905,7 +1943,10 @@ void parseLine(char *line) {
     playMemo(0);
     return;
   }
-  if (!strcmp(line, "WX")) {
+  if (!strncmp(line, "STORAGE", 7)) {  // for testing: "STORAGE!" is a tap on its row
+    if (line[7] == '!') storageSwitch();
+    Serial.printf("STORAGE lent %d, held %d, moved %u sectors, %s, card %d, memos %d, weather %d\n", storage.lent(), (int)Storage::held, (unsigned)storage.moved(), storageText(), sdReady, memoCount, weatherLoaded);
+  } else if (!strcmp(line, "WX")) {
     Serial.printf("WX: %d of 20 weather pictures loaded (%s), card %s\n", weatherLoaded, weatherWhy, sdReady ? "mounted" : "not mounted");
     return;
   }
@@ -2726,7 +2767,7 @@ void drawPage(uint16_t *into, int p) {
     if (s == NET_ONLINE) snprintf(status, sizeof status, "%s", net.network()), color = MINT;
     else snprintf(status, sizeof status, "%s", s == NET_OFF ? "Off" : s == NET_NO_NETWORK ? "Not set up" : s == NET_CONNECTING ? "Connecting" : "Can't connect");
     (void)color;
-    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), linkOrder[0], !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText(), volumeControl, waitText(sleepAfterS), !speaker.enabled() ? "Off" : speaker.known() ? speaker.name() : "Not set up", waitText(dimAfterS));
+    ui.settings(settingsScroll, status, net.place()[0] ? net.place() : "Automatic", net.fahrenheitUnits(), net.is24Hour(), usbOnTop, showUsage, linkName(), linkKind(), linkOrder[0], !ble.enabled() ? "Off" : ble.connected() ? ble.peer() : ble.bondCount() ? "Not connected" : "Not paired", power.text(), power.percent, power.external, computerText(), volumeControl, waitText(sleepAfterS), !speaker.enabled() ? "Off" : speaker.known() ? speaker.name() : "Not set up", waitText(dimAfterS), storageText());
   } else if (!haveData && p != PAGE_HOME) ui.message("Waiting for PC");
   else if (p == PAGE_MEDIA && scrubView) {
     const Art art = {artReady ? artPixels : nullptr, artW, artH};
@@ -4032,6 +4073,7 @@ void pollTouch() {
               break;
             case 5: settings.putBool("usage", showUsage = !showUsage); clockUnderReady = false; break;
             case Ui::SETTING_VOLUME: setVolumeControl(!volumeControl); break;
+            case Ui::SETTING_STORAGE: storageSwitch(); break;
             case Ui::SETTING_DIM: nextWait("dim", dimAfterS); break;
             case Ui::SETTING_SLEEP: nextWait("sleep", sleepAfterS); break;
             case Ui::SETTING_LINKS:  // which one goes first
@@ -4310,6 +4352,7 @@ void setup() {
   consumer.begin();
   pcKeyboard.begin();
   mouse.begin();
+  storage.begin();
   USB.begin();
   xTaskCreate(knobTask, "knob", 2048, nullptr, 5, nullptr);
   boot.startedMs = millis();
@@ -4321,7 +4364,7 @@ char timeWas[8] = "";  // the time the clock showed last
 
 // The sleep: the screen and the radios go off and the processor stops, its memory kept. Not while it does something, nor with a cable.
 bool canSleep() {
-  return !power.external && power.percent >= 0 && !usbUp && !ringing && !askShown && !showNote && !talking && !memoBusy && !playBusy && !putFile && !speaker.playing() && !speaker.scanning &&
+  return !power.external && power.percent >= 0 && !usbUp && !ringing && !askShown && !showNote && !talking && !memoBusy && !playBusy && !putFile && !storage.lent() && !speaker.playing() && !speaker.scanning &&
          claude->state != Claude::THINKING && claude->state != Claude::WORKING && !ble.pairing() && !net.scanBusy() && !net.easyCode()[0] && !cameraCountEnd && !cameraAsking && !sliding && !fingerDown && flow != FLOW_PAIRCODE;
 }
 bool sleepDue() { return (dark || (sleepAfterS && millis() - usedAt > sleepAfterS * 1000u)) && canSleep(); }
@@ -4475,6 +4518,7 @@ void loop() {
     usbUp = false;
     usbHost[0] = 0;
   }
+  storageTick();
   ble.tick();
   if (!ble.connected()) appUp = false;
   {  // a pairing wants its six digits compared: show them, wherever the knob is

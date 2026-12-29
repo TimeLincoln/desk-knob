@@ -22,7 +22,7 @@ touch the screen, or an alarm or the timer rings; with a cable in, only the scre
 | **Voice memo**: hold the button to record, let go to save | volume | the "memos" text at the bottom opens the list; tap a memo to play it, drag it left to show a red delete button and tap that to delete it |
 | **Camera**, while a phone is connected over Bluetooth: its shutter, with a timer | volume | the big button takes the photo; with the Android app the picture then shows on the knob |
 | **Claude**, once it is set up: hold the button and ask | scroll the answer | the bottom of the page opens your sessions and usage limits |
-| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage, volume control, links, computers, Bluetooth, speaker, battery, auto-dim, screen timeout | scroll the list (or drag it) | change the one in the middle |
+| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage, volume control, links, computers, Bluetooth, speaker, USB storage, battery, auto-dim, screen timeout | scroll the list (or drag it) | change the one in the middle |
 
 Turning the ring brings up a volume screen with a PC icon; tap it to mute. While a memo plays (or in the memo list) the ring is
 the headphone volume instead, with a headphones icon. Brightness, vibration and the rest are in the swipe-down screen.
@@ -61,7 +61,13 @@ python3 tools/make_weather.py        # only if you want to rebuild art/sd/weathe
 .venv/bin/python tools/sd_put.py art/sd/weather /weather
 ```
 
-Without them the weather shows no pictures. The knob has a headphone output (a PCM5100A DAC), which is how memos are played back; it
+Or, without the program: turn on **Settings > USB storage** and copy the files from `art/sd/weather` to a folder `weather` on the card.
+
+**USB storage** lends the card to the computer the knob is plugged into, where it shows up as a drive. Meanwhile the knob can't record or play
+memos. Eject the drive on the computer to give the card back, or unplug the knob; it is off again after a restart. USB is slow here,
+about half a megabyte a second, so use a card reader for large files.
+
+Without the pictures the weather shows none. The knob has a headphone output (a PCM5100A DAC), which is how memos are played back; it
 has no way to tell when headphones are plugged in, so the ring changes headphone volume only while a memo is playing. Listing,
 playing, saving and deleting memos is in the PC settings app too (**Voice memos**): it fetches one from the card when you play it.
 

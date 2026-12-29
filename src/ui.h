@@ -1001,7 +1001,7 @@ class Ui {
 
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
   // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
-  static constexpr int SETTING_COUNT = 14, SETTING_STEP = 62;
+  static constexpr int SETTING_COUNT = 15, SETTING_STEP = 62;
   static constexpr float PRESSED_GROWS = 3, PRESSED_DARKER = 35;  // what is under a finger: pixels on each side, of 255. Both as in LVGL's theme
   // A list that opens rises into its place (lift from 1 to 0), and one that is gone back to comes down (from -1); the outer rows from further.
   float lift = 0;
@@ -1024,11 +1024,11 @@ class Ui {
   }
 
   void settings(float selected, const char *wifi, const char *place, bool fahrenheit, bool clock24, bool usbOnTop, bool usage, const char *link = nullptr, LinkKind linkKind = LINK_NONE, LinkKind linkFirst = LINK_USB, const char *bluetooth = "Not paired",
-                const char *battery = "", int percent = -1, bool external = false, const char *computer = "Automatic", bool volume = true, const char *sleep = "5 minutes", const char *speaker = "Not set up", const char *dim = "1 minute") {
+                const char *battery = "", int percent = -1, bool external = false, const char *computer = "Automatic", bool volume = true, const char *sleep = "5 minutes", const char *speaker = "Not set up", const char *dim = "1 minute", const char *storage = "Off") {
     clear();
     if (link) linkLine(link, linkKind);
-    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Volume control", "Preferred link", "Computer", "Bluetooth", "Speaker", "Battery", "Auto-dim", "Screen timeout"};
-    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", volume ? "On" : "Off", linkFirst == LINK_USB ? "USB first" : linkFirst == LINK_WIFI ? "Wi-Fi first" : "Bluetooth first", computer, bluetooth, speaker, battery, dim, sleep};
+    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Volume control", "Preferred link", "Computer", "Bluetooth", "Speaker", "USB storage", "Battery", "Auto-dim", "Screen timeout"};
+    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", volume ? "On" : "Off", linkFirst == LINK_USB ? "USB first" : linkFirst == LINK_WIFI ? "Wi-Fi first" : "Bluetooth first", computer, bluetooth, speaker, storage, battery, dim, sleep};
     for (int i = 0; i < SETTING_COUNT; i++) {
       const float away = rowAway(i, selected, SETTING_COUNT);
       if (away > 2.4f) continue;
@@ -1482,7 +1482,7 @@ class Ui {
     }
   }
 
-  static constexpr int SETTING_VOLUME = 6, SETTING_LINKS = 7, SETTING_COMPUTER = 8, SETTING_BLUETOOTH = 9, SETTING_SPEAKER = 10, SETTING_BATTERY = 11, SETTING_DIM = 12, SETTING_SLEEP = 13;
+  static constexpr int SETTING_VOLUME = 6, SETTING_LINKS = 7, SETTING_COMPUTER = 8, SETTING_BLUETOOTH = 9, SETTING_SPEAKER = 10, SETTING_STORAGE = 11, SETTING_BATTERY = 12, SETTING_DIM = 13, SETTING_SLEEP = 14;
   // The battery as a ring round the edge: green, then yellow, orange and red as it empties; its percentage stands at the bottom, over
   // the gap. On a cable the level cannot be measured: the ring stays empty.
   void batteryRing(int percent, bool external) {
@@ -1560,7 +1560,7 @@ class Ui {
   }
 
   void settingIcon(int which, int x, int y, float s, uint16_t color) {
-    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf028, 0xf0c1, 0xf108, 0, 0xf001, 0, 0xf042, 0xf186};
+    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf028, 0xf0c1, 0xf108, 0, 0xf001, 0xf7c2, 0, 0xf042, 0xf186};
     if (!codes[which]) {  // the Bluetooth rune: a spine with two arrowheads on the right
       bluetoothRune(x, y, 0.8f * s, color);
       return;
