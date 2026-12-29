@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
     {"speaker setting", 330}, {"speaker known", 331}, {"speaker found", 332}, {"speaker volume", 333},
     {"Clock", 0}, {"sym1", 200}, {"sym2", 201}, {"sym3", 202}, {"bat1", 203}, {"bat2", 204}, {"bat3", 205}, {"bat4", 206}, {"Memo ready", 90}, {"Clock, no usage", 103}, {"n1", 104}, {"n2", 105}, {"n3", 106}, {"v0", 100}, {"v1", 101}, {"v2", 102}, {"s0", 98}, {"s1", 99}, {"l0", 95}, {"p0", 96}, {"p1", 97}, {"m1", 91}, {"m2", 92}, {"m3", 93}, {"m4", 94}, {"Live", 84}, {"LiveScrub", 85}, {"Long", 82}, {"LongScrub", 83}, {"Cold", 80}, {"Hot", 81}, {"Clock, timer running", 1}, {"Clock, limit nearly used", 2}, {"Menu (swipe up)", 3}, {"Menu, other slice", 4},
     {"Swipe down", 5}, {"Brightness", 6}, {"Forecast", 7}, {"Calendar", 950}, {"Calendar, six weeks", 951}, {"Calendar moving", 952}, {"Calendar, short month", 953}, {"Timer", 8}, {"Now playing", 9}, {"Nothing playing", 10},
-    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}, {"forecast days", 240}, {"forecast between", 241}, {"forecast night", 242}, {"Computer", 243}, {"Computers", 244}, {"Computer swiped", 245}, {"Computer moved", 246}, {"Dial dragged", 247}, {"Claude busy", 248}, {"Claude, sessions there", 250}, {"Sessions", 251}, {"Session", 252}, {"Limits", 253}, {"Session stop", 254}, {"Clock, sessions waiting", 260}, {"Clock, and notifications", 261}, {"Clock, PC over Wi-Fi", 262}, {"Clock, Wi-Fi and Bluetooth", 263}, {"Clock, Wi-Fi, notification", 264}, {"Preferred link", 265}, {"Preferred link, dragged", 266}, {"Settings, volume control", 267}, {"Ticker, standing", 268}, {"Ticker, running", 269}, {"Ticker, menu", 270}, {"Ticker, notifications", 271}, {"Ticker, song", 272}, {"Ticker, scrub", 273}, {"Ticker, scrub without cover", 274}, {"Ticker, session", 275}, {"Panel, 85%", 276}, {"Panel, 45%", 277}, {"Panel, 18%", 278}, {"Panel, 6%", 279}, {"Panel, plugged in", 280}, {"Notifications", 281}, {"Notifications, moving", 282}, {"Notifications, further", 283}, {"Notifications, end", 284}, {"Notification, swiped", 285}, {"Notification, open", 286}, {"Boot", 290}, {"Boot 2", 291}, {"Boot 3", 292}, {"Boot 4", 293}, {"Boot, done", 294}, {"Timer", 300}, {"Alarms", 301}, {"Alarms, further", 302}, {"No alarms", 303}, {"Alarm, new", 304}, {"Alarm, set", 305}, {"Alarm swiped", 306}, {"Alarm, every day", 307}, {"Alarm, widest", 308}, {"Screen timeout", 310}, {"Alarm, widest 24", 309}, {"Session history", 320}, {"Sessions, no back", 321}, {"Forecast sun", 920}, {"Forecast night", 921}, {"Forecast rain, unread", 922}, {"Forecast long name", 923}, {"Camera", 940}, {"Pairing", 941}, {"Typing on the PC", 942}, {"Auto-dim", 943}, {"USB storage", 944}};
+    {"PC stats", 11}, {"Scroll", 12}, {"Dice", 13}, {"Dice rolling", 14}, {"Notification", 15}, {"Alarm", 16}, {"Volume", 17}, {"Timer low", 18}, {"Timer paused", 19}, {"Sun", 20}, {"Rain", 21}, {"Night", 22}, {"Snow", 23}, {"wl", 70}, {"kb", 71}, {"kb2", 72}, {"kb3", 73}, {"kb4", 74}, {"kb5", 75}, {"settings", 60}, {"settings2", 61}, {"settings3", 63}, {"settings4", 64}, {"menu6", 62}, {"usage short", 50}, {"usage long", 51}, {"scrub sq", 40}, {"scrub wide", 41}, {"scrub none", 42}, {"scrub live", 43}, {"np bar", 44}, {"all 100", 36}, {"all low", 37}, {"cpu hot", 33}, {"ram hot", 34}, {"gpu hot", 35}, {"stats hot", 31}, {"stats fast", 32}, {"m1", 27}, {"m2", 28}, {"m3", 29}, {"m4", 30}, {"24h", 24}, {"24h timer", 25}, {"24h rain timer", 26}, {"roll", 207}, {"roll2", 208}, {"lift", 209}, {"stale", 210}, {"fading", 211}, {"live", 0}, {"none", 212}, {"none, charging", 213}, {"none, badge", 214}, {"no time", 215}, {"back place", 220}, {"back find", 221}, {"back search", 222}, {"back row", 223}, {"back moving", 224}, {"bounce top", 225}, {"bounce settings", 226}, {"bounce end", 227}, {"claude", 230}, {"claude hears", 231}, {"claude thinks", 232}, {"claude answers", 233}, {"claude ask", 234}, {"claude ask long", 235}, {"forecast days", 240}, {"forecast between", 241}, {"forecast night", 242}, {"Computer", 243}, {"Computers", 244}, {"Computer swiped", 245}, {"Computer moved", 246}, {"Dial dragged", 247}, {"Claude busy", 248}, {"Claude, sessions there", 250}, {"Sessions", 251}, {"Session", 252}, {"Limits", 253}, {"Session stop", 254}, {"Clock, sessions waiting", 260}, {"Clock, and notifications", 261}, {"Clock, PC over Wi-Fi", 262}, {"Clock, Wi-Fi and Bluetooth", 263}, {"Clock, Wi-Fi, notification", 264}, {"Preferred link", 265}, {"Preferred link, dragged", 266}, {"Settings, volume control", 267}, {"Ticker, standing", 268}, {"Ticker, running", 269}, {"Ticker, menu", 270}, {"Ticker, notifications", 271}, {"Ticker, song", 272}, {"Ticker, scrub", 273}, {"Ticker, scrub without cover", 274}, {"Ticker, session", 275}, {"Panel, 85%", 276}, {"Panel, 45%", 277}, {"Panel, 18%", 278}, {"Panel, 6%", 279}, {"Panel, plugged in", 280}, {"Notifications", 281}, {"Notifications, moving", 282}, {"Notifications, further", 283}, {"Notifications, end", 284}, {"Notification, swiped", 285}, {"Notification, open", 286}, {"Boot", 290}, {"Boot 2", 291}, {"Boot 3", 292}, {"Boot 4", 293}, {"Boot, done", 294}, {"Timer", 300}, {"Alarms", 301}, {"Alarms, further", 302}, {"No alarms", 303}, {"Alarm, new", 304}, {"Alarm, set", 305}, {"Alarm swiped", 306}, {"Alarm, every day", 307}, {"Alarm, widest", 308}, {"Screen timeout", 310}, {"Alarm, widest 24", 309}, {"Session history", 320}, {"Sessions, no back", 321}, {"Forecast sun", 920}, {"Forecast night", 921}, {"Forecast rain, unread", 922}, {"Forecast long name", 923}, {"Camera", 940}, {"Pairing", 941}, {"Typing on the PC", 942}, {"Auto-dim", 943}, {"USB storage", 944}, {"Section, settled", 960}, {"Section, 25%", 961}, {"Section, half", 962}, {"Section, 80%", 963}, {"Section, next", 964}};
   // (200 up: the clock's link symbols and the battery setting)
   const int N = sizeof shots / sizeof *shots;
   std::vector<uint8_t> out((size_t)SCREEN * N * SCREEN * 3);
@@ -87,11 +87,12 @@ int main(int argc, char **argv) {
       case 200: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, false, true); break;
       case 201: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, true, true); ui.topLine(3, ""); break;
       case 202: ui.clock(c, -1, 0, false, nullptr); ui.linkSymbols(true, true, false, false, false); break;
-      case 944: ui.settings(11, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, true, "desktop", true, "5 minutes", "Living room", "1 minute", "On, in use"); break;
-      case 943: ui.settings(13, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, LINK_USB, "Off", "72%", 72, false); break;
-      case 310: ui.settings(14, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, LINK_USB, "Off", "72%", 72, false); break;
-      case 203: ui.settings(12, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "Last seen 72%", 72, true); break;
-      case 226: ui.settings(12.25f, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false); break;
+      case 960: case 961: case 962: case 963: case 964: { const float by[] = {0, 0.25f, 0.5f, 0.8f, 1}; ui.settings(Ui::SETTING_LINKS + by[shots[n].kind - 960], "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, LINK_USB, "Off", "72%", 72, false); break; }
+      case 944: ui.settings(Ui::SETTING_STORAGE, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, true, "desktop", true, "5 minutes", "Living room", "1 minute", "On, in use"); break;
+      case 943: ui.settings(Ui::SETTING_DIM, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, LINK_USB, "Off", "72%", 72, false); break;
+      case 310: ui.settings(Ui::SETTING_SLEEP, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, LINK_USB, "Off", "72%", 72, false); break;
+      case 203: ui.settings(Ui::SETTING_BATTERY, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "Last seen 72%", 72, true); break;
+      case 226: ui.settings(Ui::SETTING_COUNT - 0.75f, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false); break;
       case 223: case 224: case 225: case 227: { MenuRow rows[3] = {{"Wi-Fi", "On", MI_WIFI, MK_SWITCH_ON}, {"Connected", "Home", MI_WIFI, MK_FORGET}, {"Join a network", "", MI_PLUS, MK_PLAIN}}; ui.menu(shots[n].kind == 223 ? -1 : shots[n].kind == 225 ? -1.25f : shots[n].kind == 227 ? 2.25f : -0.4f, "Wi-Fi", rows, 3); break; }
       case 230: ui.claudeTalk(false, 0, 0, ""); break;
       case 231: ui.claudeTalk(true, 4, 0.42f, ""); break;
@@ -131,7 +132,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < Power::ROWS; i++) p.value(i, values[i], 32), rows[i] = {Power::name(i), values[i], MI_NONE, MK_PLAIN};
         ui.menu(shots[n].kind == 205 ? 5 : 1, "Battery", rows, Power::ROWS); break;
       }
-      case 204: ui.settings(12, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false); break;
+      case 204: ui.settings(Ui::SETTING_BATTERY, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false); break;
       case 1: ui.clock(c, 272, 300, true, &u); break;
       case 18: ui.clock(c, 70, 300, true, &u); break;
       case 20: { Clock k = c; k.icon = ICON_SUN; strcpy(k.sky, "Sunny"); ui.clock(k, -1, 0, false, &u); break; }
@@ -159,11 +160,11 @@ int main(int argc, char **argv) {
       case 44: ui.media("Bohemian Rhapsody", "Queen", true, 150, 354, true); break;
       case 50: { Usage v = u; v.fiveHour = 34; v.sevenDay = 78; strcpy(v.fiveReset, "resets in 59m"); strcpy(v.sevenReset, "resets in 2d 4h"); ui.clock(c, -1, 0, false, &v); break; }
       case 51: { Usage v = u; strcpy(v.fiveReset, "resets in 4h 59m"); strcpy(v.sevenReset, "resets in 6d 23h"); ui.clock(c, -1, 0, false, &v); break; }
-      case 60: ui.settings(0.0f, "Home network", "San Francisco", true, false, true, true); break;
+      case 60: ui.settings(Ui::SETTING_WIFI, "Home network", "San Francisco", true, false, true, true); break;
       case 61: ui.settings(1.6f, "Not set up", "Automatic", false, true, true, true); break;
       case 62: ui.radial(5); break;
-      case 63: ui.settings(1.0f, "Home network", "San Francisco", true, false, true, true); break;
-      case 64: ui.settings(4.0f, "Home network", "San Francisco", true, false, false, true); break;
+      case 63: ui.settings(Ui::SETTING_PLACE, "Home network", "San Francisco", true, false, true, true); break;
+      case 64: ui.settings(Ui::SETTING_TURNED, "Home network", "San Francisco", true, false, false, true); break;
       case 71: ui.keyboard("Password", "hunter2", true, -1, 0); break;
       case 72: ui.keyboard("Password", "hunter2", false, 5, 0, 5); break;
       case 73: ui.keyboard("Password", "hunter2", true, 3, 1, -1); break;
@@ -183,7 +184,7 @@ int main(int argc, char **argv) {
       case 102: ui.volume(45, false, "Deja Vu (Extended Club Mix)", "Some Artist"); break;
       case 103: ui.clock(c, -1, 0, false, nullptr); break;
       case 104: { Clock k = c; strcpy(k.temp, "-100\u00b0"); strcpy(k.range, "H 12\u00b0  L -100\u00b0"); k.icon = ICON_SNOW; strcpy(k.sky, "Snow"); strcpy(k.wind, "7 mph N"); ui.clock(k, -1, 0, false, nullptr); break; }
-      case 105: ui.settings(5.0f, "Home network", "San Francisco", true, false, true, true); break;
+      case 105: ui.settings(Ui::SETTING_USAGE, "Home network", "San Francisco", true, false, true, true); break;
       case 106: ui.clock(c, 272, 300, true, nullptr); break;
       case 90: ui.memo(0, 0, 0, 12, 52, ""); break;
       case 91: ui.memo(1, 7, 0.6f, 12, 52, ""); break;
@@ -198,7 +199,7 @@ int main(int argc, char **argv) {
       case 5: ui.quickPanel(notes, 3, true, false); break;
       case 6: ui.adjust("Brightness", 80, true, CREAM); break;
       case 7: ui.forecast(c, d, h, 1766600640, false, 0); break;
-      case 243: ui.settings(8, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, LINK_USB, "Off", "72%", 72, false, "desktop"); break;
+      case 243: ui.settings(Ui::SETTING_COMPUTER, "Home", "Automatic", true, false, true, true, "desktop", LINK_WIFI, LINK_USB, "Off", "72%", 72, false, "desktop"); break;
       case 260: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, 1, true); ui.topLine(0, "", false, 1); break;
       case 261: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(true, true, true, 2, true); ui.topLine(3, "", false, 2); break;
       case 262: ui.clock(c, -1, 0, false, &u); ui.linkSymbols(false, false, false, 0, true, 2); break;
@@ -210,8 +211,8 @@ int main(int argc, char **argv) {
         ui.menu(drag ? 1 : 0, "Hold and drag", rows, 3);
         break;
       }
-      case 267: ui.settings(6, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB); break;
-      case 268: case 269: ui.tickMs = shots[n].kind == 268 ? 0 : 3000; ui.settings(8, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false, "A computer with a long name"); break;
+      case 267: ui.settings(Ui::SETTING_VOLUME, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB); break;
+      case 268: case 269: ui.tickMs = shots[n].kind == 268 ? 0 : 3000; ui.settings(Ui::SETTING_COMPUTER, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false, "A computer with a long name"); break;
       case 276: case 277: case 278: case 279: case 280: { const int k = shots[n].kind - 276, level[] = {85, 45, 18, 6, 50}; ui.tickMs = 0; ui.quickPanel(notes, k == 4 ? 0 : 3, true, false, "desktop", LINK_USB, level[k], k == 4); break; }
       case 271: { ui.tickMs = 4000; Note many[2]; strcpy(many[0].title, "Your parcel will arrive between two and four"), strcpy(many[0].app, "Mail"), strcpy(many[1].title, "Short one"), strcpy(many[1].app, "Chat"); ui.quickPanel(many, 2, true, false); break; }
       case 281: case 282: case 283: case 284: case 285: { static Note many[6]; const char *say[] = {"Dinner on Friday?", "Your parcel will arrive between two and four", "Build finished", "Song of the day", "Backup done", "New sign-in"}; for (int i = 0; i < 6; i++) strcpy(many[i].title, say[i]), strcpy(many[i].app, "Mail"), many[i].seen = i > 1; const int k = shots[n].kind - 281; const float at[] = {0, 0.5f, 3, 5, 0}; ui.tickMs = 0; ui.quickPanel(many, 6, true, false, "desktop", LINK_USB, 72, false, at[k], k == 4 ? 1 : -1, 1); break; }
@@ -228,7 +229,7 @@ int main(int argc, char **argv) {
       case 273: ui.tickMs = 4000; ui.scrub("A Very Long Song Title That Keeps Going On And On Forever", "Some Artist", 40, 300, true, &square); break;
       case 274: ui.tickMs = 4000; ui.scrub("A Very Long Song Title That Keeps Going On And On Forever", "Some Artist With A Long Name", 40, 300, true, nullptr); break;
       case 320: { static Claude k; k.history.open("0123abcd"); char l[] = "KH 0123abcd\t0\tuCan you check why the nightly tests fail?\x1d""aThe importer test fails since Tuesday: it expects a file that the clean-up now removes.\x1e\x1eI can keep that file, or make it in the test itself.\x1duMake it in the test", v[] = "KV 0123abcd\t1"; k.line(l), k.line(v); ui.history("nightly tests of the importer", 1, "", true, k.history.lines, k.history.lineCount, Ui::scrollRange(k.history.lineCount, Ui::READ_LINES)); break; }
-      case 330: ui.settings(10, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false, "desktop", true, "5 minutes", "Living room"); break;
+      case 330: ui.settings(Ui::SETTING_SPEAKER, "Home", "Automatic", true, false, true, true, "desktop", LINK_USB, LINK_USB, "Off", "72%", 72, false, "desktop", true, "5 minutes", "Living room"); break;
       case 331: { MenuRow r[4] = {{"Speaker", "On", MI_MUSIC, MK_SWITCH_ON}, {"Living room", "Connected", MI_MUSIC, MK_FORGET}, {"Volume", "40%", MI_NONE, MK_PLAIN}, {"Find another", "", MI_PLUS, MK_PLAIN}}; r[1].nameFirst = true; ui.menu(1, "Speaker", r, 4); break; }
       case 332: { MenuRow r[3] = {{"Speaker", "On", MI_MUSIC, MK_SWITCH_ON}, {"Searching", "", MI_PLUS, MK_DIM}, {"Living room", "Tap to connect", MI_MUSIC, MK_PLAIN}}; r[2].nameFirst = true; ui.menu(1, "Speaker", r, 3); break; }
       case 333: ui.onSpeaker = true; ui.volume(40, false, "", "", true); break;

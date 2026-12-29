@@ -22,7 +22,7 @@ touch the screen, or an alarm or the timer rings; with a cable in, only the scre
 | **Voice memo**: hold the button to record, let go to save | volume | the "memos" text at the bottom opens the list; tap a memo to play it, drag it left to show a red delete button and tap that to delete it |
 | **Camera**, while a phone is connected over Bluetooth: its shutter, with a timer | volume | the big button takes the photo; with the Android app the picture then shows on the knob |
 | **Claude**, once it is set up: hold the button and ask | scroll the answer | the bottom of the page opens your sessions and usage limits |
-| **Settings**: Wi-Fi, location, units, clock, orientation, Claude usage, volume control, links, computers, Bluetooth, speaker, USB storage, battery, auto-dim, screen timeout | scroll the list (or drag it) | change the one in the middle |
+| **Settings** in four sections, named along the left edge. Connections: Wi-Fi, Bluetooth, speaker, computer, preferred link. Clock & weather: clock, units, location, Claude usage. Display: orientation, auto-dim, screen timeout. System: volume control, battery, USB storage | scroll the list (or drag it) | change the one in the middle |
 
 Turning the ring brings up a volume screen with a PC icon; tap it to mute. While a memo plays (or in the memo list) the ring is
 the headphone volume instead, with a headphones icon. Brightness, vibration and the rest are in the swipe-down screen.

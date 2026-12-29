@@ -1001,7 +1001,24 @@ class Ui {
 
   // Settings, as a list of pills that scrolls past a fixed middle (like the old controller buttons): the one in the middle is
   // the one the knob has chosen, with its value; tap it to change it, or tap another to bring it to the middle.
-  static constexpr int SETTING_COUNT = 15, SETTING_STEP = 62;
+  enum { SETTING_WIFI, SETTING_BLUETOOTH, SETTING_SPEAKER, SETTING_COMPUTER, SETTING_LINKS, SETTING_CLOCK, SETTING_UNITS, SETTING_PLACE, SETTING_USAGE, SETTING_TURNED, SETTING_DIM, SETTING_SLEEP, SETTING_VOLUME, SETTING_BATTERY, SETTING_STORAGE, SETTING_COUNT };
+  static constexpr int SETTING_STEP = 62;
+  // The settings belong to sections. The name of the section that the middle one is in stands along the left edge.
+  struct Section { const char *name; int first; };
+  static constexpr int SECTION_COUNT = 4;
+  static constexpr Section SECTIONS[SECTION_COUNT] = {{"Connections", SETTING_WIFI}, {"Clock & weather", SETTING_CLOCK}, {"Display", SETTING_TURNED}, {"System", SETTING_VOLUME}};
+  // Between two sections the one name goes up the edge and out of sight, and the next comes up from below, as far as the list has moved.
+  void sectionName(float selected) {
+    constexpr float RADIUS = 160, LEFT = -1.5708f, TRAVEL = 0.95f;
+    const float at = fmaxf(0, fminf(SETTING_COUNT - 1, selected)), there = 1 - fminf(1, fabsf(lift));
+    for (int i = 0; i < SECTION_COUNT; i++) {
+      const float before = SECTIONS[i].first - at, after = i + 1 < SECTION_COUNT ? at - (SECTIONS[i + 1].first - 1) : 0;  // above 0: that much of the way out of it
+      const float out = fmaxf(0, fmaxf(before, after));
+      if (out >= 1) continue;
+      const float shown = fmaxf(0, 1 - 1.7f * out) * there;  // the two are never on top of each other
+      if (shown > 0) arcTextTop(kTiny, RADIUS, LEFT + (after > before ? out : -out) * TRAVEL, SECTIONS[i].name, mix(0, GREY, (int)(255 * shown)));
+    }
+  }
   static constexpr float PRESSED_GROWS = 3, PRESSED_DARKER = 35;  // what is under a finger: pixels on each side, of 255. Both as in LVGL's theme
   // A list that opens rises into its place (lift from 1 to 0), and one that is gone back to comes down (from -1); the outer rows from further.
   float lift = 0;
@@ -1027,8 +1044,11 @@ class Ui {
                 const char *battery = "", int percent = -1, bool external = false, const char *computer = "Automatic", bool volume = true, const char *sleep = "5 minutes", const char *speaker = "Not set up", const char *dim = "1 minute", const char *storage = "Off") {
     clear();
     if (link) linkLine(link, linkKind);
-    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Location", "Units", "Clock", "Orientation", "Claude usage", "Volume control", "Preferred link", "Computer", "Bluetooth", "Speaker", "USB storage", "Battery", "Auto-dim", "Screen timeout"};
-    const char *values[SETTING_COUNT] = {wifi, place, fahrenheit ? "°F · mph" : "°C · kph", clock24 ? "24-hour" : "12-hour", usbOnTop ? "USB on top" : "USB on bottom", usage ? "Shown" : "Hidden", volume ? "On" : "Off", linkFirst == LINK_USB ? "USB first" : linkFirst == LINK_WIFI ? "Wi-Fi first" : "Bluetooth first", computer, bluetooth, speaker, storage, battery, dim, sleep};
+    sectionName(selected);
+    static const char *const names[SETTING_COUNT] = {"Wi-Fi", "Bluetooth", "Speaker", "Computer", "Preferred link", "Clock", "Units", "Location", "Claude usage", "Orientation", "Auto-dim", "Screen timeout", "Volume control", "Battery", "USB storage"};
+    const char *values[SETTING_COUNT] = {wifi, bluetooth, speaker, computer, linkFirst == LINK_USB ? "USB first" : linkFirst == LINK_WIFI ? "Wi-Fi first" : "Bluetooth first",
+                                         clock24 ? "24-hour" : "12-hour", fahrenheit ? "°F · mph" : "°C · kph", place,
+                                         usage ? "Shown" : "Hidden", usbOnTop ? "USB on top" : "USB on bottom", dim, sleep, volume ? "On" : "Off", battery, storage};
     for (int i = 0; i < SETTING_COUNT; i++) {
       const float away = rowAway(i, selected, SETTING_COUNT);
       if (away > 2.4f) continue;
@@ -1482,7 +1502,6 @@ class Ui {
     }
   }
 
-  static constexpr int SETTING_VOLUME = 6, SETTING_LINKS = 7, SETTING_COMPUTER = 8, SETTING_BLUETOOTH = 9, SETTING_SPEAKER = 10, SETTING_STORAGE = 11, SETTING_BATTERY = 12, SETTING_DIM = 13, SETTING_SLEEP = 14;
   // The battery as a ring round the edge: green, then yellow, orange and red as it empties; its percentage stands at the bottom, over
   // the gap. On a cable the level cannot be measured: the ring stays empty.
   void batteryRing(int percent, bool external) {
@@ -1560,7 +1579,7 @@ class Ui {
   }
 
   void settingIcon(int which, int x, int y, float s, uint16_t color) {
-    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0xf3c5, 0xf2c9, 0xf017, 0xf07d, 0xf625, 0xf028, 0xf0c1, 0xf108, 0, 0xf001, 0xf7c2, 0, 0xf042, 0xf186};
+    static const uint32_t codes[SETTING_COUNT] = {0xf1eb, 0, 0xf001, 0xf108, 0xf0c1, 0xf017, 0xf2c9, 0xf3c5, 0xf625, 0xf07d, 0xf042, 0xf186, 0xf028, 0, 0xf7c2};
     if (!codes[which]) {  // the Bluetooth rune: a spine with two arrowheads on the right
       bluetoothRune(x, y, 0.8f * s, color);
       return;
@@ -2520,11 +2539,6 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   static int most(int a, int b) { return a > b ? a : b; }
   static int least(int a, int b) { return a < b ? a : b; }
   static int down(float v) { return (int)(v + 1024) - 1024; }  // rounded down; much quicker than floorf here
-  // How far from the middle of its foot a letter reaches, whichever way it is turned.
-  static int letterReach(const Glyph *g) {
-    const float across = fmaxf(fabsf(g->ox - g->advance / 2.0f), fabsf(g->ox + g->w - g->advance / 2.0f)), high = fmaxf(fabsf((float)g->oy), fabsf((float)g->oy + g->h));
-    return (int)sqrtf(across * across + high * high) + 3;
-  }
 
  public:
 
@@ -2716,93 +2730,56 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
 
   // Text along the bottom of a circle round the middle of the screen, reading left to right with the tops of the letters
   // towards the middle. centre = where its middle is, in radians from straight down, to the right; radius is of the baseline.
-  void arcText(const Font &f, float radius, float centre, const char *s, uint16_t color) {
-    if (rec) {
-      const char *kept = rec->keep(s);
-      const Font *font = &f;
-      int x0 = SCREEN, y0 = SCREEN, x1 = -1, y1 = -1;
-      float along = -width(f, s) / 2.0f;
-      for (const char *c = s; *c;) {
-        const Glyph *g = find(f, next(c));
-        if (!g) continue;
-        const float u = centre + (along + g->advance / 2.0f) / radius, gx = 180 + radius * sinf(u), gy = 180 + radius * cosf(u);
-        const int reach = letterReach(g);
-        x0 = least(x0, (int)gx - reach), x1 = most(x1, (int)gx + reach), y0 = least(y0, (int)gy - reach), y1 = most(y1, (int)gy + reach);
-        along += g->advance;
-      }
-      if (kept) rec->add(x0, y0, x1, y1, hashOf(12, font, radius, centre, s, color), [=](Ui &u) { u.arcText(*font, radius, centre, kept, color); });
-      return;
-    }
-    float start = -width(f, s) / 2.0f;
-    while (*s) {
-      const Glyph *g = find(f, next(s));
-      if (!g) continue;
-      const float u = centre + (start + g->advance / 2.0f) / radius, su = sinf(u), cu = cosf(u);
-      const float gx = 180 + radius * su, gy = 180 + radius * cu;
-      const int reach = letterReach(g);
-      auto alpha = [&](int i, int j) { return i < 0 || j < 0 || i >= g->w || j >= g->h ? 0 : (int)f.data[g->offset + j * g->w + i]; };
-      for (int py = most((int)gy - reach, top); py <= (int)gy + reach && py < bottom; py++) {
-        for (int px = most((int)gx - reach, left); px <= (int)gx + reach && px < right; px++) {
-          const float dx = px + 0.5f - gx, dy = py + 0.5f - gy;  // turned into the letter's own directions
-          const float fx = dx * cu - dy * su + g->advance / 2.0f - g->ox - 0.5f, fy = dx * su + dy * cu - g->oy - 0.5f;
-          if (fx <= -1 || fy <= -1 || fx >= g->w || fy >= g->h) continue;
-          const int i = down(fx), j = down(fy);
-          const int u0 = alpha(i, j), u1 = alpha(i + 1, j), d0 = alpha(i, j + 1), d1 = alpha(i + 1, j + 1);
-          if (!(u0 | u1 | d0 | d1)) continue;
-          const float tx = fx - i, ty = fy - j;
-          const float a = (u0 * (1 - tx) + u1 * tx) * (1 - ty) + (d0 * (1 - tx) + d1 * tx) * ty;
-          if (a < 1) continue;
-          uint16_t &p = fb[py * SCREEN + px];
-          p = mix(p, color, (int)a);
-        }
-      }
-      start += g->advance;
-    }
-  }
+  void arcText(const Font &f, float radius, float centre, const char *s, uint16_t color) { alongArc(f, radius, centre, s, color, false); }
 
   // Text along the top edge, reading left to right, its letters standing on a circle of this radius and pointing outwards; centre is the
   // angle of its middle in radians, 0 at the top and clockwise.
-  void arcTextTop(const Font &f, float radius, float centre, const char *s, uint16_t color) {
-    if (rec) {
-      const char *kept = rec->keep(s);
-      const Font *font = &f;
-      int x0 = SCREEN, y0 = SCREEN, x1 = -1, y1 = -1;
-      float along = -width(f, s) / 2.0f;
-      for (const char *c = s; *c;) {
-        const Glyph *g = find(f, next(c));
-        if (!g) continue;
-        const float u = centre + (along + g->advance / 2.0f) / radius, gx = 180 + radius * sinf(u), gy = 180 - radius * cosf(u);
-        const int reach = letterReach(g);
-        x0 = least(x0, (int)gx - reach), x1 = most(x1, (int)gx + reach), y0 = least(y0, (int)gy - reach), y1 = most(y1, (int)gy + reach);
-        along += g->advance;
-      }
-      if (kept) rec->add(x0, y0, x1, y1, hashOf(12 + 1, font, radius, centre, s, color), [=](Ui &u) { u.arcTextTop(*font, radius, centre, kept, color); });
-      return;
-    }
-    float start = -width(f, s) / 2.0f;
+  void arcTextTop(const Font &f, float radius, float centre, const char *s, uint16_t color) { alongArc(f, radius, centre, s, color, true); }
+
+  // Each letter is recorded by itself: only the tiles it is in depend on it, and drawing one of them does not go through the whole text.
+  void alongArc(const Font &f, float radius, float centre, const char *s, uint16_t color, bool outwards) {
+    float along = -width(f, s) / 2.0f;
     while (*s) {
       const Glyph *g = find(f, next(s));
       if (!g) continue;
-      const float u = centre + (start + g->advance / 2.0f) / radius, su = sinf(u), cu = cosf(u);
-      const float gx = 180 + radius * su, gy = 180 - radius * cu;
-      const int reach = letterReach(g);
-      auto alpha = [&](int i, int j) { return i < 0 || j < 0 || i >= g->w || j >= g->h ? 0 : (int)f.data[g->offset + j * g->w + i]; };
-      for (int py = most((int)gy - reach, top); py <= (int)gy + reach && py < bottom; py++) {
-        for (int px = most((int)gx - reach, left); px <= (int)gx + reach && px < right; px++) {
-          const float dx = px + 0.5f - gx, dy = py + 0.5f - gy;
-          const float fx = dx * cu + dy * su + g->advance / 2.0f - g->ox - 0.5f, fy = -dx * su + dy * cu - g->oy - 0.5f;
-          if (fx <= -1 || fy <= -1 || fx >= g->w || fy >= g->h) continue;
-          const int i = down(fx), j = down(fy);
-          const int u0 = alpha(i, j), u1 = alpha(i + 1, j), d0 = alpha(i, j + 1), d1 = alpha(i + 1, j + 1);
-          if (!(u0 | u1 | d0 | d1)) continue;
-          const float tx = fx - i, ty = fy - j;
-          const float a = (u0 * (1 - tx) + u1 * tx) * (1 - ty) + (d0 * (1 - tx) + d1 * tx) * ty;
-          if (a < 1) continue;
-          uint16_t &p = fb[py * SCREEN + px];
-          p = mix(p, color, (int)a);
-        }
+      const float u = centre + (along + g->advance / 2.0f) / radius, su = sinf(u), cu = cosf(u);
+      arcLetter(f, g, 180 + radius * su, outwards ? 180 - radius * cu : 180 + radius * cu, outwards ? su : -su, cu, color);
+      along += g->advance;
+    }
+  }
+
+  // One letter, turned clockwise by the angle with this sine and cosine; the middle of its foot is at gx, gy.
+  void arcLetter(const Font &f, const Glyph *g, float gx, float gy, float su, float cu, uint16_t color) {
+    if (!g->w || !g->h) return;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;  // its box, turned, and a pixel more for the soft edge
+    for (int i = 0; i < 4; i++) {
+      const float a = g->ox - g->advance / 2.0f + (i & 1 ? g->w + 1 : -1), b = g->oy + (i & 2 ? g->h + 1 : -1), x = a * cu - b * su, y = a * su + b * cu;
+      x0 = fminf(x0, x), x1 = fmaxf(x1, x), y0 = fminf(y0, y), y1 = fmaxf(y1, y);
+    }
+    const int l = (int)floorf(gx + x0) - 1, t = (int)floorf(gy + y0) - 1, r = (int)ceilf(gx + x1), b = (int)ceilf(gy + y1);
+    if (rec) {
+      const Font *font = &f;
+      rec->add(l, t, r, b, hashOf(12, font, g->offset, gx, gy, su, color), [=](Ui &u) { u.arcLetter(*font, g, gx, gy, su, cu, color); });
+      return;
+    }
+    auto alpha = [&](int i, int j) { return i < 0 || j < 0 || i >= g->w || j >= g->h ? 0 : (int)f.data[g->offset + j * g->w + i]; };
+    const int from = most(l, left), to = least(r + 1, right);
+    const float w = g->w, h = g->h;
+    for (int py = most(t, top); py <= b && py < bottom; py++) {
+      const float dx = from + 0.5f - gx, dy = py + 0.5f - gy;  // turned into the letter's own directions, which a step to the right changes by cu and -su
+      float fx = dx * cu + dy * su + g->advance / 2.0f - g->ox - 0.5f - cu, fy = -dx * su + dy * cu - g->oy - 0.5f + su;
+      for (int px = from; px < to; px++) {
+        fx += cu, fy -= su;
+        if (fx <= -1 || fy <= -1 || fx >= w || fy >= h) continue;
+        const int i = down(fx), j = down(fy);
+        const int u0 = alpha(i, j), u1 = alpha(i + 1, j), d0 = alpha(i, j + 1), d1 = alpha(i + 1, j + 1);
+        if (!(u0 | u1 | d0 | d1)) continue;
+        const float tx = fx - i, ty = fy - j;
+        const float a = (u0 * (1 - tx) + u1 * tx) * (1 - ty) + (d0 * (1 - tx) + d1 * tx) * ty;
+        if (a < 1) continue;
+        uint16_t &p = fb[py * SCREEN + px];
+        p = mix(p, color, (int)a);
       }
-      start += g->advance;
     }
   }
 

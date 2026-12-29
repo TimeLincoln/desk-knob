@@ -2197,6 +2197,7 @@ void parseLine(char *line) {
       if (sscanf(line + 5, "%d %d", &row, &by) == 2 && row >= rowFirst() && row <= rowLast()) listScroll = listSelected = row, rowTake(row, 180), rowFingerY = 180 + by;
     } else if (line[4] == 'd') rowDrop();
     if (line[4] == 'p') page = PAGE_SETTINGS, flow = FLOW_LINKS, listSelected = 0, dirty = true, Serial.printf("LINKS %s\n", linkOrderText());
+    if (line[4] == 'g') page = PAGE_SETTINGS, flow = FLOW_NONE, settingsSelected = constrain(atoi(line + 5), 0, Ui::SETTING_COUNT - 1), dirty = true;
     if (line[4] == 'm') page = PAGE_SETTINGS, flow = FLOW_COMPUTER, dirty = true;
     if (line[4] == 'h') page = PAGE_HOME, panel = PANEL_NONE, dirty = true;
     if (line[4] == 'n') page = PAGE_MEDIA, dirty = true;
@@ -4056,21 +4057,21 @@ void pollTouch() {
           settingsSelected = hit;  // bring it to the middle
         } else if (hit >= 0) {
           switch (hit) {
-            case 0:  // the Wi-Fi menu
+            case Ui::SETTING_WIFI:  // the Wi-Fi menu
               flow = FLOW_WIFI;
               listSelected = 0, listScroll = 0;
               memoRevealed = false, memoRevealNow = 0;
               break;
-            case 1:  // where the weather is for
+            case Ui::SETTING_PLACE:  // where the weather is for
               flow = FLOW_PLACE;
               listSelected = net.chosenPlace()[0] ? 1 : 0, listScroll = listSelected;
               break;
-            case 2: net.setFahrenheit(!net.fahrenheitUnits()); break;
-            case 3: net.setClock24(!net.is24Hour()); break;
-            case 4:  // turn the picture and touch half way round
+            case Ui::SETTING_UNITS: net.setFahrenheit(!net.fahrenheitUnits()); break;
+            case Ui::SETTING_CLOCK: net.setClock24(!net.is24Hour()); break;
+            case Ui::SETTING_TURNED:  // turn the picture and touch half way round
               setUsbOnTop(!usbOnTop);
               break;
-            case 5: settings.putBool("usage", showUsage = !showUsage); clockUnderReady = false; break;
+            case Ui::SETTING_USAGE: settings.putBool("usage", showUsage = !showUsage); clockUnderReady = false; break;
             case Ui::SETTING_VOLUME: setVolumeControl(!volumeControl); break;
             case Ui::SETTING_STORAGE: storageSwitch(); break;
             case Ui::SETTING_DIM: nextWait("dim", dimAfterS); break;
