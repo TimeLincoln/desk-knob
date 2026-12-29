@@ -1470,7 +1470,8 @@ void memoPump() {
 }
 
 // Listening: the memos on the card as a list, and playing one through the headphone output. The output is a DAC (PCM5100A) on I2S (bit
-// clock 39, word select 40, data 41) behind a switch (GPIO0, high for this chip) that picks which of the board's two chips feeds it.
+// clock 39, word select 40, data 41) behind a switch (GPIO0, high for this chip) that picks which of the board's two chips feeds it. GPIO0 is also the BOOT button, so it is only ever
+// pulled up, never driven.
 // It has no volume of its own, so the volume is applied here. (Nothing says when headphones are plugged in; see the page's ring.)
 enum MemoView { MV_RECORD, MV_LIST, MV_PLAY };
 MemoView memoView = MV_RECORD;
@@ -1687,12 +1688,11 @@ void playTask(void *arg) {
       playFinished = true, playBusy = playOnSpeaker = false;
       return vTaskDelete(nullptr);
     }
-    pinMode(0, OUTPUT);
-    digitalWrite(0, HIGH);
+    pinMode(0, INPUT_PULLUP);
     I2SClass out;
     out.setPins(39, 40, 41);
     const bool begun = out.begin(I2S_MODE_STD, rate, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
-    Serial.printf("PLAY: %u Hz, output %s, volume %d\n", (unsigned)rate, begun ? "started" : "FAILED", headphoneVolume);
+    Serial.printf("PLAY: %u Hz, output %s, volume %d, switch %d\n", (unsigned)rate, begun ? "started" : "FAILED", headphoneVolume, digitalRead(0));
     if (begun) {
       while (!playStop) {
         if (playPaused) {
@@ -1709,7 +1709,6 @@ void playTask(void *arg) {
       delay(120);
       out.end();
     }
-    pinMode(0, INPUT_PULLUP);
   }
   f.close();
   Serial.printf("PLAY: done, %u of %u samples\n", (unsigned)playSamples, (unsigned)playTotal);

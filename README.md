@@ -166,6 +166,9 @@ A knob that already runs this firmware only needs the PC step above.
 
 If the knob isn't found, turn the USB-C plug over. The board has two chips and the plug's direction picks one.
 
+Once this firmware is on it, a program that flashes from the browser (esptool-js) can restart the knob into flashing mode too, without the
+BOOT button inside. The browser then loses the port: connect again and pick "USB JTAG/serial debug unit".
+
 ## Files
 
 - `speaker/`: the firmware of the second chip, for the Bluetooth speaker; `src/speaker.h` is the main chip's side of it.
