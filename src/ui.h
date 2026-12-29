@@ -2422,14 +2422,16 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
       pageIcon(drag->page, x, y, k);
       selected = drag->page;
     }
-    const char *name = names[selected], *space = strchr(name, ' ');
-    if (space && width(kSmall, name) > 100) {  // two lines when it will not fit in the middle
-      char first[16];
-      snprintf(first, sizeof first, "%.*s", (int)(space - name), name);
-      centered(kSmall, 182, first, WHITE);
-      centered(kSmall, 208, space + 1, WHITE);
-    } else {
-      centered(kSmall, 192, name, WHITE);
+    // its name, in as many lines as it needs, their capitals and all between them level with the middle of the screen
+    constexpr int STEP = 26, ROOM = 3;
+    Line lines[ROOM];
+    const int count = wrap(kSmall, names[selected], 100, lines, ROOM, 0);
+    const Glyph *capital = find(kSmall, 'H');
+    const int top = 180 + ((capital ? capital->h : 18) - (count - 1) * STEP) / 2;  // the first line's baseline
+    for (int i = 0; i < count; i++) {
+      char line[24];
+      snprintf(line, sizeof line, "%.*s", (int)lines[i].bytes, lines[i].start);
+      centered(kSmall, top + i * STEP, line, WHITE);
     }
   }
 
