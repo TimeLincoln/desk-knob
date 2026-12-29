@@ -1,5 +1,6 @@
 psutil
 pyserial
+esptool>=5,<6
 Pillow
 pystray
 pycaw; sys_platform == "win32"

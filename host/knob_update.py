@@ -32,7 +32,7 @@ def _open(url):
 
 
 def latest():
-    """The newest release: {version, tag, notes, page, tarball, windows_zip}. Raises OSError if GitHub can't be reached."""
+    """The newest release: {version, tag, notes, page, tarball, windows_zip, files}. Raises OSError if GitHub can't be reached."""
     try:
         with _open(API) as r:
             data = json.load(r)
@@ -44,7 +44,8 @@ def latest():
     zips = [a for a in data.get("assets", []) if a.get("name") == WINDOWS_ZIP]
     return {"version": tag[1:], "tag": tag, "notes": (data.get("body") or "").strip(), "page": data.get("html_url", ""),
             "tarball": f"https://github.com/{REPO}/archive/refs/tags/{tag}.tar.gz",
-            "windows_zip": zips[0]["browser_download_url"] if zips else None}
+            "windows_zip": zips[0]["browser_download_url"] if zips else None,
+            "files": {a["name"]: a["browser_download_url"] for a in data.get("assets", []) if a.get("name")}}
 
 
 def is_newer(info):

@@ -5,7 +5,7 @@ Claude usage and alarms. It was written on Linux and has **not been run on Windo
 
     powershell -ExecutionPolicy Bypass -File windows\install.ps1
 
-It installs to `%LOCALAPPDATA%\desk-knob`, starts at login and puts an icon in the tray (Settings, Quit). Settings are in `%APPDATA%\desk-knob.json`.
+It installs to `%LOCALAPPDATA%\desk-knob`, starts at login and puts an icon in the tray (Settings, Set up a knob, Quit). Settings are in `%APPDATA%\desk-knob.json`.
 To see what it sends: `%LOCALAPPDATA%\desk-knob\venv\Scripts\python.exe %LOCALAPPDATA%\desk-knob\knob_win.py --print`.
 
 | | Linux | Windows |
@@ -16,3 +16,4 @@ To see what it sends: `%LOCALAPPDATA%\desk-knob\venv\Scripts\python.exe %LOCALAP
 | Now playing, covers, scrubbing | MPRIS | the Windows media session (winrt) |
 | Desktop notifications on the knob | yes | **not supported** |
 | Settings | GTK app | Tk window from the tray icon |
+| Setting up a new knob | GTK window | Tk window, by itself the first time |

@@ -60,7 +60,8 @@ def knob_ports():
     for p in list_ports.comports():
         if p.vid != 0x303A:  # Espressif
             continue
-        if (p.product or "") == "Desk Knob" or (p.description or "").startswith("Desk Knob"):
+        # Windows does not give the name, but the chip's built-in USB has colons in its serial number and a program's own does not.
+        if (p.product or "") == "Desk Knob" or (p.serial_number and ":" not in p.serial_number and "JTAG" not in (p.description or "")):
             running = p.device
         else:
             boot = p.device

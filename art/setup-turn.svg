@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 150" width="360" height="150">
+  <!-- a USB-C plug, and the same one upside down: the dot is on top, then underneath -->
+  <defs>
+    <g id="plug">
+      <rect x="0" y="22" width="26" height="6" rx="3" fill="#8b8f98"/>
+      <rect x="22" y="7" width="58" height="36" rx="9" fill="#4a4e58"/>
+      <rect x="80" y="14" width="30" height="22" rx="7" fill="#c3c7cf"/>
+      <rect x="86" y="22" width="20" height="6" rx="3" fill="#7b808a"/>
+    </g>
+  </defs>
+  <use href="#plug" x="14" y="62"/><circle cx="65" cy="78" r="4.5" fill="#ff7a59"/>
+  <use href="#plug" x="236" y="62"/><circle cx="287" cy="96" r="4.5" fill="#ff7a59"/>
+  <path d="M136 72 C152 28 208 28 224 64" fill="none" stroke="#ff7a59" stroke-width="5" stroke-linecap="round"/>
+  <path d="M226 48 L226 68 L206 63" fill="none" stroke="#ff7a59" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

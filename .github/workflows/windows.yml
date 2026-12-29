@@ -45,10 +45,12 @@ jobs:
         run: |
           python -c "import sys; sys.path[:0]=['host']; import knob_update as u; i=u.latest(); print('latest release', i['version'], i['windows_zip']); assert i['windows_zip'] or '${{ github.event_name }}' == 'release' or '${{ inputs.zip_missing }}' == 'true'"  # at a release the zip comes from this run
           python -c "import sys; sys.path[:0]=['host','windows']; import knob_win_settings as k; w=k.Settings(); w.update(); w.destroy(); print('settings window ok')"
+          python -c "import sys; sys.path[:0]=['host','windows']; import knob_win_setup as k; w=k.Setup(); [(w.go(s), w.update()) for s in k.setup.TITLES]; w.destroy(); print('setup window ok')"
+          python -c "import sys; sys.path[:0]=['host']; import knob_setup as k; f=[k.firmware(c)[0] for c in k.CHIPS]; print(f, k.boards()); import shutil; shutil.copy(f[0], 'firmware.bin')"
       - name: Package
         run: >
-          pyinstaller --noconfirm --noconsole --name desk-knob --icon windows/desk-knob.ico --add-data "windows/desk-knob.ico;." --paths host --paths windows
-          --hidden-import knob_win_settings --collect-submodules winrt --collect-all pystray
+          pyinstaller --noconfirm --noconsole --name desk-knob --icon windows/desk-knob.ico --add-data "windows/desk-knob.ico;." --add-data "host/setup-knob.png;." --add-data "host/setup-turn.png;." --paths host --paths windows
+          --hidden-import knob_win_settings --hidden-import knob_win_setup --collect-all esptool --collect-all esp_pylib --collect-all rich_click --collect-submodules winrt --collect-all pystray
           --collect-all pycaw --collect-all comtypes windows/knob_win.py
       - name: Try the program
         shell: pwsh
@@ -57,6 +59,10 @@ jobs:
           Start-Sleep -Seconds 8
           if ($p.HasExited) { throw "desk-knob.exe stopped (exit code $($p.ExitCode))" }
           Stop-Process $p -Force
+          Start-Process dist\desk-knob\desk-knob.exe -ArgumentList "--esptool","esptool.log","--chip","esp32s3","image-info","firmware.bin" -Wait
+          Get-Content esptool.log
+          if (-not (Select-String -Quiet "ESP32-S3" esptool.log)) { throw "the packaged esptool does not work" }
+          Get-Process desk-knob -ErrorAction SilentlyContinue | Stop-Process -Force
       - name: Zip
         shell: pwsh
         run: |

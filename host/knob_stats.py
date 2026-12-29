@@ -810,6 +810,7 @@ class Program:
         self.control = None if printing else open_control()
         self.lan = knob_lan.Lan(lambda: self.config.get("wireless", True)) if not printing and knob_lan.available() else None
         self.given = set()  # the numbers of the notifications that the knob has
+        self.paused_until = 0  # the setup window has the knob's port until then
         self.memos, self.device, self.claude = Memos(self.send), Device(self.send), Claude(self.send_whole)
 
     def send(self, line):
@@ -956,6 +957,11 @@ class Program:
         command = self.control.recv(200).decode(errors="ignore")
         if self.memos.command(command) or self.device.command(command):
             return
+        if m := re.fullmatch(r"pause (\d{1,2})", command):  # seconds; 0: carry on
+            self.paused_until = time.monotonic() + int(m[1])
+            if int(m[1]) and self.fd is not None and not self.wireless:
+                self.disconnected()
+            return
         m = re.fullmatch(r"timer (\d{1,5})", command)
         if m:
             self.send(f"T {int(m[1])}\n")
@@ -976,9 +982,9 @@ class Program:
             self.weather = Weather(self.config)
 
     def tick(self):
-        if self.wireless and self.fd is not None and ((glob.glob(PORT_GLOB) and not self.wifi_first()) or not self.config.get("wireless", True)):
+        if self.wireless and self.fd is not None and ((glob.glob(PORT_GLOB) and time.monotonic() >= self.paused_until and not self.wifi_first()) or not self.config.get("wireless", True)):
             self.disconnected()  # the cable goes first, or it was turned off
-        if self.fd is None and not self.printing:
+        if self.fd is None and not self.printing and time.monotonic() >= self.paused_until:
             self.connect()
         self.connect_wireless()
         if self.fd is not None:

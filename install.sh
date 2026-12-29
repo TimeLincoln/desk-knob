@@ -51,7 +51,7 @@ fi
 
 mkdir -p "$APP" "$(dirname "$UNIT")" "$(dirname "$DESKTOP")" "$(dirname "$ICON")"
 install -m 644 art/desk-knob-45-right-30-leanback.svg "$ICON"
-install -m 644 host/knob_stats.py host/knob_claude.py host/knob_assistant.py host/knob_lan.py host/knob_config.py host/knob_settings.py host/knob_update.py host/knob_version.py "$APP/"
+install -m 644 host/knob_stats.py host/knob_claude.py host/knob_assistant.py host/knob_lan.py host/knob_config.py host/knob_settings.py host/knob_update.py host/knob_version.py host/knob_setup.py host/knob_setup_window.py host/setup-knob.png host/setup-turn.png "$APP/"
 rm -f "$UNIT"  # it may be a link into a checkout
 install -m 644 host/knob-stats.service "$UNIT"
 if [ -x "$APP/whisper/src/build/bin/whisper-cli" ]; then  # Claude on the knob: see docs/claude.md

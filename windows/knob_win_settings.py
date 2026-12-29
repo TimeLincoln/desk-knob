@@ -378,6 +378,7 @@ class Settings(tk.Tk):
     def knob_tab(self, f):
         self.link = tk.StringVar()
         ttk.Label(f, textvariable=self.link, wraplength=400).pack(anchor="w", pady=(0, 8))
+        ttk.Button(f, text="Set up a knob", command=self.set_up).pack(anchor="w", pady=(0, 8))
         self.flag(f, "USB port on top", "usbtop")
         self.flag(f, "Claude usage on the clock", "usage")
         self.waits = {}
@@ -391,6 +392,12 @@ class Settings(tk.Tk):
             box.bind("<<ComboboxSelected>>", lambda _, name=name, box=box: self.tell(f"set {name}\t{knob_config.WAITS[box.current()][0]}"))
             ttk.Label(f, text=text, wraplength=400).pack(anchor="w")
         ttk.Label(f, text="Desktop notifications are not supported on Windows.").pack(anchor="w", pady=12)
+
+    def set_up(self):
+        if getattr(sys, "frozen", False):
+            subprocess.Popen([sys.executable, "--setup"])
+        else:
+            subprocess.Popen([sys.executable, os.path.join(HERE, "knob_win_setup.py")])
 
     def wifi_tab(self, f):
         self.wifi_text, self.networks = tk.StringVar(), []

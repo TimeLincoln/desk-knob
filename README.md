@@ -79,7 +79,8 @@ with the ring, and a swipe to the left forgets it. The knob connects only while 
 speaker is off, memos go to the headphone output and alarms still vibrate.
 
 The board's second chip, an ESP32-U4WDH, does this, as the main one has no classic Bluetooth. It needs its own firmware (`speaker/`), which
-replaces the factory's (that one makes the knob a Bluetooth speaker for a phone). The first time, turn the USB-C plug over:
+replaces the factory's (that one makes the knob a Bluetooth speaker for a phone). **Set up a knob** in the PC program puts it there. By
+hand, turn the USB-C plug over the first time:
 
 ```sh
 .venv/bin/esptool --port /dev/ttyUSB0 --baud 460800 read-flash 0 0x400000 backup/factory-esp32-u4wdh-4MB.bin   # the only way back
@@ -154,6 +155,13 @@ knob to change them ([docs/settings.md](docs/settings.md)). So are the alarms, w
 ## Flash a new knob
 
 A knob that already runs this firmware only needs the PC step above.
+
+**The easy way:** install the PC program, plug the knob in and open **Desk Knob**. The first time it offers to set up a knob; later that is
+under Display (on Windows: the tray icon, or Settings, Knob). It saves the original program, installs the firmware of the latest release,
+connects the knob to Wi-Fi and sets the clock and the weather. If you want a Bluetooth speaker, it also does the second chip and says when
+to turn the plug over. The saved programs are in `Documents/Desk Knob`.
+
+By hand:
 
 1. **Save the original firmware first.** It is the only way back. The flash script below offers to do it for you.
 2. Flash the firmware, either way:

@@ -324,8 +324,8 @@ class Link:
         for p in list_ports.comports():
             if (p.product or "") == "Desk Knob" or (p.description or "").startswith("Desk Knob"):
                 return p.device
-        for p in list_ports.comports():  # the product name may not come through; the chip's own USB id is Espressif's
-            if p.vid == 0x303A and "JTAG" not in (p.description or ""):
+        for p in list_ports.comports():  # Windows does not give the name; the chip's built-in USB (flashing mode, or other firmware) has colons in its serial number
+            if p.vid == 0x303A and "JTAG" not in (p.description or "") and ":" not in (p.serial_number or ""):
                 return p.device
         return None
 
@@ -381,6 +381,7 @@ class Program:
         self.alarms, self.ringer = Alarms(), Ringer()
         self.cover_sent = None
         self.memos, self.device = Memos(self.send), Device(self.send)
+        self.paused_until = 0  # the setup window has the knob's port until then
         self.control = None
         if not printing:
             self.control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -457,6 +458,11 @@ class Program:
             return
         if self.memos.command(command) or self.device.command(command):
             return
+        if m := re.fullmatch(r"pause (\d{1,2})", command):  # seconds; 0: carry on
+            self.paused_until = time.monotonic() + int(m[1])
+            if int(m[1]) and self.connected:
+                self.disconnected()
+            return
         if m := re.fullmatch(r"timer (\d{1,5})", command):
             self.send(f"T {int(m[1])}\n")
         if m := re.fullmatch(r"wifi ([^\t\r\n]{1,32})\t([^\t\r\n]{0,63})", command):
@@ -475,7 +481,7 @@ class Program:
             self.weather = Weather(self.config)
 
     def tick(self):
-        if not self.connected and not self.printing:
+        if not self.connected and not self.printing and time.monotonic() >= self.paused_until:
             self.connect()
         self.reload_config()
         for label in self.alarms.due(self.config):
@@ -516,6 +522,22 @@ class Program:
             self.link.close()
 
 
+def open_window(option, script):
+    """Another window of this program, in its own process: the packaged program has them inside, the other as scripts."""
+    if getattr(sys, "frozen", False):
+        return subprocess.Popen([sys.executable, option])
+    exe = sys.executable.replace("python.exe", "pythonw.exe") if os.name == "nt" else sys.executable
+    return subprocess.Popen([exe, os.path.join(HERE, script)])
+
+
+def offer_setup():
+    """The first time, unless a knob that already works answers within a few seconds."""
+    import knob_setup
+    time.sleep(6)
+    if knob_setup.first_time():
+        open_window("--setup", "knob_win_setup.py")
+
+
 def tray(program):
     """A tray icon with Settings and Quit, if pystray is there. Runs beside the main loop."""
     try:
@@ -526,28 +548,33 @@ def tray(program):
     image = Image.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "desk-knob.ico"))
 
     def settings(*_):
-        if getattr(sys, "frozen", False):  # the packaged program opens its own settings window
-            subprocess.Popen([sys.executable, "--settings"])
-            return
-        script = os.path.join(HERE, "knob_win_settings.py")
-        exe = sys.executable.replace("python.exe", "pythonw.exe") if os.name == "nt" else sys.executable
-        subprocess.Popen([exe, script])
+        open_window("--settings", "knob_win_settings.py")
+
+    def set_up(*_):
+        open_window("--setup", "knob_win_setup.py")
 
     def quit_(icon, *_):
         icon.stop()
         os._exit(0)
 
     icon = pystray.Icon("desk-knob", image, "Desk Knob", pystray.Menu(
-        pystray.MenuItem("Settings", settings, default=True), pystray.MenuItem("Quit", quit_)))
+        pystray.MenuItem("Settings", settings, default=True), pystray.MenuItem("Set up a knob", set_up), pystray.MenuItem("Quit", quit_)))
     icon.run_detached()
     return icon
 
 
 def main():
+    if sys.argv[1:2] == ["--esptool"]:  # the setup window flashes with this
+        import knob_setup
+        return knob_setup.run_esptool(sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--print", action="store_true", help="print the lines instead of using the knob")
     ap.add_argument("--settings", action="store_true", help="open the settings window instead")
+    ap.add_argument("--setup", action="store_true", help="open the window that sets up a new knob instead")
     args = ap.parse_args()
+    if args.setup:
+        import knob_win_setup
+        return knob_win_setup.Setup().mainloop()
     if args.settings:
         import knob_win_settings
         return knob_win_settings.Settings().mainloop()
@@ -556,6 +583,7 @@ def main():
     program = Program(args.print)
     if not args.print:
         tray(program)
+        threading.Thread(target=offer_setup, daemon=True).start()
     print("Desk Knob: notifications are not supported on Windows", flush=True)
     try:
         program.run()

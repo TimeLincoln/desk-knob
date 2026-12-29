@@ -17,6 +17,8 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 import knob_config  # noqa: E402
+import knob_setup  # noqa: E402
+import knob_setup_window  # noqa: E402
 import knob_update  # noqa: E402
 from knob_version import VERSION  # noqa: E402
 
@@ -339,6 +341,9 @@ class Window(Adw.PreferencesWindow):
         group = Adw.PreferencesGroup(description="These settings are kept in the knob, so they are the same on every computer.")
         self.link_row = Adw.ActionRow(title="Desk Knob")
         group.add(self.link_row)
+        new = Adw.ActionRow(title="Set up a knob", subtitle="Install its firmware, connect it to Wi-Fi, or add the Bluetooth speaker")
+        new.add_suffix(self.button("Set up", lambda: knob_setup_window.SetupWindow(self).present()))
+        group.add(new)
         if knob_config.SOCKET:  # Linux
             wireless = Adw.SwitchRow(title="Wireless", subtitle="Reach the knob over the network when it is unplugged. Plug it in once first.",
                                      active=self.config.get("wireless", True))
@@ -749,7 +754,13 @@ class App(Adw.Application):
         super().__init__(application_id="local.desk_knob.Settings")
 
     def do_activate(self):
-        (self.props.active_window or Window(self)).present()
+        window = self.props.active_window
+        if window:
+            return window.present()
+        window = Window(self)
+        window.present()
+        if knob_setup.first_time():
+            knob_setup_window.SetupWindow(window).present()
 
 
 if __name__ == "__main__":

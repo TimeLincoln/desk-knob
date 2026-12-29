@@ -1,2 +1,4 @@
 # Lets the logged-in user open the desk knob's serial port (stats and flashing).
 SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", TAG+="uaccess"
+# The same for its second chip, seen with the USB-C plug turned over: a CH340 or CH343 serial chip, which other boards have too.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", TAG+="uaccess"
