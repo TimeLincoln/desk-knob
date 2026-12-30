@@ -2622,14 +2622,13 @@ void drawPage(uint16_t *into, int p) {
         strlcpy(two[i].reset, i ? usage.sevenReset : usage.fiveReset, sizeof two[i].reset);
         if (!live) continue;
         const UsageKnown::Pace p = UsageKnown::pace(two[i].percent, i ? usageKnown.sevenReset : usageKnown.fiveReset, i ? 7 * 86400 : 5 * 3600, now);
-        two[i].elapsed = p.elapsed;
         if (p.outAt) {
           const uint32_t left = (p.outAt - now) / 60;
-          two[i].over = true;
+          two[i].over = true, two[i].heading = 100;
           if (left >= 1440) snprintf(two[i].pace, sizeof two[i].pace, "Used up in %ud %uh", (unsigned)(left / 1440), (unsigned)(left / 60 % 24));
           else if (left >= 60) snprintf(two[i].pace, sizeof two[i].pace, "Used up in %uh %um", (unsigned)(left / 60), (unsigned)(left % 60));
           else snprintf(two[i].pace, sizeof two[i].pace, "Used up in %um", (unsigned)left);
-        } else if (p.percent >= 0 && two[i].percent < 100) snprintf(two[i].pace, sizeof two[i].pace, "On pace for %d%%", p.percent);
+        } else if (p.percent >= 0 && two[i].percent < 100) two[i].heading = p.percent, snprintf(two[i].pace, sizeof two[i].pace, "On pace for %d%%", p.percent);
       }
       ui.limits(two, usage.live);
     } else if (talking || !c.hasText() || c.state == Claude::PROBLEM)
