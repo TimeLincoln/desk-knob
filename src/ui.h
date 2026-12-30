@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "calendar.h"
+#include "moon.h"
 #include "font.h"
 #include "font_narrow.h"
 #include "canvas.h"
@@ -671,9 +672,10 @@ class Ui {
     }
   }
 
-  // Now in the top half; under it two pages side by side, moved by a finger: the rest of today, and the next days.
-  // slide: 0 today, 1 the days, or between them. now: see Hours.
-  static constexpr int FORECAST_TOP = 214;  // the pages are below this
+  // Now in the top half; under it three pages side by side, moved by a finger: the rest of today, the next days, and the moon.
+  // slide: 0 today, 1 the days, 2 the moon, or between them. now: see Hours. zone: what is in it for the time zone. southern: the moon is
+  // seen the other way up there.
+  static constexpr int FORECAST_PAGES = 3, FORECAST_TOP = 214;  // the pages are below this
   static constexpr float NOW_ICON = 0.95f, DAY_ICON = 0.55f;
   // Another number whenever one of the pictures on it is at another step of its loop: the time to draw it again. Drawn at a pace of its
   // own, some steps would stay twice as long as others.
@@ -682,7 +684,7 @@ class Ui {
     int at[4];
     const int shown = slide < 1 ? hours.pick(now, 4, at) : 0;
     for (int i = 0; i < shown; i++) h = h * 41 + iconStep(hours.icon[at[i]], ms);
-    for (int i = 0; i < FORECAST_DAYS && slide > 0; i++) h = h * 41 + iconStep(days[i].icon, ms);
+    for (int i = 0; i < FORECAST_DAYS && slide > 0 && slide < 2; i++) h = h * 41 + iconStep(days[i].icon, ms);
     return h;
   }
   static void spritesFor(int icon) {  // the large picture takes the most room, so the last weather's is not kept
@@ -690,7 +692,8 @@ class Ui {
     if (sprites.full() || kept != icon) sprites.clear(), kept = icon;
   }
   // Makes one picture that the forecast will need and does not have yet; false if it has them all. For when nothing else is going on.
-  static bool forecastAhead(const Clock &c, const Day *days, const Hours &hours, uint32_t now) {
+  static bool forecastAhead(const Clock &c, const Day *days, const Hours &hours, uint32_t now, int zone, bool southern) {
+    if (now) moonsFor(now, zone, southern);
     spritesFor(c.icon);
     int kinds[4 + FORECAST_DAYS], at[4], n = 0;
     const int shown = hours.pick(now, 4, at);
@@ -701,7 +704,7 @@ class Ui {
       if (iconAhead(kinds[i], 256, DAY_ICON, false)) return true;
     return false;
   }
-  void forecast(const Clock &c, const Day *days, const Hours &hours, uint32_t now, bool clock24, float slide) {
+  void forecast(const Clock &c, const Day *days, const Hours &hours, uint32_t now, bool clock24, float slide, int zone = 0, bool southern = false) {
     if (!days[0].name[0]) return message("No forecast yet");
     if (rec) spritesFor(c.icon);
     clear();
@@ -767,10 +770,83 @@ class Ui {
       text(kTiny, left + w - width(kTiny, days[i].low), 292, days[i].low, GREY);
       centeredAt(kTiny, cx, 313, days[i].chance, SKY_BLUE);
     }
-    for (int i = 0; i < 2; i++) {  // which page this is
+    if (slide > 1) moonPage(off + 2 * SCREEN, now, zone, southern);
+    for (int i = 0; i < FORECAST_PAGES; i++) {  // which page this is
       const float on = 1 - fminf(1, fabsf(slide - i));
-      disc(SCREEN / 2 + (i ? 8 : -8), 336, 3.2f, mix(TRACK, WHITE, (int)(255 * on)));
+      disc(SCREEN / 2 + (i - 1) * 16, 336, 3.2f, mix(TRACK, WHITE, (int)(255 * on)));
     }
+  }
+
+  // The moon today and its next three phases, worked out again every ten minutes; their pictures only when they differ.
+  static constexpr int MOON = 38, MOONS = 4;  // the size of a picture
+  struct Moons {
+    Moon moon;
+    uint32_t madeFor = 0, pictureOf[MOONS] = {};
+    int zone = 0;
+    uint16_t *pictures = nullptr;  // on black
+  };
+  static Moons &moonsFor(uint32_t now, int zone, bool southern) {
+    static Moons all;
+    if (const uint32_t at = now / 600 + 1; at != all.madeFor || zone != all.zone) all.moon = Moon::of(now - zone, zone), all.madeFor = at, all.zone = zone;
+    if (!all.pictures && !(all.pictures = (uint16_t *)farMemory(MOONS * MOON * MOON * 2))) return all;
+    for (int i = 0; i < MOONS; i++) {
+      const Moon::Phase phase = i ? all.moon.next[i - 1].phase : Moon::NEW;
+      const int lit = !i ? (int)lroundf(all.moon.lit * 100) : phase == Moon::NEW ? 0 : phase == Moon::FULL ? 100 : 50;
+      const bool waxing = i ? phase == Moon::FIRST : all.moon.waxing;
+      const uint32_t what = 1 + lit * 4 + waxing * 2 + southern;
+      if (all.pictureOf[i] != what) moonPicture(all.pictures + i * MOON * MOON, lit / 100.0f, waxing, southern), all.pictureOf[i] = what;
+    }
+    return all;
+  }
+  // The moon with its lit part, from 0 to 1; the edge of the shadow is half an ellipse.
+  static void moonPicture(uint16_t *out, float lit, bool waxing, bool southern) {
+    static constexpr struct { float x, y, r, dark; } seas[] = {{-0.38f, -0.38f, 0.36f, 0.22f}, {0.20f, -0.36f, 0.22f, 0.24f}, {0.40f, -0.08f, 0.24f, 0.24f}, {-0.55f, 0.10f, 0.34f, 0.18f}, {-0.18f, 0.40f, 0.22f, 0.14f}, {0.74f, -0.28f, 0.13f, 0.22f}};
+    constexpr float R = MOON / 2 - 1;
+    const float edge = 1 - 2 * lit, turn = southern ? -1 : 1;  // where the shadow ends in the middle row, from -1 to 1
+    for (int y = 0; y < MOON; y++) {
+      for (int x = 0; x < MOON; x++) {
+        const float dx = x + 0.5f - MOON / 2.0f, dy = y + 0.5f - MOON / 2.0f, in = fmaxf(0, fminf(1, R + 0.5f - sqrtf(dx * dx + dy * dy)));
+        const float u = dx / R * turn, v = dy / R * turn;  // as seen from the north
+        const float light = fmaxf(0, fminf(1, ((waxing ? u : -u) - edge * sqrtf(fmaxf(0, 1 - v * v))) * R + lit));
+        float bright = 1;
+        for (const auto &s : seas) {
+          const float a = u - s.x, b = v - s.y, deep = 1 - (a * a + b * b) / (s.r * s.r);
+          if (deep > 0) bright -= s.dark * fminf(1, deep * 2);
+        }
+        bright = fmaxf(bright, 0.62f) * in;
+        *out++ = mix(rgb((int)(52 * bright), (int)(54 * bright), (int)(68 * bright)), rgb((int)(246 * bright), (int)(238 * bright), (int)(218 * bright)), (int)(255 * light));
+      }
+    }
+  }
+  void moonAt(int x, int y, const uint16_t *picture, uint32_t what) {
+    if (x + MOON <= 0 || x >= SCREEN) return;
+    if (rec) return rec->add(most(x, 0), y, least(x + MOON, SCREEN) - 1, y + MOON - 1, hashOf(23, x, y, what), [=](Ui &u) { u.moonAt(x, y, picture, what); });
+    const int from = most(x, left), to = least(x + MOON, right);
+    for (int j = most(y, top); j < y + MOON && j < bottom; j++)
+      if (to > from) memcpy(fb + j * SCREEN + from, picture + (j - y) * MOON + from - x, (to - from) * 2);
+  }
+  // off: how far to the right it is.
+  void moonPage(int off, uint32_t now, int zone, bool southern) {
+    if (!now) return centeredAt(kTiny, SCREEN / 2 + off, 275, "Waiting for the date", GREY);
+    static const char *const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    static const char *const phases[] = {"New", "First", "Full", "Last"};
+    const Moons &all = moonsFor(now, zone, southern);
+    for (int i = 0; i < MOONS; i++) {
+      const int cx = SCREEN / 2 + off + lroundf((i - 1.5f) * 72);
+      if (cx < -40 || cx > SCREEN + 40) continue;
+      char day[20] = "Today", under[8];
+      if (i) {
+        const Moon::Event &e = all.moon.next[i - 1];
+        int d;
+        const Month m = Month::at(Month::indexOf(e.at + zone, d));
+        snprintf(day, sizeof day, "%s %d", months[m.month - 1], d);
+        snprintf(under, sizeof under, "%s", phases[e.phase]);
+      } else snprintf(under, sizeof under, "%d%%", (int)lroundf(all.moon.lit * 100));
+      if (all.pictures) moonAt(cx - MOON / 2, 260 - MOON / 2, all.pictures + i * MOON * MOON, all.pictureOf[i]);
+      centeredAt(kTiny, cx, 235, day, LAVENDER);
+      centeredAt(kTiny, cx, 295, under, WHITE);
+    }
+    centeredAt(kTiny, SCREEN / 2 + off, 317, all.moon.name, SKY_BLUE);
   }
 
   // The timer has the alarms beside it: both names at the top, with a highlight on the one that is shown. at: 0 the timer, 1 the alarms, and
@@ -2767,10 +2843,10 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     const int from = most(l, left), to = least(r + 1, right);
     const float w = g->w, h = g->h;
     for (int py = most(t, top); py <= b && py < bottom; py++) {
-      const float dx = from + 0.5f - gx, dy = py + 0.5f - gy;  // turned into the letter's own directions, which a step to the right changes by cu and -su
-      float fx = dx * cu + dy * su + g->advance / 2.0f - g->ox - 0.5f - cu, fy = -dx * su + dy * cu - g->oy - 0.5f + su;
+      const float dx = l + 0.5f - gx, dy = py + 0.5f - gy;  // turned into the letter's own directions, which a step to the right changes by cu and -su
+      const float fx0 = dx * cu + dy * su + g->advance / 2.0f - g->ox - 0.5f, fy0 = -dx * su + dy * cu - g->oy - 0.5f;
       for (int px = from; px < to; px++) {
-        fx += cu, fy -= su;
+        const float fx = fx0 + (px - l) * cu, fy = fy0 - (px - l) * su;  // the same whichever part of the letter is drawn
         if (fx <= -1 || fy <= -1 || fx >= w || fy >= h) continue;
         const int i = down(fx), j = down(fy);
         const int u0 = alpha(i, j), u1 = alpha(i + 1, j), d0 = alpha(i, j + 1), d1 = alpha(i + 1, j + 1);

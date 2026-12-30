@@ -14,7 +14,7 @@ touch the screen, or an alarm or the timer rings; with a cable in, only the scre
 
 | Page | Ring | Tap |
 | --- | --- | --- |
-| **Home**: clock, weather, and your Claude usage as bars round the edge | volume (minutes in the timer, months in the calendar) | the date opens the calendar (turn the ring or drag up and down for other months, swipe sideways to go back), the time opens the timer (swipe left there for the alarms, which the knob rings by itself), the weather the forecast: now, and under it the hours ahead or, one swipe further, the next 3 days; swipe the upper half sideways to go back |
+| **Home**: clock, weather, and your Claude usage as bars round the edge | volume (minutes in the timer, months in the calendar) | the date opens the calendar (turn the ring or drag up and down for other months, swipe sideways to go back), the time opens the timer (swipe left there for the alarms, which the knob rings by itself), the weather the forecast: now, and under it the hours ahead or, one swipe further, the next 3 days, and after those the moon today and the dates of its next phases; swipe the upper half sideways to go back |
 | **PC stats**: processor, memory, graphics, network | volume | |
 | **Now playing**: title, artist, cover, position | scrub (in the scrub view) | previous, play/pause, next; the title opens the scrub view |
 | **Scroll**: a touchpad and scroll wheel | scroll | tap to click; tap the keyboard button to type on the PC with the knob's wedge keyboard (swipe sideways to leave) |

@@ -165,6 +165,7 @@ class Net {
     refreshAt = 0;  // weather is fetched again in the new units
   }
   int zoneSeconds() const { return utcOffset; }
+  bool southern() const { return located && latitude < 0; }
   bool is24Hour() const { return clock24; }
   void setClock24(bool on) {
     clock24 = on;

@@ -96,7 +96,7 @@ Stats stats;
 Clock wall;
 Day forecast[FORECAST_DAYS];
 Hours hours;
-int forecastPage = 0;       // under the forecast's line: 0 the rest of today, 1 the next days
+int forecastPage = 0;       // under the forecast's line: 0 the rest of today, 1 the next days, 2 the moon
 float forecastSlide = 0, forecastBase = 0;  // where they are, on the way between them too
 Glide forecastGlide;
 uint32_t weatherSeen = 0;  // when the weather shown was last told, in seconds since 1970; it stays until there is newer
@@ -2254,7 +2254,7 @@ void parseLine(char *line) {
       *t = {};
     }
   } else if (!strncmp(line, "FORECAST ", 9)) {  // for testing: opens the forecast on one of its pages; with -1 the clock
-    page = PAGE_HOME, forecastView = line[9] != '-', forecastPage = line[9] == '1', dirty = true;
+    page = PAGE_HOME, forecastView = line[9] != '-', forecastPage = constrain(atoi(line + 9), 0, Ui::FORECAST_PAGES - 1), dirty = true;
     Serial.printf("HOURS %d, feels %s, humidity %s, pictures drawn %lu\n", hours.count, hours.feels, hours.humidity, (unsigned long)pictures);
   } else if (!strncmp(line, "CALENDAR ", 9)) {  // for testing: opens it, that many months from now; with x the clock
     page = PAGE_HOME, calendarView = line[9] != 'x', forecastView = timerView = false, calendarMonth = atoi(line + 9), dirty = true;
@@ -2588,7 +2588,7 @@ void drawPage(uint16_t *into, int p) {
   } else if (p == PAGE_HOME && timerView)
     ui.timer(timerSeconds(), timerTotalS ? timerTotalS : timerSetS, timerTotalS > 0, timerRunning);
   else if (p == PAGE_HOME && calendarView) ui.calendar(epochNow() + net.zoneSeconds(), calendarScroll);
-  else if (p == PAGE_HOME && forecastView) ui.animMs = millis(), wall.windDeg = windDegrees(wall.wind), ui.forecast(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, net.is24Hour(), forecastSlide);
+  else if (p == PAGE_HOME && forecastView) ui.animMs = millis(), wall.windDeg = windDegrees(wall.wind), ui.forecast(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, net.is24Hour(), forecastSlide, net.zoneSeconds(), net.southern());
   else if (p == PAGE_CLAUDE) {
     const Claude &c = *claude;
     if (!talking && claudeView == CV_LIST) {
@@ -3713,7 +3713,7 @@ void pollTouch() {
       dirty = true;
     }
     if (drag == DRAG_AWAY && sliding) slideX = awaySign > 0 ? max(0, x - dragX) : awaySign < 0 ? min(0, x - dragX) : x - dragX;
-    if (drag == DRAG_FORECAST) forecastSlide = Glide::pulled(forecastBase - (x - dragX) / (float)SCREEN, 0, 1), dirty = true;
+    if (drag == DRAG_FORECAST) forecastSlide = Glide::pulled(forecastBase - (x - dragX) / (float)SCREEN, 0, Ui::FORECAST_PAGES - 1), dirty = true;
     if (drag == DRAG_PANEL && sliding) {
       slideX = y - dragY;
       if (!panelStepAllowed(slideX < 0 ? 1 : -1)) slideX = 0;
@@ -3751,12 +3751,12 @@ void pollTouch() {
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_FORECAST) {  // let go: on to the page it was heading for
-      const int to = constrain((int)lroundf(forecastSlide - vx * 0.25f / SCREEN), 0, 1);
+      const int to = constrain((int)lroundf(forecastSlide - vx * 0.25f / SCREEN), max(forecastPage - 1, 0), min(forecastPage + 1, Ui::FORECAST_PAGES - 1));  // one at a time
       if (to != forecastPage) haptic(EFFECT_TICK);
       forecastPage = to;
       forecastGlide.held = false;
       forecastGlide.speed = -vx / SCREEN;
-      forecastGlide.end = to ? 1 : -1;
+      forecastGlide.end = to == Ui::FORECAST_PAGES - 1 ? 1 : to ? 0 : -1;
       lastActivity = millis();
       dirty = true;
     } else if (drag == DRAG_LIST) {  // let go: it flies on if that was a flick, and stops on an entry
@@ -5084,7 +5084,7 @@ void loop() {
   }
   else if (static uint32_t lookedAt = 0; !sliding && !dirty && !fingerDown && !edgeTouch && page == PAGE_HOME && !timerView && !covered() && millis() - lookedAt > 500) {
     // Idle: the forecast's icons, one a turn, so it opens and moves smoothly.
-    if (!Ui::forecastAhead(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0)) lookedAt = millis();
+    if (!Ui::forecastAhead(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, net.zoneSeconds(), net.southern())) lookedAt = millis();
   }
   else if (!sliding && !dirty && !fingerDown && !edgeTouch && !panel && page == PAGE_HOME && timerView && !alarmEditing && !showNote && !covered() && (!tabReady || millis() - tabAt > 1000))
     drawTab();
