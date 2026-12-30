@@ -1729,7 +1729,7 @@ class Ui {
     iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
   }
 
-  // The Claude limits: each a gauge with how much is used and, dimmer, on to where that is heading by the time it resets: to the end, and red,
+  // The Claude limits: each a gauge with how much is used and, dimmer, on to where that is heading by the time it resets: to the end
   // if it will be used up before (over). Both are open at the bottom and go from the same place to the same place, so the marks at 20, 40, 60 and 80% inside them are for both.
   struct Limit { int percent = -1, heading = -1; char reset[28] = "", pace[40] = ""; bool over = false; };
   void limits(const Limit *two, float live) {
@@ -1745,7 +1745,7 @@ class Ui {
       const int y = i ? 212 : 106;
       arc(180, 180, radius, 6, START, SWEEP, TRACK);
       const int used = l.percent > 100 ? 100 : l.percent;
-      if (l.heading > used && used >= 0) arc(180, 180, radius, 6, START, SWEEP / 100 * (l.heading > 100 ? 100 : l.heading), mix(TRACK, l.over ? rgb(255, 130, 120) : hue, 95));
+      if (l.heading > used && used >= 0) arc(180, 180, radius, 6, START, SWEEP / 100 * (l.heading > 100 ? 100 : l.heading), mix(TRACK, hue, 95));
       if (used > 0) arc(180, 180, radius, 6, START, SWEEP / 100 * used, hue);
       char t[32];
       if (l.percent < 0) snprintf(t, sizeof t, "%s", names[i]);
