@@ -1729,22 +1729,25 @@ class Ui {
     iconCentred(0xf130, 180, TALK_Y, INK, 0.75f);
   }
 
-  // The Claude limits: each a ring with how much is used, and a mark for how much of its time has gone.
+  // The Claude limits: each a gauge with how much is used, and a white mark across it for how much of its time has gone. Both are open at the
+  // bottom and go from the same place to the same place, so the marks at 20, 40, 60 and 80% inside them are for both.
   struct Limit { int percent = -1; float elapsed = 0; char reset[28] = "", pace[40] = ""; bool over = false; };
   void limits(const Limit *two, float live) {
+    constexpr float HALF_GAP = 28, START = 180 + HALF_GAP, SWEEP = 360 - 2 * HALF_GAP;  // the marks: two level with the space between the limits, two well clear of the title
     clear();
+    ticks(START, SWEEP, 162);
     static const char *const names[] = {"5 hours", "7 days"};
     const uint16_t hues[] = {CORAL, rgb(176, 156, 236)};
     for (int i = 0; i < 2; i++) {
       const Limit &l = two[i];
-      const float radius = i ? 158 : 172;
+      const float radius = i ? 162 : 172;
       const uint16_t hue = mix(GREY, l.percent >= 90 ? RED : hues[i], (int)(255 * live));
       const int y = i ? 212 : 106;
-      arc(180, 180, radius, 8, 0, 360, TRACK);
-      if (l.percent > 0) arc(180, 180, radius, 8, 0, 3.6f * (l.percent > 100 ? 100 : l.percent), hue);
+      arc(180, 180, radius, 6, START, SWEEP, TRACK);
+      if (l.percent > 0) arc(180, 180, radius, 6, START, SWEEP / 100 * (l.percent > 100 ? 100 : l.percent), hue);
       if (l.elapsed > 0) {
-        const float a = l.elapsed * 6.28319f, sn = sinf(a), cs = cosf(a);
-        stroke(180 + (radius - 5) * sn, 180 - (radius - 5) * cs, 180 + (radius + 5) * sn, 180 - (radius + 5) * cs, 1.6f, WHITE);
+        const float a = (START + SWEEP * fminf(1, l.elapsed)) / 57.29578f, sn = sinf(a), cs = cosf(a);
+        stroke(180 + (radius - 4) * sn, 180 - (radius - 4) * cs, 180 + (radius + 4) * sn, 180 - (radius + 4) * cs, 1.6f, WHITE);
       }
       char t[32];
       if (l.percent < 0) snprintf(t, sizeof t, "%s", names[i]);
@@ -1753,7 +1756,7 @@ class Ui {
       centered(kTiny, y + 24, l.percent < 0 ? "Not known" : l.reset, GREY);
       centered(kTiny, y + 46, l.pace, l.over ? rgb(255, 130, 120) : WHITE);
     }
-    topTitle("Usage limits", GREY, 134);
+    topTitle("Usage", GREY, 134);
   }
 
   // A session asks permission: who, for what in its own words, and exactly what it would do. end: all of it has been on the screen.

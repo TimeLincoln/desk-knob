@@ -247,7 +247,7 @@ int main(int argc, char **argv) {
       case 253: {
         Ui::Limit two[2];
         two[0].percent = 42, two[0].elapsed = 0.55f, strcpy(two[0].reset, "resets in 2h 15m"), strcpy(two[0].pace, "On pace for 76%");
-        two[1].percent = 61, two[1].elapsed = 0.4f, two[1].over = true, strcpy(two[1].reset, "resets in 4d 5h"), strcpy(two[1].pace, "Used up in 1d 19h");
+        two[1].percent = 61, two[1].elapsed = 0.45f, two[1].over = true, strcpy(two[1].reset, "resets in 3d 20h"), strcpy(two[1].pace, "Used up in 2d 0h");
         ui.limits(two, 1);
         break;
       }
