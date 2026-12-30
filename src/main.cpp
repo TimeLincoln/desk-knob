@@ -527,6 +527,8 @@ float noteLineScroll = 0;
 Glide noteLineGlide;
 bool showNote = false;  // a new notification is shown over the page
 uint32_t noteShownAt = 0;
+int noteAway = -1;  // the one that is being swiped off the page it came over
+bool notePopup() { return showNote || noteAway >= 0; }
 int volume = -1;  // unknown until the PC reports it
 bool muted = false;
 char title[128] = "", artist[128] = "";
@@ -714,6 +716,7 @@ void timerTurn(int steps) {
 bool covered();
 void panelTap(int x, int y);
 void slideBeginSideways();
+void noteAwayBegin();
 bool alarmTap(int x, int y);
 extern bool clockUnderReady;
 struct { uint32_t startedMs = 0, shownMs = 0, doneMs = 0, pictures = 0, slowest = 0; } boot;
@@ -1093,6 +1096,7 @@ void noteRoom() {  // for a new one, in notes[0]
   noteCount = min(noteCount + 1, NOTES_KEPT);
   notes[0].seen = false;
   if (noteSwiped >= 0) noteSwiped++;
+  if (noteAway >= 0) noteAway++;
   if (noteTop) noteTop++, noteScroll++;  // the list that is looked at stays where it is
 }
 void noteDelete(int i) {
@@ -2205,6 +2209,10 @@ void parseLine(char *line) {
       int x = 0, y = 0;
       if (sscanf(line + 5, "%d %d", &x, &y) == 2 && panel) panelTap(x, y);
     }
+    if (line[4] == 'v' && showNote && !covered()) {  // "LAN v": the notification that came goes off to one side; "LAN v0": let go too early
+      noteAwayBegin();
+      slideHeld = false, slideX = -90, slideTarget = line[5] == '0' ? 0 : -SCREEN;
+    }
     if (line[4] == 'a' && noteOpen) {  // the open notification goes off to one side
       slideBeginSideways();
       slideHeld = false, slideTarget = -SCREEN;
@@ -2216,7 +2224,7 @@ void parseLine(char *line) {
     }
     if (line[4] == 'r') knobSteps += atoi(line + 5);
     if (line[4] == 'w' && panel == PANEL_QUICK) noteSwiped = atoi(line + 5), memoRevealed = true;
-    if (line[4] == '#') Serial.printf("NOTES %d, unread %d, top %d, open %d, line %d of %d, moved aside %d\n", noteCount, unread, noteTop, noteOpen, noteLineTop, noteLineCount, noteSwiped);
+    if (line[4] == '#') Serial.printf("NOTES popup %d away %d view %d slide %u us\n", showNote, noteAway, viewShown, (unsigned)slideUs), Serial.printf("NOTES %d, unread %d, top %d, open %d, line %d of %d, moved aside %d\n", noteCount, unread, noteTop, noteOpen, noteLineTop, noteLineCount, noteSwiped);
     if (line[4] == 'q') panel = PANEL_QUICK, lastActivity = millis(), dirty = true;
     Serial.printf("LAN linked %d, link '%s' by %d, claude via %d, volume %d, song %d letters, cover %d, error %d, computers %d:", lan.linked(), linkName(), linkKind(), claudeVia, volume, (int)strlen(title), artReady, lan.lastFailure(), pcCount);
     for (int i = 0; i < pcCount; i++) Serial.printf(" [%s%s%s%s]", pcs[i].paired ? "paired " : "", pcs[i].seen ? "seen " : "", pcs[i].chosen ? "chosen " : "", pcs[i].connected ? "connected" : "");
@@ -2931,10 +2939,26 @@ void slideBeginSideways() {
   showVolume = showNote = false;
 }
 
+// The notification that came over the page: the same, and what it came over is revealed.
+void noteAwayBegin() {
+  noteAway = 0;
+  awaySign = 0;
+  slideBeginSideways();
+}
+
 ClaudeView claudeUnder() { return claudeView == CV_LIST ? CV_TALK : claudeView == CV_ABOUT ? CV_SESSION : CV_LIST; }
 
 // The clock, drawn without the forecast or timer on top of it.
 void drawClockUnder(uint16_t *into) {
+  if (notePopup()) {  // under a notification that came: what is open
+    const uint32_t tick = Ui::tickMs;
+    const bool ticking = Ui::ticking;
+    Ui::tickMs = 0;
+    if (panel) drawPanel(into, panel);
+    else drawPage(into, page);
+    Ui::tickMs = tick, Ui::ticking = ticking;
+    return;
+  }
   if (panel) {  // under an open notification: the list
     const uint32_t tick = Ui::tickMs;
     const bool ticking = Ui::ticking;
@@ -3001,6 +3025,17 @@ void slideTo(int step) {
 
 void claudeBack();
 void slideFinish() {
+  if (slideSideways && noteAway >= 0) {
+    const bool away = slideTarget != 0, another = showNote;  // another: it came during the slide
+    if (away && noteAway < noteCount) notes[noteAway].seen = true;
+    if (!away) showNote = true, noteShownAt = millis();
+    noteAway = -1;
+    slideSideways = sliding = false;
+    viewShown = viewNow(!away), frameOld = away;
+    if (away || another) notesChanged();
+    dirty = true;
+    return;
+  }
   if (slideSideways) {
     if (slideTarget != 0 && panel) noteOpen = false;  // a notification: the others are left
     else if (slideTarget != 0 && timerView && awayTo == AWAY_TAB) alarmTab = !alarmTab, std::swap(frame, tabFrame);  // that one now holds what was left
@@ -3072,7 +3107,7 @@ void tabsDraw() {
 void slideDraw() {
   if (!frame || !sideFrame[0] || !sideFrame[1] || !clockFrame) return;
   const uint32_t t0 = micros();
-  if (slideSideways && timerView && !panel && awayTo == AWAY_TAB) return tabsDraw();
+  if (slideSideways && noteAway < 0 && timerView && !panel && awayTo == AWAY_TAB) return tabsDraw();
   if (slideSideways) {  // the page slides off to one side, the clock stays put and shows where it left
     const int shift = constrain((int)lroundf(slideX), -SCREEN, SCREEN);
     if (!clockUnderReady) {  // it is normally drawn ahead of time, while idle; this is only if it was not
@@ -3478,6 +3513,7 @@ void pollTouch() {
     return;
   }
   if (!readTouch(down, x, y, vx, vy)) return;
+  const bool popup = showNote && !covered();  // the page under it gets no touches
   fingerDown = down;
   pressHeld = down && (!wasDown || (drag == NO_DRAG && !moved && hypotf(x - startX, y - startY) < DRAG_START_MOVE));
   if (down && !wasDown) pressX = x, pressY = y;
@@ -3509,19 +3545,19 @@ void pollTouch() {
     }
     // Right at the rim the chip's first readings jump about: the touch starts from the first steady one.
     settleUntil = hypotf(x - 180, y - 180) > 160 ? millis() + 60 : 0;
-    if (page == PAGE_MEDIA && scrubView && !panel && mediaCanSeek && title[0] && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::scrubTouch(x, y, mediaLength) >= 0) drag = DRAG_RING;  // a finger on the ring moves the position
+    if (page == PAGE_MEDIA && scrubView && !panel && !popup && mediaCanSeek && title[0] && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::scrubTouch(x, y, mediaLength) >= 0) drag = DRAG_RING;  // a finger on the ring moves the position
   }
   if (down && wasDown && drag == NO_DRAG && millis() < settleUntil) startX = x, startY = y;
-  if (down && !wasDown && page == PAGE_CAMERA && !cameraReview && !panel && !covered() && !edgeTouch) {  // a wedge lights as the finger lands
+  if (down && !wasDown && page == PAGE_CAMERA && !cameraReview && !panel && !popup && !covered() && !edgeTouch) {  // a wedge lights as the finger lands
     const int w = Ui::cameraShutterHit(x, y) ? 4 : Ui::cameraTimerHit(x, y) ? 0 : -1;
     if (w >= 0) cameraPressed = w, dirty = true;
   }
-  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SCROLL && !pcKeys && !panel && !covered() && y > EDGE_TOP && y < EDGE_BOTTOM && hypotf(x - 180, y - 180) < PAD_RADIUS) {
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_SCROLL && !pcKeys && !panel && !popup && !covered() && y > EDGE_TOP && y < EDGE_BOTTOM && hypotf(x - 180, y - 180) < PAD_RADIUS) {
     drag = DRAG_PAD;  // a finger on the touchpad: the swipes for the panel and menu start outside it
     padX = x;
     padY = y;
   }
-  if (down && !wasDown && drag == NO_DRAG && page == PAGE_CLAUDE && !panel && !covered() && !memoBusy && !talking && !moved && claude->online &&
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_CLAUDE && !panel && !popup && !covered() && !memoBusy && !talking && !moved && claude->online &&
       claude->state != Claude::THINKING && claude->state != Claude::WORKING && claudeView != CV_LIST && claudeView != CV_USAGE &&
       Ui::talkHit(x, y, sessionView() || (claude->hasText() && claude->state != Claude::PROBLEM))) {
     drag = DRAG_MEMO;  // the same for a question: it listens until the finger lifts
@@ -3531,13 +3567,13 @@ void pollTouch() {
     haptic(EFFECT_CLICK);
     dirty = true;
   }
-  if (down && !wasDown && drag == NO_DRAG && page == PAGE_MEMO && memoView == MV_RECORD && !panel && !covered() && !memoBusy && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::memoHit(x, y)) {
+  if (down && !wasDown && drag == NO_DRAG && page == PAGE_MEMO && memoView == MV_RECORD && !panel && !popup && !covered() && !memoBusy && y > EDGE_TOP && y < EDGE_BOTTOM && Ui::memoHit(x, y)) {
     drag = DRAG_MEMO;  // a finger on the button: it records until it lifts
     memoStart();
     haptic(EFFECT_CLICK);
     dirty = true;
   }
-  if (down && !wasDown && drag == NO_DRAG && ((page == PAGE_SETTINGS && typingFlow()) || (page == PAGE_SCROLL && pcKeys)) && !panel && !covered() &&
+  if (down && !wasDown && drag == NO_DRAG && ((page == PAGE_SETTINGS && typingFlow()) || (page == PAGE_SCROLL && pcKeys)) && !panel && !popup && !covered() &&
       Ui::keyHit(x, y) >= 0) {
     drag = DRAG_KEYS;  // a finger on the keys: the wedge under it is picked when it lifts
     if (keyGroup < 0) keyGroup = Ui::keyHit(x, y);  // the group under the finger opens at once
@@ -3588,7 +3624,7 @@ void pollTouch() {
     moved = true;
     lastActivity = millis();
   } else if (down) {
-    if (drag == NO_DRAG && !ringing && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE && abs(y - startY) > abs(x - startX) &&
+    if (drag == NO_DRAG && !ringing && !popup && max(abs(x - startX), abs(y - startY)) > DRAG_START_MOVE && abs(y - startY) > abs(x - startX) &&
         (startY > EDGE_TOP || (panel && !askShown)) && startY < (panel && !askShown && !noteOpen ? 230 : EDGE_BOTTOM) &&  // under the cards a swipe up closes the panel
         shownList().glide) {
       drag = DRAG_LIST;  // from the middle of a list, up and down moves along it; the panels come from the edges
@@ -3598,7 +3634,7 @@ void pollTouch() {
       memoRevealed = false;  // scrolling puts a revealed delete button away
       moved = true;
     }
-    if (drag == NO_DRAG && !moved && millis() - startMs > 450 && panel == PANEL_LAUNCHER && !sliding && !ringing && !askShown && dial.page < 0) {
+    if (drag == NO_DRAG && !moved && millis() - startMs > 450 && panel == PANEL_LAUNCHER && !popup && !sliding && !ringing && !askShown && dial.page < 0) {
       int list[PAGE_COUNT];
       const int n = shownPages(list), hit = Ui::radialHit(startX, startY, n);  // held: it can change places with another
       if (hit >= 0 && hit < n) {
@@ -3608,7 +3644,7 @@ void pollTouch() {
         dirty = true;
       }
     }
-    if (drag == NO_DRAG && !moved && millis() - startMs > 450 && page == PAGE_SETTINGS && (flow == FLOW_COMPUTER || flow == FLOW_LINKS) && !panel && !covered() && !memoRevealed && !rowMoving[0] && rowLast() > rowFirst()) {
+    if (drag == NO_DRAG && !moved && millis() - startMs > 450 && page == PAGE_SETTINGS && (flow == FLOW_COMPUTER || flow == FLOW_LINKS) && !panel && !popup && !covered() && !memoRevealed && !rowMoving[0] && rowLast() > rowFirst()) {
       const int hit = Ui::listHit(startY, listSelected, flowCount());  // held: it can be moved to another place in the order
       if (hit >= rowFirst() && hit <= rowLast()) {
         drag = DRAG_ROW;
@@ -3623,8 +3659,12 @@ void pollTouch() {
       const bool toPanel = (startY >= EDGE_BOTTOM && y < startY) || (startY <= EDGE_TOP && y > startY);
       const bool crooked = edgeTouch && toPanel && abs(y - startY) * 2 >= abs(x - startX);
       if (abs(x - startX) > abs(y - startY) && !crooked) {
-        const int card = panel == PANEL_QUICK && !noteOpen && !adjusting ? Ui::noteHit(startY, noteTop, noteCount) : -1;
-        if (card >= 0 && card < noteCount && (x < startX || (memoRevealed && card == noteSwiped))) {
+        const int card = panel == PANEL_QUICK && !popup && !noteOpen && !adjusting ? Ui::noteHit(startY, noteTop, noteCount) : -1;
+        if (popup) {
+          drag = DRAG_AWAY;  // either way, to what it came over
+          dragX = x;
+          noteAwayBegin();
+        } else if (card >= 0 && card < noteCount && (x < startX || (memoRevealed && card == noteSwiped))) {
           if (card != noteSwiped) memoRevealed = false, memoRevealNow = 0;
           noteSwiped = card;
           drag = DRAG_REVEAL;
@@ -4983,7 +5023,7 @@ void loop() {
       haptic(EFFECT_ALARM);
     }
   }
-  if (showNote && millis() - noteShownAt > NOTE_SHOW_MS) {
+  if (showNote && !pressHeld && millis() - noteShownAt > NOTE_SHOW_MS) {  // not from under a finger
     showNote = false;
     dirty = true;
   }
@@ -4993,6 +5033,7 @@ void loop() {
   if (sliding) fadeAt = 0;
   if (sliding && covered()) {
     sliding = false;
+    noteAway = -1;
     frameOld = true;
     dirty = true;
   } else if (sliding) {
@@ -5010,12 +5051,13 @@ void loop() {
     }
   }
   lastStep = now;
-  static bool noteWasOpen = false;
+  static bool noteWasOpen = false, popupWas = false;
+  if (notePopup() != popupWas) popupWas = !popupWas, clockUnderReady = false;
   if (noteOpen != noteWasOpen) noteWasOpen = noteOpen, clockUnderReady = false;
   static ClaudeView viewWas = CV_TALK;
   if (claudeView != viewWas) viewWas = claudeView, clockUnderReady = false;
   const bool claudeOver = page == PAGE_CLAUDE && claudeView != CV_TALK && !talking;
-  if (!noteOpen && !overClock() && !cameraReview && !slideToPage && !claudeOver) clockUnderReady = false;  // drawn afresh each time one of them opens
+  if (!popupWas && !noteOpen && !overClock() && !cameraReview && !slideToPage && !claudeOver) clockUnderReady = false;  // drawn afresh each time one of them opens
   if (checking) {  // nothing is drawn: the screen is off
   } else if (dirty && !sliding && !edgeTouch) {
     dirty = false;
@@ -5033,7 +5075,7 @@ void loop() {
     frameMs = millis() - now;
   } else if (fadeAt && !sliding) {
     fadeDraw();
-  } else if (!sliding && !dirty && !edgeTouch && (panel ? noteOpen : (page == PAGE_HOME && overClock()) || (page == PAGE_CAMERA && cameraReview) || claudeOver) && !showVolume && !ringing &&
+  } else if (!sliding && !dirty && !edgeTouch && (popupWas || (panel ? noteOpen : (page == PAGE_HOME && overClock()) || (page == PAGE_CAMERA && cameraReview) || claudeOver)) && !showVolume && !ringing &&
              (!clockUnderReady || strcmp(clockUnderTime, wall.time) || ((timerView || claudeOver) && millis() - clockUnderMs > 5000))) {
     // Idle: draw the clock that is revealed when this is swiped away, so the swipe can follow the finger straight away.
     drawClockUnder(clockFrame);

@@ -33,7 +33,8 @@ crossed out Wi-Fi sign when there is neither of those nor Wi-Fi. The battery's l
 out: while plugged in, Settings shows the last level seen, and the board does not say when charging is done.
 
 The screen dims once the knob has not been touched or turned for a minute, or as long as Auto-dim in Settings says, whatever the PC sends in
-the meantime. A notification, a question from Claude or an alarm lights it while it shows.
+the meantime. A notification, a question from Claude or an alarm lights it while it shows. A notification that comes up over the screen goes
+away when you swipe it to either side or tap it; it stays in the list.
 
 On battery the knob goes to sleep after the screen timeout in Settings (5 minutes unless you change it) without a touch or a turn: the screen and all its links are off,
 except that every 15 minutes it turns its radios on for some seconds, with the screen off, to set its clock and fetch the weather, the Claude
