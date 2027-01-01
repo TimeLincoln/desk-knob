@@ -6,7 +6,18 @@
 set -eo pipefail
 [ -z "$1" ] || FILE=$(realpath -e "$1")
 cd "$(dirname "$0")/.."
-port() { ls /dev/serial/by-id/*Espressif* 2>/dev/null | head -1 || true; }  # nothing while the knob is between two modes
+# Another ESP32-S3 board may be connected too: the knob running our firmware goes first, and from then on only that one counts, by its
+# serial number, which has colons in it while the knob is being flashed.
+SERIAL=$(ls /dev/serial/by-id/*Desk_Knob_* 2>/dev/null | head -1 | sed -E 's/.*Desk_Knob_([0-9A-F]{12}).*/\1/' || true)
+port() {  # nothing while the knob is between two modes
+  local p all=()
+  for p in /dev/serial/by-id/*Espressif*; do
+    [ -e "$p" ] || continue
+    if [ -z "$SERIAL" ] || [[ ${p//:/} == *$SERIAL* ]]; then all+=("$p"); fi
+  done
+  if [ ${#all[@]} -gt 1 ]; then echo "More than one board is connected and none says it is the knob: unplug the others." >&2; return; fi
+  echo "${all[0]}"
+}
 [ -x .venv/bin/python ] || python3 -m venv .venv
 [ -x .venv/bin/esptool ] || .venv/bin/pip install -q 'esptool>=5,<6' pyserial
 if [ -n "$FILE" ]; then

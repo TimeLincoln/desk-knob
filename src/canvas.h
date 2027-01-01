@@ -49,6 +49,7 @@ class Recorder {
   Op *ops = nullptr;
   int count = 0;
   bool full = false;  // more than there is room for: the record is not usable
+  bool borrowed = false;  // it points to pictures of others, which can change: it has to be drawn at once
   Tiles tiles;
 
   // room: where the record is kept (OPS * sizeof(Op) + ROOM bytes)
@@ -56,7 +57,7 @@ class Recorder {
   static constexpr size_t size() { return OPS * sizeof(Op) + ROOM; }
 
   void clear() {
-    count = 0, used = 0, full = false;
+    count = 0, used = 0, full = borrowed = false;
     for (uint32_t &t : tiles.at) t = 1;
   }
 

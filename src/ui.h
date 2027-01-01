@@ -198,6 +198,8 @@ constexpr uint16_t MINT = rgb(156, 213, 147), SKY_BLUE = rgb(157, 203, 251), RED
 class Ui {
  public:
   explicit Ui(uint16_t *frame) : fb(frame) {}
+  // A small piece of fast memory instead of a whole picture: it holds this area and nothing else.
+  void piece(uint16_t *memory, const Area &a) { wide = a.w, fb = memory - a.y * wide - a.x; }
   explicit Ui(Recorder &r) : fb(nullptr), rec(&r) { r.clear(); }  // notes what is drawn instead of drawing it
 
   // Plays a record back into the frame, only inside the area.
@@ -539,7 +541,7 @@ class Ui {
       for (int x = left; x < right; x++) {
         if (half && x == most(left, SCREEN / 2 - half)) {
           const int end = least(right, SCREEN / 2 + half);
-          for (; x < end; x++) fb[y * SCREEN + x] = color;
+          for (; x < end; x++) fb[y * wide + x] = color;
           if (x >= right) break;
         }
         const float dx = x + 0.5f - SCREEN / 2.0f, d2 = dx * dx + dy * dy;
@@ -548,7 +550,7 @@ class Ui {
         const float d = sqrtf(fmaxf(a, 0) * fmaxf(a, 0) + fmaxf(b, 0) * fmaxf(b, 0)) + fminf(fmaxf(a, b), 0) - corner;
         const float coverage = 0.5f - d;
         if (coverage <= 0) continue;
-        uint16_t &p = fb[y * SCREEN + x];
+        uint16_t &p = fb[y * wide + x];
         p = coverage >= 1 ? color : mix(p, color, (int)(coverage * 255));
       }
     }
@@ -823,7 +825,7 @@ class Ui {
     if (rec) return rec->add(most(x, 0), y, least(x + MOON, SCREEN) - 1, y + MOON - 1, hashOf(23, x, y, what), [=](Ui &u) { u.moonAt(x, y, picture, what); });
     const int from = most(x, left), to = least(x + MOON, right);
     for (int j = most(y, top); j < y + MOON && j < bottom; j++)
-      if (to > from) memcpy(fb + j * SCREEN + from, picture + (j - y) * MOON + from - x, (to - from) * 2);
+      if (to > from) memcpy(fb + j * wide + from, picture + (j - y) * MOON + from - x, (to - from) * 2);
   }
   // off: how far to the right it is.
   void moonPage(int off, uint32_t now, int zone, bool southern) {
@@ -982,12 +984,12 @@ class Ui {
     for (int y = (int)-radius; y <= 0; y++) {
       const int half = (int)sqrtf(fmaxf(0.0f, radius * radius - (float)y * y));
       if (cy + y < top || cy + y >= bottom) continue;
-      for (int x = most(left, cx - half); x <= cx + half && x < right; x++) fb[(cy + y) * SCREEN + x] = color;
+      for (int x = most(left, cx - half); x <= cx + half && x < right; x++) fb[(cy + y) * wide + x] = color;
     }
   }
 
   void noteGlyph(const uint8_t *mask, int cx, int cy, int r, uint16_t color) {
-    if (rec) return rec->add(cx - r, cy - r, cx + r, cy + r, hashBytes(hashOf(3, cx, cy, r, color), mask, NOTE_ICON * NOTE_ICON), [=](Ui &u) { u.noteGlyph(mask, cx, cy, r, color); });
+    if (rec) return rec->borrowed = true, rec->add(cx - r, cy - r, cx + r, cy + r, hashBytes(hashOf(3, cx, cy, r, color), mask, NOTE_ICON * NOTE_ICON), [=](Ui &u) { u.noteGlyph(mask, cx, cy, r, color); });
     const float size = r * 1.3f, scale = NOTE_ICON / size;  // the glyph fills about two thirds of the badge
     const int x0 = lroundf(cx - size / 2), y0 = lroundf(cy - size / 2), side = (int)ceilf(size);
     for (int j = 0; j < side; j++) {
@@ -999,7 +1001,7 @@ class Ui {
         const float a = (at(ix, iy) * (1 - tx) + at(ix + 1, iy) * tx) * (1 - ty) + (at(ix, iy + 1) * (1 - tx) + at(ix + 1, iy + 1) * tx) * ty;
         const int px = x0 + i, py = y0 + j;
         if (a < 1 || px < left || py < top || px >= right || py >= bottom) continue;
-        uint16_t &p = fb[py * SCREEN + px];
+        uint16_t &p = fb[py * wide + px];
         p = mix(p, color, (int)a);
       }
     }
@@ -1371,8 +1373,8 @@ class Ui {
         const float inside = side < 0 && rim < 0 ? ROUND - sqrtf(side * side + rim * rim) : fminf(side, rim) + ROUND;
         const float coverage = inside + 0.5f;
         const uint16_t fill = fills.at[slot];
-        if (coverage >= 1) fb[y * SCREEN + x] = fill;
-        else if (coverage > 0) fb[y * SCREEN + x] = mix(fb[y * SCREEN + x], fill, (int)(coverage * 255));
+        if (coverage >= 1) fb[y * wide + x] = fill;
+        else if (coverage > 0) fb[y * wide + x] = mix(fb[y * wide + x], fill, (int)(coverage * 255));
       }
     }
   }
@@ -1426,11 +1428,11 @@ class Ui {
     }
   }
   void photoPixels(const uint16_t *pixels) {
-    if (rec) return rec->add(0, 0, SCREEN - 1, SCREEN - 1, hashBytes(5, pixels, SCREEN * SCREEN * 2), [=](Ui &u) { u.photoPixels(pixels); });
+    if (rec) return rec->borrowed = true, rec->add(0, 0, SCREEN - 1, SCREEN - 1, hashBytes(5, pixels, SCREEN * SCREEN * 2), [=](Ui &u) { u.photoPixels(pixels); });
     for (int y = top; y < bottom; y++) {
       const float dy = y - 180 + 0.5f, span = sqrtf(fmaxf(0.0f, 176.0f * 176.0f - dy * dy));
       const int x0 = lroundf(180 - span), x1 = lroundf(180 + span);
-      for (int x = most(x0, left); x < x1 && x < right; x++) fb[y * SCREEN + x] = pixels[y * SCREEN + x];
+      for (int x = most(x0, left); x < x1 && x < right; x++) fb[y * wide + x] = pixels[y * SCREEN + x];
     }
   }
   void darken(int from) {
@@ -1441,7 +1443,7 @@ class Ui {
       const float t = fminf(1, (y - from) / (float)WAY);
       const int by = (int)(DARK * t * t * (3 - 2 * t));
       for (int x = left; x < right; x++)
-        if (uint16_t &p = fb[y * SCREEN + x]) p = mix(p, 0, least(255, by + (by ? grain[y & 3][x & 3] / 2 : 0)));
+        if (uint16_t &p = fb[y * wide + x]) p = mix(p, 0, least(255, by + (by ? grain[y & 3][x & 3] / 2 : 0)));
     }
   }
 
@@ -2081,7 +2083,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     for (const Run &run : runs) {
       if (run.y < top) continue;
       if (run.y >= bottom) break;
-      uint16_t *p = fb + run.y * SCREEN;
+      uint16_t *p = fb + run.y * wide;
       const uint16_t fill = fills[run.slice];
       const int end = least(run.x + run.length, right);
       for (int i = most(run.x, left); i < end; i++) p[i] = fill;
@@ -2089,7 +2091,9 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     for (const Edge &e : edges) {
       const int y = e.at / SCREEN, x = e.at % SCREEN;
       if (y >= bottom) break;
-      if (y >= top && x >= left && x < right) fb[e.at] = mix(fb[e.at], fills[e.slice], e.coverage);
+      if (y < top || x < left || x >= right) continue;
+      uint16_t &p = fb[y * wide + x];
+      p = mix(p, fills[e.slice], e.coverage);
     }
   }
 
@@ -2363,13 +2367,13 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
 
   // A cover image with rounded corners.
   void blit(const Art &a, int x, int y, float radius) {
-    if (rec) return rec->add(x, y, x + a.w - 1, y + a.h - 1, hashBytes(hashOf(9, x, y, radius, a.w, a.h), a.pixels, a.w * a.h * 2), [=](Ui &u) { u.blit(a, x, y, radius); });
+    if (rec) return rec->borrowed = true, rec->add(x, y, x + a.w - 1, y + a.h - 1, hashBytes(hashOf(9, x, y, radius, a.w, a.h), a.pixels, a.w * a.h * 2), [=](Ui &u) { u.blit(a, x, y, radius); });
     for (int j = most(0, top - y); j < a.h && y + j < bottom; j++) {
       for (int i = most(0, left - x); i < a.w && x + i < right; i++) {
         const float dx = fmaxf(radius - i - 0.5f, i + 0.5f - (a.w - radius)), dy = fmaxf(radius - j - 0.5f, j + 0.5f - (a.h - radius));
         const float coverage = dx > 0 && dy > 0 ? fminf(fmaxf(radius + 0.5f - sqrtf(dx * dx + dy * dy), 0), 1) : 1;
         if (coverage <= 0) continue;
-        uint16_t &p = fb[(y + j) * SCREEN + x + i];
+        uint16_t &p = fb[(y + j) * wide + x + i];
         p = coverage >= 1 ? a.pixels[j * a.w + i] : mix(p, a.pixels[j * a.w + i], (int)(coverage * 255));
       }
     }
@@ -2604,11 +2608,12 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   // Drawing primitives.
   void clear() {
     if (rec) return rec->add(0, 0, SCREEN - 1, SCREEN - 1, 7, [](Ui &u) { u.clear(); });
-    for (int y = top; y < bottom; y++) memset(fb + y * SCREEN + left, 0, (right - left) * sizeof(uint16_t));
+    for (int y = top; y < bottom; y++) memset(fb + y * wide + left, 0, (right - left) * sizeof(uint16_t));
   }
 
  private:
   uint16_t *fb;
+  int wide = SCREEN;  // pixels from one row of it to the next
   Recorder *rec = nullptr;
   static constexpr int FADE = 14;
   int fadeFrom = 0, fadeTo = 0;
@@ -2661,7 +2666,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
         const bool inside = d2 > solidInner && d2 < solidOuter;  // no square root needed
         float distance = inside ? 0 : fabsf(sqrtf(d2) - radius);
         if (inside && sweepDeg >= 360) {
-          fb[y * SCREEN + x] = color;
+          fb[y * wide + x] = color;
           continue;
         }
         if (sweepDeg < 360) {
@@ -2674,7 +2679,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
 
   void blend(int x, int y, uint16_t color, float coverage) {
     if (coverage <= 0 || x < left || y < top || x >= right || y >= bottom) return;
-    uint16_t &px = fb[y * SCREEN + x];
+    uint16_t &px = fb[y * wide + x];
     px = coverage >= 1 ? color : mix(px, color, (int)(coverage * 255));
   }
 
@@ -2687,7 +2692,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     if (rec) return rec->add(x0, y0, x1, y1, hashOf(22, x, y, w, h, radius, spread, strength), [=](Ui &u) { u.shadow(x, y, w, h, radius, spread, strength); });
     const float cx = x + w / 2.0f, cy = y + down + h / 2.0f, hw = w / 2.0f - radius, hh = h / 2.0f - radius;
     for (int j = most(y0, top); j <= y1 && j < bottom; j++) {
-      uint16_t *row = fb + j * SCREEN;
+      uint16_t *row = fb + j * wide;
       const float dy = fmaxf(fabsf(j + 0.5f - cy) - hh, 0);
       for (int i = most(x0, left); i <= x1 && i < right; i++) {
         if (!row[i]) continue;  // black already
@@ -2702,21 +2707,29 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   // Rounded rectangle, inside the screen.
   void box(int x, int y, int w, int h, float radius, uint16_t color) {
     if (rec) return rec->add(x, y, x + w - 1, y + h - 1, hashOf(10, x, y, w, h, radius, color), [=](Ui &u) { u.box(x, y, w, h, radius, color); });
-    const int corner = (int)ceilf(radius);
-    for (int j = 0; j < h; j++) {
-      if (y + j < top || y + j >= bottom) continue;  // a box may slide partly off the screen
-      uint16_t *row = fb + (y + j) * SCREEN + x;
+    for (int j = most(0, top - y); j < h && y + j < bottom; j++) {
+      uint16_t *row = fb + (y + j) * wide + x;
       const float dy = fmaxf(radius - j - 0.5f, j + 0.5f - (h - radius));
-      const int inset = dy > 0 ? corner : 0;
-      const int from = most(inset, left - x), to = least(w - inset, right - x);
-      for (int i = from; i < to; i++) row[i] = color;
-      for (int i = 0; i < inset; i++) {  // both corners of this row
-        const float dx = radius - i - 0.5f;
-        const float coverage = dx > 0 ? radius + 0.5f - sqrtf(dx * dx + dy * dy) : 1;
+      int edge = 0, solid = 0;  // from where there is something, and from where it is whole
+      if (dy > 0) {
+        const float out2 = (radius + 0.5f) * (radius + 0.5f) - dy * dy, in2 = radius > 0.5f ? (radius - 0.5f) * (radius - 0.5f) - dy * dy : -1;
+        if (out2 <= 0) continue;
+        edge = most(0, (int)(radius - 0.5f - sqrtf(out2)) - 1);
+        solid = least((int)ceilf(radius), in2 > 0 ? (int)(radius - 0.5f - sqrtf(in2)) + 2 : (int)ceilf(radius));
+      }
+      fill(row, most(solid, left - x), least(w - solid, right - x), color);
+      for (int i = edge; i < solid; i++) {
+        const float dx = radius - i - 0.5f, coverage = dx > 0 ? radius + 0.5f - sqrtf(dx * dx + dy * dy) : 1;
         blend(x + i, y + j, color, coverage);
         blend(x + w - 1 - i, y + j, color, coverage);
       }
     }
+  }
+  static void fill(uint16_t *row, int from, int to, uint16_t color) {  // two pixels at a time
+    if (from < to && (uintptr_t)(row + from) & 2) row[from++] = color;
+    const uint32_t two = color | (uint32_t)color << 16;
+    for (; from + 1 < to; from += 2) *(uint32_t *)(row + from) = two;
+    if (from < to) row[from] = color;
   }
 
   void pill(int cy, const char *label, uint16_t fill, uint16_t ink) {
@@ -2748,6 +2761,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
   }
 
   static const Glyph *find(const Font &f, uint32_t code) {
+    if (code >= 32 && (int)code - 32 < f.count && f.glyphs[code - 32].code == code) return &f.glyphs[code - 32];  // the usual letters are in order
     const Glyph *fallback = nullptr;
     for (int i = 0; i < f.count; i++) {
       if (f.glyphs[i].code == code) return &f.glyphs[i];
@@ -2797,8 +2811,8 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
             const int in = px - fadeFrom < fadeTo - px ? px - fadeFrom : fadeTo - px;
             if (in < FADE) a = a * (in + 1) / (FADE + 1);
           }
-          uint16_t &p = fb[py * SCREEN + px];
-          p = mix(p, color, a);
+          uint16_t &p = fb[py * wide + px];
+          p = a == 255 ? color : mix(p, color, a);
         }
       }
       x += g->advance;
@@ -2854,7 +2868,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
         const float tx = fx - i, ty = fy - j;
         const float a = (u0 * (1 - tx) + u1 * tx) * (1 - ty) + (d0 * (1 - tx) + d1 * tx) * ty;
         if (a < 1) continue;
-        uint16_t &p = fb[py * SCREEN + px];
+        uint16_t &p = fb[py * wide + px];
         p = mix(p, color, (int)a);
       }
     }
@@ -2889,7 +2903,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
           const bool l = i >= 0, r = i + 1 < g->w;
           const int u0 = up && l ? up[i] : 0, u1 = up && r ? up[i + 1] : 0, d0 = down && l ? down[i] : 0, d1 = down && r ? down[i + 1] : 0;
           if (!(u0 | u1 | d0 | d1)) continue;
-          uint16_t &p = fb[py * SCREEN + px];
+          uint16_t &p = fb[py * wide + px];
           if ((u0 & u1 & d0 & d1) == 255) {
             p = color;
             continue;
@@ -3016,7 +3030,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
         float ex = x - x0 - t * dx, ey = y - y0 - t * dy;
         float d2 = ex * ex + ey * ey;
         if (d2 >= edge2) continue;
-        if (d2 <= solid2) fb[y * SCREEN + x] = color;
+        if (d2 <= solid2) fb[y * wide + x] = color;
         else blend(x, y, color, radius + 0.5f - sqrtf(d2));
       }
     }
@@ -3109,7 +3123,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     for (int y = most(y0, top); y < y0 + s->h && y < bottom; y++) {
       const uint8_t *cover = s->cover + (y - y0) * s->w - x0;
       const uint16_t *color = s->color ? s->color + (y - y0) * s->w - x0 : nullptr;
-      uint16_t *p = fb + y * SCREEN;
+      uint16_t *p = fb + y * wide;
       for (int x = from; x < to; x++) {
         const int a = cover[x];
         if (a) p[x] = a == 255 && color ? color[x] : mix(p[x], color ? color[x] : 0, a);
@@ -3177,7 +3191,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
     if (rec) return rec->add(x0, y0, x1, y1, hashOf(23, of, cx, cy, f), [=](Ui &u) { u.shadeDraw(shade, of, cx, cy, f); });
     for (int y = most(y0, top); y <= y1 && y < bottom; y++)
       for (int x = most(x0, left); x <= x1 && x < right; x++)
-        if (const int a = shadePixel(shade, x - cx, y - cy, f)) fb[y * SCREEN + x] = mix(fb[y * SCREEN + x], 0, a);
+        if (const int a = shadePixel(shade, x - cx, y - cy, f)) fb[y * wide + x] = mix(fb[y * wide + x], 0, a);
   }
   // How dark the shadow is on the pixel this far from its middle.
   static int shadePixel(const uint8_t *shade, float x, float y, float f) {
@@ -3201,7 +3215,7 @@ constexpr int BLADE = 10, FROM = 40, TIP = R + 3;  // a blade: wide at the pivot
         const int cover = iconPixel(color, alpha, x - cx, y - cy, f, px);
         if (!cover) continue;
         if (dark) px = silhouette;
-        uint16_t &p = fb[y * SCREEN + x];
+        uint16_t &p = fb[y * wide + x];
         p = cover >= 255 ? px : mix(p, px, cover);
       }
     }

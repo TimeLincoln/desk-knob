@@ -4,10 +4,11 @@
 #include <Arduino.h>
 #include <driver/spi_master.h>
 #include <esp_heap_caps.h>
+#include <freertos/semphr.h>
 
 class Display {
  public:
-  static constexpr int WIDTH = 360, ROWS = 4, BUFFERS = 3, QUEUE = 10;
+  static constexpr int WIDTH = 360, ROWS = 12, BUFFERS = 3, QUEUE = 16, ROOM = 8 * 24 * 24;  // ROOM: pixels in a buffer, the largest area that is drawn at once
 
   bool begin(spi_host_device_t host, int cs, int hz) {
     spi_device_interface_config_t config = {};
@@ -18,8 +19,9 @@ class Display {
     config.flags = SPI_DEVICE_HALFDUPLEX;
     config.queue_size = QUEUE;
     if (spi_bus_add_device(host, &config, &device) != ESP_OK) return false;
+    if (!lock) lock = xSemaphoreCreateMutex();
     for (uint16_t *&b : buffers)
-      if (!(b = (uint16_t *)heap_caps_aligned_alloc(16, WIDTH * ROWS * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL))) return false;
+      if (!(b = (uint16_t *)heap_caps_aligned_alloc(16, ROOM * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL))) return false;
     return true;
   }
 
@@ -45,6 +47,35 @@ class Display {
     command(0x2A, columns, 4);
     command(0x2B, rows, 4);
     command(0x2C);
+  }
+
+  // For both cores: a free buffer, to draw in; then it goes to the screen as it is, already in the screen's byte order.
+  int grab() {
+    for (;;) {
+      xSemaphoreTake(lock, portMAX_DELAY);
+      while (waiting && reclaim(0)) {}
+      for (int i = 0; i < BUFFERS; i++)
+        if (!busy[i]) {
+          busy[i] = true;
+          xSemaphoreGive(lock);
+          return i;
+        }
+      xSemaphoreGive(lock);
+      delayMicroseconds(15);
+    }
+  }
+  uint16_t *of(int i) { return buffers[i]; }
+  void release(int i) { busy[i] = false; }
+  void show(int i, int x, int y, int w, int h) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    area(x, y, w, h);
+    at = i;
+    send(w * h);
+    xSemaphoreGive(lock);
+  }
+  static void swap(uint16_t *p, int n) {  // starts on an even pixel
+    uint32_t *t = (uint32_t *)p;
+    for (; n > 0; n -= 2, t++) *t = (*t & 0x00FF00FF) << 8 | (*t >> 8 & 0x00FF00FF);
   }
 
   // Room for WIDTH * ROWS pixels; fill it with put(), then send() it. Waits if all the buffers are still on their way.
@@ -115,8 +146,9 @@ class Display {
 
  private:
   spi_device_handle_t device = nullptr;
+  SemaphoreHandle_t lock = nullptr;
   uint16_t *buffers[BUFFERS] = {};
-  bool busy[BUFFERS] = {};
+  volatile bool busy[BUFFERS] = {};
   int at = 0, next = 0, waiting = 0;
   spi_transaction_t pool[QUEUE];
 
@@ -131,10 +163,11 @@ class Display {
     if (spi_device_queue_trans(device, &t, portMAX_DELAY) == ESP_OK) waiting++;
     else if (t.user) busy[(intptr_t)t.user - 1] = false;
   }
-  void reclaim() {
+  bool reclaim(TickType_t ticks = portMAX_DELAY) {
     spi_transaction_t *done = nullptr;
-    if (!waiting || spi_device_get_trans_result(device, &done, portMAX_DELAY) != ESP_OK) return;
+    if (!waiting || spi_device_get_trans_result(device, &done, ticks) != ESP_OK) return false;
     waiting--;
     if (done->user) busy[(intptr_t)done->user - 1] = false;
+    return true;
   }
 };

@@ -148,13 +148,13 @@ int calendarMonth = 0;      // months from the one of today
 float calendarScroll = 0;
 Glide calendarGlide;
 bool overClock() { return timerView || forecastView || calendarView; }  // one of them is
-struct {  // how quickly the forecast is drawn, for tests: its pages moving, and only its icons
+struct {  // how quickly the pictures are drawn, for tests: the forecast's pages moving, and only its icons
   struct Times {
     uint32_t count = 0, us = 0, most = 0, late = 0;  // late: longer than a 60th of a second from one picture to the next
     void add(uint32_t took, uint32_t whole) { count++, us += took, most = max(most, took), late += whole > 16700; }
-  } pages, icons;
+  } pages, icons, moving;  // moving: every other picture that follows another one closely, such as of a list that scrolls
   float slide = 0;
-  uint32_t at = 0;
+  uint32_t at = 0, last = 0;
 } forecastTimes;
 int settingsSelected = 0;  // the setting the knob has chosen
 enum Flow { FLOW_NONE, FLOW_SCAN, FLOW_LIST, FLOW_PASSWORD, FLOW_WIFI, FLOW_SECURITY, FLOW_NAME, FLOW_BT, FLOW_PAIRCODE, FLOW_BATTERY,
@@ -323,14 +323,12 @@ struct DrawState {  // in the big memory: the fast one is needed for Wi-Fi and B
   Tiles onScreen;  // what the display shows
   struct { uint16_t *pixels; Tiles tiles; } holding[5];  // what each buffer holds
   Area areas[AREAS_MAX];
-  std::atomic<bool> drawn[AREAS_MAX];
 } *state = nullptr;
 struct {
   int count = 0;
   std::atomic<int> next{0};
   uint16_t *into = nullptr;
-  bool live = false;  // each area goes to the display as soon as it is drawn
-  int sent = 0;
+  bool live = false;  // each area goes straight to the display, and not into the picture
   TaskHandle_t helper = nullptr;
   SemaphoreHandle_t done = nullptr;
 } work;
@@ -349,13 +347,41 @@ void sendArea(const Area &a) {
   changedPixels += a.w * a.h;
 }
 
-void drawAreas(bool sends) {
+void drawAreas() {
   Ui ui(work.into);
   for (int i; (i = work.next++) < work.count;) {
-    ui.play(recorder, state->areas[i]);
-    state->drawn[i] = true;
-    while (sends && work.live && work.sent < work.count && state->drawn[work.sent]) sendArea(state->areas[work.sent++]);
+    const Area &a = state->areas[i];
+    const int b = screen.grab();
+    uint16_t *fast = screen.of(b);
+    ui.piece(fast, a), ui.play(recorder, a);
+    if (work.live) Display::swap(fast, a.w * a.h), screen.show(b, a.x, a.y, a.w, a.h);
+    else {
+      for (int k = 0; k < a.h; k++) memcpy(work.into + (a.y + k) * SCREEN + a.x, fast + k * a.w, a.w * 2);
+      screen.release(b);
+    }
   }
+}
+
+// Draws what differs between the record and what held says, with both cores.
+void drawChanges(Tiles &held) {
+  work.count = changedAreas(recorder.tiles, held, state->areas, 8);
+  work.next = 0;
+  const bool both = work.count > 1 && work.helper;
+  if (both) xTaskNotifyGive(work.helper);
+  drawAreas();
+  if (both) xSemaphoreTake(work.done, portMAX_DELAY);
+  held = recorder.tiles;
+}
+
+// While a page moves it only goes to the display; its picture in the large, slow memory (frame) is then behind. This draws it there, from
+// the last record, before anything needs it: another record, a fade, a slide.
+bool frameBehind = false;
+uint32_t drawnMs = 0;  // when the last picture was drawn
+void catchUp() {
+  if (!frameBehind) return;
+  frameBehind = false;
+  work.into = frame, work.live = false;
+  drawChanges(tilesOf(frame));
 }
 
 // A picture of a fade: each core makes every other strip of it.
@@ -367,7 +393,7 @@ struct Blending {
   bool on = false;
   std::atomic<int> made{0}, sent{0};
 } blending;
-constexpr int STRIP = SCREEN * Display::ROWS, STRIPS = SCREEN / Display::ROWS;
+constexpr int STRIP = SCREEN * 4, STRIPS = SCREEN / 4;
 void blendHelp() {
   for (int i = 0; i < STRIPS / 2; i++) {
     while (i - blending.sent.load() >= blending.AHEAD) delayMicroseconds(5);
@@ -398,7 +424,7 @@ void drawHelper(void *) {  // the other core's share
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     if (blending.on) blending.on = false, blendHelp();
-    else drawAreas(false);
+    else drawAreas();
     xSemaphoreGive(work.done);
   }
 }
@@ -410,6 +436,7 @@ float pressNow = 0;  // 0 to 1
 struct Drawing {
   uint16_t *into;
   uint32_t startUs = micros();
+  const bool kept = into == frame || (catchUp(), true);  // before the record is used for another picture
   Ui ui{recorder};
   explicit Drawing(uint16_t *buffer) : into(buffer) {
     const bool shown = into == frame;  // the others are drawn ahead: as they are when all is still
@@ -419,21 +446,13 @@ struct Drawing {
   ~Drawing() {
     const uint32_t t0 = micros();
     Tiles &held = tilesOf(into);
-    work.into = into;
-    work.live = into == frame && !memcmp(&held, &state->onScreen, sizeof held);
-    work.sent = 0;
-    work.count = changedAreas(recorder.tiles, held, state->areas, 8);
-    for (int i = 0; i < work.count; i++) state->drawn[i] = false;
-    work.next = 0;
-    changedPixels = 0;
-    const bool both = work.count > 1 && work.helper;
-    if (both) xTaskNotifyGive(work.helper);
-    drawAreas(true);
-    if (both) xSemaphoreTake(work.done, portMAX_DELAY);
-    while (work.live && work.sent < work.count) sendArea(state->areas[work.sent++]);
-    held = recorder.tiles;
+    const bool shown = into == frame && (frameBehind || !memcmp(&held, &state->onScreen, sizeof held));  // the display has the last picture
+    work.into = into, work.live = shown && !recorder.borrowed && !recorder.full;
+    drawChanges(work.live ? state->onScreen : held);
+    if (into == frame) frameBehind = work.live, drawnMs = millis();
     if (recorder.full) held.forget(), Serial.println("DRAW: the page has more shapes than there is room for");
-    if (work.live) state->onScreen = held;
+    changedPixels = 0;
+    for (int i = 0; work.live && i < work.count; i++) changedPixels += state->areas[i].w * state->areas[i].h;
     pictures++;
     recordUs = t0 - startUs;
     if (recordUs > slowUs) slowUs = recordUs, slowAt = millis();
@@ -444,6 +463,8 @@ struct Drawing {
 // Sends what differs from what the display shows (nothing, if it went out as it was drawn).
 void present() {
   const uint32_t t0 = micros();
+  if (frameBehind && !memcmp(&recorder.tiles, &state->onScreen, sizeof(Tiles))) return screen.wait(), (void)(sendUs = micros() - t0);  // it went there as it was drawn
+  catchUp();
   const Tiles &now = tilesOf(frame);
   const int n = changedAreas(now, state->onScreen, state->areas);
   work.into = frame;
@@ -2104,7 +2125,7 @@ void parseLine(char *line) {
       Serial.printf("DICE d%d %d-%d mean %.2f, showing %d\n", DICE_SIDES[i], low, high, sum / 5000.0f, diceShown[i]);
     }
   } else if (line[0] == 'B' && !line[1]) {  // for testing: draw and send all of it again
-    tilesOf(frame).forget(), state->onScreen.forget();
+    catchUp(), tilesOf(frame).forget(), state->onScreen.forget();
     dirty = true;
   } else if (line[0] == '?') {
     Serial.printf("DRAW fade: %lu redraws took %lu us\n", (unsigned long)fadeDraws, (unsigned long)fadeOther);
@@ -2248,8 +2269,8 @@ void parseLine(char *line) {
     awayTest = true;
     claudeGone();
   } else if (!strcmp(line, "FORECAST ?")) {  // for testing: how long its pictures took since the last time
-    for (auto *t : {&forecastTimes.pages, &forecastTimes.icons}) {
-      Serial.printf("FORECAST %s: %lu pictures, %lu us each, the slowest %lu us, %lu late\n", t == &forecastTimes.pages ? "pages" : "icons", (unsigned long)t->count,
+    for (auto *t : {&forecastTimes.pages, &forecastTimes.icons, &forecastTimes.moving}) {
+      Serial.printf("FORECAST %s: %lu pictures, %lu us each, the slowest %lu us, %lu late\n", t == &forecastTimes.pages ? "pages" : t == &forecastTimes.icons ? "icons" : "moving", (unsigned long)t->count,
                     (unsigned long)(t->count ? t->us / t->count : 0), (unsigned long)t->most, (unsigned long)t->late);
       *t = {};
     }
@@ -2824,6 +2845,7 @@ void present();
 bool comesOver(int view) { return view >= 2 && view <= 4; }  // a request, a notification, the volume
 void fadeBegin() {  // before the new view is drawn
   const int now = viewNow();
+  if (now != viewShown) catchUp();
   const bool old = frameOld;
   frameOld = false;
   if (now == viewShown) return;
@@ -3024,6 +3046,7 @@ void slideTo(int step) {
 
 void claudeBack();
 void slideFinish() {
+  catchUp();
   if (slideSideways && noteAway >= 0) {
     const bool away = slideTarget != 0, another = showNote;  // another: it came during the slide
     if (away && noteAway < noteCount) notes[noteAway].seen = true;
@@ -3106,6 +3129,7 @@ void tabsDraw() {
 void slideDraw() {
   if (!frame || !sideFrame[0] || !sideFrame[1] || !clockFrame) return;
   const uint32_t t0 = micros();
+  catchUp();
   if (slideSideways && noteAway < 0 && timerView && !panel && awayTo == AWAY_TAB) return tabsDraw();
   if (slideSideways) {  // the page slides off to one side, the clock stays put and shows where it left
     const int shift = constrain((int)lroundf(slideX), -SCREEN, SCREEN);
@@ -5069,6 +5093,10 @@ void loop() {
       (moved ? forecastTimes.pages : forecastTimes.icons).add(end - t0, moved ? end - forecastTimes.at : 0);
       forecastTimes.slide = forecastSlide, forecastTimes.at = end;
     }
+    else if (const uint32_t end = micros(); !fading) {
+      if (end - forecastTimes.last < 60000) forecastTimes.moving.add(end - t0, end - forecastTimes.last);
+      forecastTimes.last = end;
+    }
     if (fading) fadeOther += micros() - t0, fadeDraws++;
     fadeDraw();
     frameMs = millis() - now;
@@ -5084,6 +5112,7 @@ void loop() {
   }
   else if (static uint32_t lookedAt = 0; !sliding && !dirty && !fingerDown && !edgeTouch && page == PAGE_HOME && !timerView && !covered() && millis() - lookedAt > 500) {
     // Idle: the forecast's icons, one a turn, so it opens and moves smoothly.
+    catchUp();  // the next line can clear pictures that the last record uses
     if (!Ui::forecastAhead(wall, forecast, hours, epochNow() ? epochNow() + net.zoneSeconds() : 0, net.zoneSeconds(), net.southern())) lookedAt = millis();
   }
   else if (!sliding && !dirty && !fingerDown && !edgeTouch && !panel && page == PAGE_HOME && timerView && !alarmEditing && !showNote && !covered() && (!tabReady || millis() - tabAt > 1000))
@@ -5098,6 +5127,7 @@ void loop() {
       }
     }
   }
+  if (frameBehind && !dirty && millis() - drawnMs > 60) catchUp();  // nothing has moved for a moment
   updateBacklight();
   delay(1);
 }
